@@ -71,7 +71,7 @@ func (s *Server) stateNotice() proto.StateNotice {
 	} else {
 		st = drain.State{Instance: s.Instance, Phase: drain.PhaseServing, Sessions: s.mgr.Snapshot()}
 	}
-	out := proto.StateNotice{Instance: st.Instance, Phase: st.Phase, Sessions: make([]proto.StateSession, len(st.Sessions))}
+	out := proto.StateNotice{Instance: st.Instance, Phase: st.Phase, Features: []string{proto.FeatureScript}, Sessions: make([]proto.StateSession, len(st.Sessions))}
 	if !st.StartedAt.IsZero() {
 		out.StartedAt, out.SoftAt, out.HardAt = st.StartedAt.UnixMilli(), st.SoftAt.UnixMilli(), st.HardAt.UnixMilli()
 	}
@@ -237,6 +237,16 @@ func (s *Server) dispatch(ft proto.FrameType, payload []byte, c *connState) erro
 		}
 		if s.phase() != drain.PhaseServing {
 			return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: ErrDraining})
+		}
+		if req.Script != nil {
+			if len(req.Args) > 0 {
+				return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: "script: args are not allowed"})
+			}
+			sp := req.Script
+			if _, err := s.mgr.CreateScript(req.ID, session.ScriptSpec{Run: sp.Run, Exec: sp.Exec, Env: sp.Env, Dir: sp.Dir, TimeoutMs: sp.TimeoutMs}); err != nil {
+				return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: err.Error()})
+			}
+			return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: true})
 		}
 		if _, err := s.mgr.CreateWith(req.ID, req.Cols, req.Rows, req.Args, req.Headless); err != nil {
 			return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: err.Error()})
@@ -434,6 +444,20 @@ func (s *Server) dispatch(ft proto.FrameType, payload []byte, c *connState) erro
 
 	case proto.FrameStatus:
 		return cw.writeJSON(proto.FrameState, s.stateNotice())
+
+	case proto.FrameResult:
+		var req proto.ResultRequest
+		if err := json.Unmarshal(payload, &req); err != nil || req.ID == "" {
+			return cw.writeJSON(proto.FrameResulted, proto.ResultResponse{ID: req.ID, Error: "bad request"})
+		}
+		r, err := s.mgr.ScriptResult(req.ID, req.Release)
+		if err != nil {
+			return cw.writeJSON(proto.FrameResulted, proto.ResultResponse{ID: req.ID, Error: err.Error()})
+		}
+		return cw.writeJSON(proto.FrameResulted, proto.ResultResponse{
+			ID: req.ID, OK: true, Alive: r.Alive, ExitCode: r.ExitCode, TimedOut: r.TimedOut, Ended: r.Ended,
+			Stdout: r.Stdout, Stderr: r.Stderr, StdoutTruncated: r.StdoutTruncated, StderrTruncated: r.StderrTruncated,
+		})
 
 	case proto.FrameWatch:
 		if !c.watching {
