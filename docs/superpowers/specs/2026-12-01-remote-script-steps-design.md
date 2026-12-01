@@ -66,7 +66,7 @@ The host resolves a loadout script itself, through `src/host/loadoutScript.ts`:
 
 - **Repo and API.** `FLEET_LOADOUTS_REPO` and `FLEET_LOADOUTS_API` come from the host pod's env. They default to `SumerSports/claude-fleet-loadouts` and `https://api.github.com`, and are parsed by `parsePins`'s siblings `parseRepo` and `parseApiBase`. Platform-ops sets the same values on both pods.
 - **Token.** It is minted in-process by the credential helper's minter: `{ owner, repositories: [repo], permissions: { contents: "read" } }`. It stays in memory only. The loadouts repo is always read-only (D168).
-  - If the host has no GitHub App, a loadout step fails: "the host has no GitHub App to fetch git-sync@1.0.0".
+  - If the host has no GitHub App, a loadout step fails: "git-sync@1.0.0: token: the host has no GitHub App".
 - **Resolve.** The tag `<id>/v<version>` is resolved to a commit on the default branch, exactly as in D161 (`loadoutFetch.resolveTag`). The host then downloads the tarball (`downloadTarball`, 25 MiB cap) and reads it in memory with `tarEntries`. Nothing is written to disk.
 - **Checks.**
   - `loadouts/<id>/loadout.md`'s `version` must equal the pin.
