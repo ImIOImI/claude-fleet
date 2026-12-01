@@ -211,3 +211,22 @@ func TestDrainFrameTypesAndShapes(t *testing.T) {
 		t.Errorf("Notice: %s", b)
 	}
 }
+
+func TestScriptShapesRoundTrip(t *testing.T) {
+	if FrameResult != 0x1f || FrameResulted != 0x20 || FrameResult.String() != "RESULT" || FrameResulted.String() != "RESULTED" {
+		t.Fatalf("frame types: %v %v", FrameResult, FrameResulted)
+	}
+	req := CreateRequest{ID: "auto-x-s", Headless: true, Script: &ScriptSpec{Run: "echo hi", Env: map[string]string{"FLEET_RUN_ID": "r"}, Dir: "/workspace/automations/a", TimeoutMs: 5000}}
+	b, _ := json.Marshal(req)
+	if !bytes.Contains(b, []byte(`"script":{"run":"echo hi","env":{"FLEET_RUN_ID":"r"},"dir":"/workspace/automations/a","timeoutMs":5000}`)) {
+		t.Fatalf("create json: %s", b)
+	}
+	r, _ := json.Marshal(ResultResponse{ID: "a", OK: true, ExitCode: 10, Stdout: []byte("{\"todo\":{}}\n")})
+	if !bytes.Contains(r, []byte(`"stdout":"eyJ0b2RvIjp7fX0K"`)) || !bytes.Contains(r, []byte(`"exitCode":10`)) {
+		t.Fatalf("result json: %s", r)
+	}
+	s, _ := json.Marshal(StateNotice{Instance: "i", Phase: "serving", Features: []string{FeatureScript}, Sessions: []StateSession{}})
+	if !bytes.Contains(s, []byte(`"features":["script"]`)) {
+		t.Fatalf("state json: %s", s)
+	}
+}
