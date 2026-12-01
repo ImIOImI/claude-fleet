@@ -71,7 +71,11 @@ export function fakeBroker(initial: string[] = []) {
       return { stop: () => watchers.delete(h) };
     },
     async list() {
-      return [...sessions.keys()].map((id) => ({ id, alive: scripts.has(id) ? scripts.get(id)!.result == null : !sessions.get(id)!.closed }));
+      return [...sessions.keys()].map((id) => {
+        const sc = scripts.get(id);
+        if (!sc) return { id, alive: !sessions.get(id)!.closed };
+        return { id, alive: sc.result == null, ...(sc.result?.ended ? { ended: sc.result.ended } : {}) };
+      });
     },
     async listPorts() {
       return ports.map((p) => ({ ...p }));
@@ -84,6 +88,8 @@ export function fakeBroker(initial: string[] = []) {
       const s = scripts.get(id);
       if (!s || s.released) return noResult({ ok: false, error: 'session: not found' });
       if (release) {
+        // As the real broker: a live one's group is SIGKILLed and it ends 'released'.
+        s.result ??= noResult({ exitCode: 137, ended: 'released' });
         s.released = true;
         sessions.delete(id);
       }
