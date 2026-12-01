@@ -124,7 +124,7 @@ async function runScriptStep(
     trigger: { kind: run.trigger.kind, ...(ev?.workspaceId ? { workspace: deps.workspaceName(ev.workspaceId) } : {}), ...(ev?.todoTitle ? { todo: ev.todoTitle } : {}) },
     secrets
   });
-  const res = await deps.execScript(host ? { kind: 'host', shell: sc.shell! } : { kind: 'container', workspaceId: ws! }, { automationId: a.id, script: sc.run, env, timeoutMs });
+  const res = await deps.execScript(host ? { kind: 'host', shell: sc.shell! } : { kind: 'container', workspaceId: ws! }, { automationId: a.id, script: sc.run ?? '', env, timeoutMs });
   const out = parseScriptOutput(res.stdout);
   const warnings = [...out.warnings];
   let todos = 0;

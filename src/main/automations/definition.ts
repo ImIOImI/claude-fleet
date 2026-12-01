@@ -59,6 +59,8 @@ export interface ResolveCtx {
   hostShells?: string[];
   /** Extra refusals for where this definition will run (fleet-host); runs only on an otherwise valid definition. */
   check?(def: AutomationDef): string[];
+  /** A remote host's definition: script steps may use path / loadout+file (D185). */
+  remote?: boolean;
 }
 
 const refusalOf = (ctx: ResolveCtx, v: unknown): string | null => (typeof v === 'string' ? ctx.refusal?.(v) ?? null : null);
@@ -189,12 +191,35 @@ function validateTriggers(raw: unknown, params: ParamDef[], ctx: ResolveCtx, err
   return out;
 }
 
+export const SCRIPT_PATH_RE = /^\/opt(\/[A-Za-z0-9._-]+)+$/;
+export const LOADOUT_REF_RE = /^[a-z0-9][a-z0-9-]{0,62}@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+export const LOADOUT_FILE_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+const dotSegment = (p: string): boolean => p.split('/').some((x) => x === '.' || x === '..');
+
 function validateScript(raw: unknown, w: string, ctx: ResolveCtx, errors: string[]): ScriptStepDef['script'] | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { errors.push(`${w}.script: a mapping with run: <script>`); return null; }
   const o = raw as Record<string, unknown>;
-  if (typeof o.run !== 'string' || !o.run.trim()) { errors.push(`${w}.script.run: the script text is required`); return null; }
-  if (o.run.length > MAX_SCRIPT_CHARS) { errors.push(`${w}.script.run: longer than ${MAX_SCRIPT_CHARS} characters`); return null; }
-  const out: ScriptStepDef['script'] = { run: o.run };
+  const forms = (['run', 'path', 'loadout'] as const).filter((k) => o[k] !== undefined);
+  if (forms.length > 1) { errors.push(`${w}.script: only one of run, path and loadout`); return null; }
+  if (forms.length === 0 && ctx.remote) { errors.push(`${w}.script: path: /opt/…, loadout: <id>@<version> with file:, or run: <script>`); return null; }
+  if (o.file !== undefined && o.loadout === undefined) { errors.push(`${w}.script.file: only with loadout:`); return null; }
+  let out: ScriptStepDef['script'];
+  if (o.path !== undefined || o.loadout !== undefined) {
+    const form = o.path !== undefined ? 'path' : 'loadout';
+    if (!ctx.remote) { errors.push(`${w}.script.${form}: only in a remote host's config`); return null; }
+    if (form === 'path') {
+      if (typeof o.path !== 'string' || o.path.length > 200 || !SCRIPT_PATH_RE.test(o.path) || dotSegment(o.path)) { errors.push(`${w}.script.path: an absolute path under /opt/, like /opt/fleet-agent/bin/sync.sh`); return null; }
+      out = { path: o.path };
+    } else {
+      if (typeof o.loadout !== 'string' || !LOADOUT_REF_RE.test(o.loadout)) { errors.push(`${w}.script.loadout: <id>@<version>, like git-sync@1.0.0`); return null; }
+      if (typeof o.file !== 'string' || o.file.length > 200 || !LOADOUT_FILE_RE.test(o.file) || dotSegment(o.file)) { errors.push(`${w}.script.file: a path inside the loadout, like automations/git-sync/fleet-git-sync.sh`); return null; }
+      out = { loadout: o.loadout, file: o.file };
+    }
+  } else {
+    if (typeof o.run !== 'string' || !o.run.trim()) { errors.push(`${w}.script.run: the script text is required`); return null; }
+    if (o.run.length > MAX_SCRIPT_CHARS) { errors.push(`${w}.script.run: longer than ${MAX_SCRIPT_CHARS} characters`); return null; }
+    out = { run: o.run };
+  }
   if (o.runIn !== undefined && o.runIn !== 'automations') {
     if (o.runIn === 'host') out.runIn = 'host';
     else {

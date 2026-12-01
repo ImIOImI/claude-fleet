@@ -244,8 +244,13 @@ export interface HostShell { id: ScriptShell; label: string; isDefault?: boolean
 export interface ScriptStepDef {
   id: string;
   script: {
-    /** The script text. Args reach it only through env (ARG_<NAME>, FLEET_ARGS), never by interpolation. */
-    run: string;
+    /** The script text. Args reach it only through env (ARG_<NAME>, FLEET_ARGS), never by interpolation. Absent on a remote host's path/loadout step. */
+    run?: string;
+    /** Remote host only: an image-baked executable under /opt/ (D178). */
+    path?: string;
+    /** Remote host only: `<id>@<version>` of a pinned loadout; `file` is inside it (D178). */
+    loadout?: string;
+    file?: string;
     /** Omitted = the automations workspace; 'host' = this computer (needs shell); else a container workspace id. */
     runIn?: string;
     /** Host only. */

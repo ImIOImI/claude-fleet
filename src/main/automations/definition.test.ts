@@ -230,3 +230,57 @@ describe('ResolveCtx.check', () => {
     expect(check).not.toHaveBeenCalled();
   });
 });
+
+describe('remote script forms (D178, D185)', () => {
+  const ws = (v: string) => (v === 'W1' ? 'W1' : null);
+  const d = (script: Record<string, unknown>, id = 'sync') => ({ name: 'sync', triggers: [{ manual: {} }], steps: [{ id, script: { runIn: 'W1', ...script } }] });
+  it('accepts path and loadout+file only in a remote context', () => {
+    const p = validateDefinition(d({ path: '/opt/fleet-agent/bin/fleet-git-sync.sh', timeout: '4m' }), { workspace: ws, remote: true });
+    expect(p.ok && p.value.steps[0]).toEqual({ id: 'sync', script: { path: '/opt/fleet-agent/bin/fleet-git-sync.sh', runIn: 'W1', timeout: '4m' } });
+    const l = validateDefinition(d({ loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh' }), { workspace: ws, remote: true });
+    expect(l.ok && l.value.steps[0]).toEqual({ id: 'sync', script: { loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh', runIn: 'W1' } });
+    expect(validateDefinition(d({ path: '/opt/x.sh' }), { workspace: ws })).toEqual({ ok: false, errors: ["steps[0].script.path: only in a remote host's config"] });
+    expect(validateDefinition(d({ loadout: 'git-sync@1.0.0', file: 'x.sh' }), { workspace: ws })).toEqual({ ok: false, errors: ["steps[0].script.loadout: only in a remote host's config"] });
+  });
+  it('rejects malformed forms', () => {
+    const bad = (script: Record<string, unknown>) => {
+      const v = validateDefinition(d(script), { workspace: ws, remote: true });
+      return v.ok ? [] : v.errors;
+    };
+    const PATH = ['steps[0].script.path: an absolute path under /opt/, like /opt/fleet-agent/bin/sync.sh'];
+    const FILE = ['steps[0].script.file: a path inside the loadout, like automations/git-sync/fleet-git-sync.sh'];
+    expect(bad({ path: '/usr/bin/env' })).toEqual(PATH);
+    expect(bad({ path: '/opt/../etc/x' })).toEqual(PATH);
+    expect(bad({ path: '/opt/./x' })).toEqual(PATH);
+    expect(bad({ path: '/opt' })).toEqual(PATH);
+    expect(bad({ path: '/opt/x/' })).toEqual(PATH);
+    expect(bad({ path: '/opt/a b' })).toEqual(PATH);
+    expect(bad({ path: `/opt/${'a'.repeat(196)}` })).toEqual(PATH);
+    expect(bad({ path: `/opt/${'a'.repeat(195)}` })).toEqual([]);
+    expect(bad({ loadout: 'git-sync', file: 'x.sh' })).toEqual(['steps[0].script.loadout: <id>@<version>, like git-sync@1.0.0']);
+    expect(bad({ loadout: 'Git-sync@1.0.0', file: 'x.sh' })).toEqual(['steps[0].script.loadout: <id>@<version>, like git-sync@1.0.0']);
+    expect(bad({ loadout: 'git-sync@1.0', file: 'x.sh' })).toEqual(['steps[0].script.loadout: <id>@<version>, like git-sync@1.0.0']);
+    expect(bad({ loadout: 'git-sync@1.0.0-rc.1', file: 'x.sh' })).toEqual([]);
+    expect(bad({ loadout: 'git-sync@1.0.0' })).toEqual(FILE);
+    expect(bad({ loadout: 'git-sync@1.0.0', file: '../x.sh' })).toEqual(FILE);
+    expect(bad({ loadout: 'git-sync@1.0.0', file: 'a//x.sh' })).toEqual(FILE);
+    expect(bad({ loadout: 'git-sync@1.0.0', file: '/x.sh' })).toEqual(FILE);
+    expect(bad({ loadout: 'git-sync@1.0.0', file: 'a/./x.sh' })).toEqual(FILE);
+    expect(bad({ loadout: 'git-sync@1.0.0', file: 'a'.repeat(201) })).toEqual(FILE);
+    expect(bad({ path: '/opt/x.sh', file: 'y' })).toEqual(['steps[0].script.file: only with loadout:']);
+    expect(bad({ run: 'x', path: '/opt/x.sh' })).toEqual(['steps[0].script: only one of run, path and loadout']);
+    expect(bad({ path: '/opt/x.sh', loadout: 'git-sync@1.0.0', file: 'x' })).toEqual(['steps[0].script: only one of run, path and loadout']);
+    expect(bad({})).toEqual(['steps[0].script: path: /opt/…, loadout: <id>@<version> with file:, or run: <script>']);
+  });
+  it('keeps the desktop message for a missing run', () => {
+    expect(validateDefinition(d({}), { workspace: ws })).toEqual({ ok: false, errors: ['steps[0].script.run: the script text is required'] });
+  });
+  it('only accepts step ids the drain re-run pattern (auto-<runId>-<stepId>) matches', () => {
+    const FRESH_STEP = /^[A-Za-z0-9_-]+$/;
+    for (const id of ['sync', 'a_b', 'a-1']) {
+      expect(validateDefinition(d({ path: '/opt/x' }, id), { workspace: ws, remote: true }).ok).toBe(true);
+      expect(FRESH_STEP.test(id)).toBe(true);
+    }
+    for (const id of ['a.b', 'a b', 'a/b', '', 'a:b']) expect(validateDefinition(d({ path: '/opt/x' }, id), { workspace: ws, remote: true }).ok).toBe(false);
+  });
+});
