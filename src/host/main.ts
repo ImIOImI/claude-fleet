@@ -18,6 +18,7 @@ import { pgPoolConfig, storeSecretEnvNames } from '../main/store/storeConfig.js'
 import { openHostDbRetrying, startDbHealth, type DbHealth, type HostDbHandle } from './hostDb.js';
 import { resolveHostWorkspaceId, resolveWorkspaceId } from './hostState.js';
 import { startHolder, type Holder } from './holder.js';
+import { loadoutScriptSettings, loadoutScriptToken, loadoutScripts } from './loadoutScript.js';
 import { historyRpcChannels } from './historyRpc.js';
 import { hostMcpArgs } from './hostMcp.js';
 import { LEASE_RENEW_MS, LEASE_TTL_MS, LeaseManager, memoryLeaseStore, type LeaseStore, type LostReason } from './lease.js';
@@ -175,6 +176,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
       })
     : Promise.resolve(true);
   let cred = null as CredServer | null;
+  const scripts = loadoutScripts({ settings: () => loadoutScriptSettings(procEnv), token: loadoutScriptToken(() => cred?.minter ?? null) });
   const credListen: ListenTarget = env.credPort !== null ? { port: env.credPort } : { path: env.credSocket };
   async function startCred(): Promise<void> {
     const app = config.github?.app;
@@ -381,7 +383,8 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
         search: config.search,
         embedDir: env.embedDir,
         embedder: opts.embedder,
-        gate
+        gate,
+        scripts
       })
         .catch((err: Error) => {
           log.log('error', 'holder start failed; giving up the lease', { error: err.message });

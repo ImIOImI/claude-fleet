@@ -77,6 +77,7 @@ describe('credential socket', () => {
     srv = null;
     const minter = createTokenMinter({ creds: await loadAppCredentials({ appId: '1', installationId: '2', keyFile: join(sock, '..', '..', 'key.pem') }), apiBase: gh!.url });
     srv = await listenCred({ path: sock }, minter, createLogger(() => undefined));
+    expect(srv.minter).toBe(minter);
     expect(await requestToken(sock, { repositories: ['a'] })).toMatch(/^ghs_/);
     const file = join(sock, '..', 'not-a-socket');
     writeFileSync(file, 'x');

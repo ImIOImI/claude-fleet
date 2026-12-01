@@ -175,6 +175,18 @@ describe('script steps (#407 Phase 7)', () => {
     expect((await s.store.getRun(run.id))!.steps[0].detail).toMatchObject({ via: 'workspace', source: 'git-sync@1.0.0 0123456789ab a.sh' });
   });
 
+  it('counts a todo or notify only when a sink took it; with no sink each is a warning', async () => {
+    const s = await scripted([{ exitCode: 0, stdout: '{"todo":{"title":"t"}}\n{"notify":{"title":"n"}}\n' }]);
+    delete s.deps.emitTodo;
+    delete s.deps.emitNotify;
+    const a = await s.store.create(sdef([{ id: 'sync', script: { run: 'x' } }]), USER);
+    const run = await s.store.startRun(a, { kind: 'manual' }, {}, 'running');
+    await executeRun(s.deps, a, run, { callerSupplied: false });
+    expect((await s.store.getRun(run.id))!.steps[0].detail).toMatchObject({
+      todos: 0, notifications: 0, warnings: ['todo "t": the inbox is unavailable', 'notify "n": notifications are unavailable']
+    });
+  });
+
   it('drops the cut last line of a truncated stdout and says so', async () => {
     const s = await scripted([{ exitCode: 0, stdout: '{"todo":{"title":"kept"}}\n{"todo":{"title":"cu' }]);
     s.deps.execScript = async () => ({ exitCode: 0, stdout: '{"todo":{"title":"kept"}}\n{"todo":{"title":"cu', stderr: '', timedOut: false, stdoutTruncated: true });

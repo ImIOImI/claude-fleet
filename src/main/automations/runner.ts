@@ -135,10 +135,18 @@ async function runScriptStep(
   const failed = res.timedOut || (res.exitCode !== 0 && res.exitCode !== EXIT_NOTHING_TO_DO);
   if (!failed) {
     for (const t of out.todos) {
-      try { await deps.emitTodo?.(a.id, run.id, t); todos++; } catch (e) { warnings.push(`todo "${String(t.title ?? '')}": ${(e as Error).message}`); }
+      try {
+        if (!deps.emitTodo) throw new Error('the inbox is unavailable');
+        await deps.emitTodo(a.id, run.id, t);
+        todos++;
+      } catch (e) { warnings.push(`todo "${String(t.title ?? '')}": ${(e as Error).message}`); }
     }
     for (const n of out.notifies) {
-      try { await deps.emitNotify?.(a.id, run.id, n); notes++; } catch (e) { warnings.push(`notify "${String(n.title ?? '')}": ${(e as Error).message}`); }
+      try {
+        if (!deps.emitNotify) throw new Error('notifications are unavailable');
+        await deps.emitNotify(a.id, run.id, n);
+        notes++;
+      } catch (e) { warnings.push(`notify "${String(n.title ?? '')}": ${(e as Error).message}`); }
     }
     if (out.state !== undefined) await deps.store.setState(a.id, out.state);
     if (out.next !== undefined) {

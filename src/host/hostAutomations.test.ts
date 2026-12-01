@@ -17,6 +17,7 @@ import { closeHostAutomationsRigs, hostAutomationsRig } from './testHostAutomati
 import { memoryDrainStore } from './drainStore.js';
 import { automationOwner, type OwnerClaim } from './sessionOwners.js';
 import { automationRpcChannels, runtimeOf } from './automationRpc.js';
+import type { LoadoutScripts } from './loadoutScript.js';
 import { dispatchRpc } from './rpc.js';
 import type { Principal } from './attachHub.js';
 
@@ -533,5 +534,87 @@ describe('while the workspace drains', () => {
     expect(await r.deps.freshState('ws', 'auto-F-s')).toBe('interrupted');
     expect(await r.deps.freshState('ws', 'auto-G-s')).toBe('ended');
     expect(await r.deps.freshState('ws', 'auto-H-s')).toBe('ended');
+  });
+});
+
+describe('script steps on the host (D178–D184)', () => {
+  const sync = (script: Record<string, unknown>) => ({ definition: { name: 'git-sync', triggers: [{ manual: {} }], concurrency: 'skip', steps: [{ id: 'sync', script: { runIn: '$self', timeout: '4m', ...script } }] }, enabled: true });
+
+  async function startScripted(scripts?: LoadoutScripts) {
+    const store = await openTestInbox();
+    const broker = fakeBroker([]);
+    const logs: string[] = [];
+    broker.ops.status = async () => ({ instance: 'i', phase: 'serving', features: ['script'], sessions: [] });
+    h = await startHostAutomations({
+      inbox: store, workspace: () => WS, ops: broker.ops, mcpArgs: MCP_ARGS, events: { publish: () => undefined },
+      log: createLogger((l) => logs.push(l)), tickMs: 60_000, settleMs: 50, scripts
+    });
+    return { store, broker, logs };
+  }
+
+  it('runs a path step in the hosted workspace and files its todo and notify as undelivered notices', async () => {
+    const { store, broker } = await startScripted();
+    await h!.reconcile([sync({ path: '/opt/fleet-agent/bin/fleet-git-sync.sh' })]);
+    const [a] = await h!.automations.list();
+    expect(a.enabled).toBe(true);
+    const run = await h!.automations.run(a.id, { kind: 'manual', by: USER, args: {} });
+    await expect.poll(() => broker.created.length).toBe(1);
+    expect(broker.created[0]).toMatchObject({ id: `auto-${run.id}-sync`, headless: true, script: { exec: '/opt/fleet-agent/bin/fleet-git-sync.sh', dir: `/workspace/automations/${a.id}` } });
+    expect(broker.created[0].script!.env).toMatchObject({ FLEET_RUN_ID: run.id, FLEET_AUTOMATION: 'git-sync', FLEET_STATE: '{}' });
+    broker.finishScript(`auto-${run.id}-sync`, { exitCode: 0, stdout: '{"todo":{"title":"git-sync: conflict in fleet-reviews","key":"git-sync:fleet-reviews:conflict"}}\n{"notify":{"title":"git-sync can\'t sync /shared/fleet-reviews","key":"git-sync:fleet-reviews:failing"}}\n{"state":{"failures":{}}}\n' });
+    await expect.poll(async () => (await h!.store.getRun(run.id))?.status, { timeout: 10_000 }).toBe('succeeded');
+    const step = (await h!.store.getRun(run.id))!.steps[0];
+    expect(step).toMatchObject({ kind: 'script', workspaceId: WS.id, status: 'succeeded', detail: { via: 'workspace', source: '/opt/fleet-agent/bin/fleet-git-sync.sh', todos: 1, notifications: 1 } });
+    expect((step.detail as Record<string, unknown>).warnings).toBeUndefined();
+    expect((await store.list({})).map((t) => t.title)).toContain('git-sync: conflict in fleet-reviews');
+    const notices = await h!.notices.feed({ sinceTs: 0, limit: 100 });
+    expect(notices.map((n) => [n.kind, n.title, n.delivered, n.heldReason, n.dedupeKey])).toContainEqual(['post', "git-sync can't sync /shared/fleet-reviews", false, 'remote', 'git-sync:fleet-reviews:failing']);
+    expect(await h!.store.getState(a.id)).toEqual({ failures: {} });
+  });
+
+  it('runs a loadout step with the pinned text and its label as source', async () => {
+    const asked: string[] = [];
+    const { broker } = await startScripted({ get: async (r) => { asked.push(`${r.loadout} ${r.file}`); return { commit: 'c'.repeat(40), text: 'echo pinned', label: `${r.loadout} cccccccccccc ${r.file}` }; } });
+    await h!.reconcile([sync({ loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh' })]);
+    const [a] = await h!.automations.list();
+    const run = await h!.automations.run(a.id, { kind: 'manual', by: USER, args: {} });
+    await expect.poll(() => broker.created.length).toBe(1);
+    expect(broker.created[0].script).toMatchObject({ run: 'echo pinned' });
+    broker.finishScript(`auto-${run.id}-sync`, { exitCode: 0 });
+    await expect.poll(async () => (await h!.store.getRun(run.id))?.status, { timeout: 10_000 }).toBe('succeeded');
+    expect((await h!.store.getRun(run.id))!.steps[0].detail).toMatchObject({ via: 'workspace', source: 'git-sync@1.0.0 cccccccccccc automations/git-sync/fleet-git-sync.sh' });
+  });
+
+  it('prefetches loadout scripts at reconcile and logs a failure without skipping the automation', async () => {
+    const asked: string[] = [];
+    const { logs } = await startScripted({ get: async (r) => { asked.push(`${r.loadout} ${r.file}`); throw new Error(`${r.loadout}: resolve: tag git-sync/v1.0.0 → HTTP 404`); } });
+    await h!.reconcile([sync({ loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh' })]);
+    expect((await h!.automations.list()).map((a) => a.name)).toEqual(['git-sync']);
+    await expect.poll(() => logs.some((l) => l.includes('host-config script fetch failed') && l.includes('HTTP 404'))).toBe(true);
+    expect(asked).toEqual(['git-sync@1.0.0 automations/git-sync/fleet-git-sync.sh']);
+  });
+
+  it('skips an inline-run host-config automation with the refusal logged', async () => {
+    const { logs } = await startScripted();
+    await h!.reconcile([sync({ run: 'echo hi' })]);
+    expect(await h!.automations.list()).toEqual([]);
+    expect(logs.some((l) => l.includes('host-config automation skipped') && l.includes('inline scripts are not available on a remote host'))).toBe(true);
+  });
+
+  it('a CREATE refused as draining queues the run\'s one re-run, as fresh steps do', async () => {
+    const store = await openTestInbox();
+    const broker = fakeBroker([]);
+    broker.ops.status = async () => ({ instance: 'i', phase: 'serving', features: ['script'], sessions: [] });
+    broker.ops.create = async () => ({ ok: false, error: 'draining: the pod is restarting' });
+    const drains = memoryDrainStore();
+    const marked: string[] = [];
+    const markRetry = drains.markRetry.bind(drains);
+    drains.markRetry = async (runId, automationId, at) => { marked.push(runId); return markRetry(runId, automationId, at); };
+    h = await startHostAutomations({ inbox: store, workspace: () => WS, ops: broker.ops, mcpArgs: MCP_ARGS, events: { publish: () => undefined }, log: createLogger(() => undefined), tickMs: 60_000, settleMs: 50, drains });
+    await h.reconcile([sync({ path: '/opt/fleet-agent/bin/fleet-git-sync.sh' })]);
+    const [a] = await h.automations.list();
+    const run = await h.automations.run(a.id, { kind: 'manual', by: USER, args: {} });
+    await expect.poll(async () => (await h!.store.getRun(run.id))?.error).toMatch(HOST_RESTART_ERROR);
+    expect(marked).toEqual([run.id]);
   });
 });

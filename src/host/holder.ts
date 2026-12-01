@@ -22,6 +22,7 @@ import { pgActionLedger } from './hostActions.js';
 import { startHostAutomations, type HostAutomations } from './hostAutomations.js';
 import { startHostDrain } from './hostDrain.js';
 import { startHostIndexer } from './hostIndexer.js';
+import type { LoadoutScripts } from './loadoutScript.js';
 import type { ListenTarget } from './endpoint.js';
 import { hostUsageRecorder, startHostMcp, type HostMcp } from './hostMcp.js';
 import type { Logger } from './log.js';
@@ -58,6 +59,8 @@ export interface HolderOptions {
   embedder?: Pick<HostEmbedderOptions, 'launch' | 'env'>;
   /** The workspace pod's drain (D148). */
   gate?: DrainGate;
+  /** Pinned-loadout script resolver (D179). */
+  scripts?: LoadoutScripts;
 }
 
 export interface Holder {
@@ -166,7 +169,7 @@ export async function startHolder(o: HolderOptions): Promise<Holder> {
     if (indexer) void indexer.backfill().catch((err: Error) => o.log.log('warn', 'index backfill failed', { error: err.message }));
     automations = await startHostAutomations({
       inbox: stores.inbox, workspace: o.workspace, ops: o.ops, owners, mcpArgs: o.mcp.args, events: o.events, log: o.log,
-      ledger: pgActionLedger(ledgerK), gate: o.gate, drains
+      ledger: pgActionLedger(ledgerK), gate: o.gate, drains, scripts: o.scripts
     });
     await automations.reconcile(o.automations());
     if (o.gate) drainHooks = startHostDrain({ gate: o.gate, drains, automations, owners, log: o.log });
