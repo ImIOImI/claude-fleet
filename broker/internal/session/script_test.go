@@ -54,11 +54,42 @@ func TestScriptRunsWithEnvDirAndSeparateStreams(t *testing.T) {
 	}
 }
 
-func TestScriptScratchIsTheBrokers(t *testing.T) {
+func TestScriptEnvIsTheAllowlist(t *testing.T) {
 	m, root := scriptMgr(t)
-	r := runSpec(t, m, "sc", ScriptSpec{Run: `echo "$FLEET_SCRATCH"`, Env: map[string]string{"FLEET_SCRATCH": "/elsewhere"}, Dir: root + "/automations/a", TimeoutMs: 5000})
-	if string(r.Stdout) != root+"/automations/a\n" {
-		t.Fatalf("scratch %q", r.Stdout)
+	env := map[string]string{"ARG_X_1": "a"}
+	for _, k := range []string{"FLEET_RUN_ID", "FLEET_AUTOMATION", "FLEET_ARGS", "FLEET_STATE", "FLEET_TRIGGER"} {
+		env[k] = k
+	}
+	r := runSpec(t, m, "sc", ScriptSpec{Run: `echo "$FLEET_SCRATCH $FLEET_TRIGGER $ARG_X_1"`, Env: env, Dir: root + "/automations/a", TimeoutMs: 5000})
+	if string(r.Stdout) != root+"/automations/a FLEET_TRIGGER a\n" {
+		t.Fatalf("env %q", r.Stdout)
+	}
+	for _, k := range []string{"FLEET_SCRATCH", "FLEET_HOST_CRED_ADDR", "FLEET_HOST_MCP_ADDR", "FLEET_GH_REAL", "FLEET_RUN_IDX"} {
+		err := ValidateScriptSpec(ScriptSpec{Run: "true", Env: map[string]string{k: "x"}, Dir: root + "/automations/a", TimeoutMs: 5000}, m.cfg.Script)
+		if err == nil || err.Error() != fmt.Sprintf("script: env key %q is reserved", k) {
+			t.Errorf("%s: %v", k, err)
+		}
+	}
+}
+
+// A ms value whose nanosecond product wraps into the allowed range is still refused.
+func TestScriptTimeoutOverflowIsRefused(t *testing.T) {
+	m, root := scriptMgr(t)
+	if err := ValidateScriptSpec(ScriptSpec{Run: "true", Dir: root + "/automations/a", TimeoutMs: 18446744133710}, m.cfg.Script); err == nil {
+		t.Fatal("overflowing timeoutMs accepted")
+	}
+}
+
+func TestScriptConfigPrefixesAreNormalized(t *testing.T) {
+	c := ScriptConfig{DirRoot: "/workspace", ExecPrefix: "/opt//x/../"}.withDefaults()
+	if c.DirRoot != "/workspace/" || c.ExecPrefix != "/opt/" {
+		t.Fatalf("normalized %+v", c)
+	}
+	if err := ValidateScriptSpec(ScriptSpec{Run: "true", Dir: "/workspacefoo/a", TimeoutMs: 5000}, c); err == nil {
+		t.Fatal("sibling of the root accepted")
+	}
+	if c := (ScriptConfig{DirRoot: "/"}).withDefaults(); c.DirRoot != "/" {
+		t.Fatalf("root %q", c.DirRoot)
 	}
 }
 
@@ -182,12 +213,13 @@ func TestScriptLeftoversAreKilledAtExit(t *testing.T) {
 	assertDead(t, pidFile)
 }
 
+// The group dies as soon as the root exits, before the pipes drain: a leftover's later output is never captured.
 func TestScriptLeftoverHoldingStdoutDoesNotHangIt(t *testing.T) {
 	m, root := scriptMgr(t)
 	start := time.Now()
-	r := runScript(t, m, root, "s5", `echo hi; sleep 60 & exit 0`, 30000)
-	if r.ExitCode != 0 || string(r.Stdout) != "hi\n" || time.Since(start) > 5*time.Second {
-		t.Fatalf("leftover: %+v after %v", r, time.Since(start))
+	r := runScript(t, m, root, "s5", `echo hi; (sleep 0.5; echo late; sleep 60) & exit 0`, 30000)
+	if r.ExitCode != 0 || string(r.Stdout) != "hi\n" || time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("leftover: %+v stdout=%q after %v", r, r.Stdout, time.Since(start))
 	}
 }
 
@@ -196,7 +228,7 @@ func TestScriptValidationAndRefusals(t *testing.T) {
 	dir := root + "/automations/a"
 	bigEnv := map[string]string{}
 	for i := 0; i < 4; i++ {
-		bigEnv[fmt.Sprintf("FLEET_X%d", i)] = strings.Repeat("v", 70<<10)
+		bigEnv[fmt.Sprintf("ARG_X%d", i)] = strings.Repeat("v", 70<<10)
 	}
 	manyEnv := map[string]string{}
 	for i := 0; i <= ScriptEnvMaxKeys; i++ {
@@ -291,7 +323,7 @@ func TestScriptReleaseAndRetention(t *testing.T) {
 	}
 	start := time.Now()
 	r, err := m.ScriptResult("r1", true)
-	if err != nil || r.Alive || s.Alive() || time.Since(start) > time.Second {
+	if err != nil || r.Alive || s.Alive() || r.Ended != ReasonReleased || time.Since(start) > time.Second {
 		t.Fatalf("release: %+v %v after %v", r, err, time.Since(start))
 	}
 	assertDead(t, pidFile)
@@ -372,5 +404,46 @@ func TestRetentionNeverDropsAReusedID(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	if m.Get("re") == nil {
 		t.Fatal("the first session's retention removed its successor")
+	}
+}
+
+func TestReleaseDropsRetentionAndBuffers(t *testing.T) {
+	m, root := scriptMgr(t)
+	runScript(t, m, root, "rb", "echo out", 5000)
+	s := m.Get("rb")
+	if !waitUntil(func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.script.retention != nil }) {
+		t.Fatal("no retention timer once ended")
+	}
+	if _, err := m.ScriptResult("rb", true); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	ret, out := s.script.retention, s.script.stdout.b
+	s.mu.Unlock()
+	if ret != nil || out != nil {
+		t.Fatalf("released session keeps retention=%v stdout=%q", ret, out)
+	}
+
+	live, _ := m.CreateScript("rl", ScriptSpec{Run: "sleep 30", Dir: root + "/automations/a", TimeoutMs: 60000})
+	if _, err := m.ScriptResult("rl", true); err != nil {
+		t.Fatal(err)
+	}
+	<-live.Done()
+	time.Sleep(50 * time.Millisecond)
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	if live.script.retention != nil {
+		t.Fatal("retention started after release")
+	}
+}
+
+func TestRootPidsExcludeScripts(t *testing.T) {
+	m, root := scriptMgr(t)
+	s, err := m.CreateScript("rp", ScriptSpec{Run: "sleep 30", Dir: root + "/automations/a", TimeoutMs: 60000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.RootPids()[s.Pid()]; ok {
+		t.Fatal("script session in RootPids")
 	}
 }

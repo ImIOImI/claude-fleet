@@ -83,7 +83,7 @@ func (m *Manager) CreateScript(id string, spec ScriptSpec) (*Session, error) {
 	go s.wait()
 	go func() {
 		<-s.Done()
-		time.AfterFunc(m.cfg.Script.Retention, func() { m.removeIf(id, s) })
+		s.startRetention(m.cfg.Script.Retention, func() { m.removeIf(id, s) })
 	}()
 	m.changed()
 	return s, nil
@@ -99,7 +99,7 @@ func (m *Manager) ScriptResult(id string, release bool) (Result, error) {
 		return Result{}, ErrNotScript
 	}
 	if release && s.Alive() {
-		s.killGroup()
+		s.KillWith(ReasonReleased)
 		select {
 		case <-s.Done():
 		case <-time.After(TerminateGrace):
@@ -107,6 +107,7 @@ func (m *Manager) ScriptResult(id string, release bool) (Result, error) {
 	}
 	r, _ := s.Result()
 	if release {
+		s.releaseScript()
 		m.removeIf(id, s)
 	}
 	return r, nil
@@ -161,7 +162,7 @@ func (m *Manager) List() []SessionInfo {
 	return out
 }
 
-// RootPids maps each live session's PTY root pid → session id. LISTPORTS
+// RootPids maps each live claude session's PTY root pid → session id. LISTPORTS
 // uses it to attribute a listening port to the session whose process tree
 // spawned the server. Dead-but-listed sessions are excluded: their pid may
 // already be reused by an unrelated process.
@@ -170,7 +171,7 @@ func (m *Manager) RootPids() map[int]string {
 	defer m.mu.Unlock()
 	out := make(map[int]string, len(m.sessions))
 	for id, s := range m.sessions {
-		if !s.Alive() {
+		if !s.Alive() || s.IsScript() {
 			continue
 		}
 		if pid := s.Pid(); pid > 0 {

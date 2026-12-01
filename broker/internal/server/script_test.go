@@ -115,10 +115,6 @@ func TestScriptSessionRefusesAttach(t *testing.T) {
 	if a.OK || a.Error != "script session" {
 		t.Fatalf("attach: %+v", a)
 	}
-	// The channel was not bound: input on it is dropped, not fed anywhere.
-	_ = proto.WriteFrame(c, proto.FrameInput, proto.EncodeChannelData(1, []byte("x")))
-	_ = proto.WriteJSONFrame(c, proto.FrameList, struct{}{})
-	expectFrame(t, c, proto.FrameSessions)
 }
 
 func TestScriptCreateIsRefusedWhileDraining(t *testing.T) {

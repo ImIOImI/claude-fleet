@@ -35,6 +35,7 @@ const (
 	ReasonIdle        = "drain-idle"
 	ReasonInterrupted = "drain-interrupted"
 	ReasonKilled      = "drain-killed"
+	ReasonReleased    = "released"
 )
 
 // TerminateGrace is how long a drain-closed session gets between SIGTERM and SIGKILL.
@@ -138,6 +139,10 @@ func (s *Session) pump() {
 // wait blocks until claude exits, then marks the session dead. Called
 // by the manager in a goroutine right after newSession returns.
 func (s *Session) wait() {
+	if s.script != nil {
+		s.waitRootExit()
+		s.signalGroup(syscall.SIGKILL)
+	}
 	err := s.cmd.Wait()
 	if s.script != nil {
 		s.finishScript()

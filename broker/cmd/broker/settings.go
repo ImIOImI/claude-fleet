@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -44,6 +45,18 @@ func drainSettings(getenv func(string) string) (bool, drain.Config, error) {
 		return false, cfg, fmt.Errorf("CLAUDE_FLEET_BROKER_DRAIN_SOFT and CLAUDE_FLEET_BROKER_DRAIN_HARD need 1s <= soft < hard <= 24h, got %v and %v", cfg.Soft, cfg.Hard)
 	}
 	return on == "1", cfg, nil
+}
+
+// scriptRoot is CLAUDE_FLEET_BROKER_SCRIPT_ROOT (tests only); script dirs must sit under it.
+func scriptRoot(getenv func(string) string) (string, error) {
+	r := getenv("CLAUDE_FLEET_BROKER_SCRIPT_ROOT")
+	if r == "" {
+		return "/workspace/", nil
+	}
+	if !filepath.IsAbs(r) {
+		return "", fmt.Errorf("CLAUDE_FLEET_BROKER_SCRIPT_ROOT must be an absolute path, got %q", r)
+	}
+	return r, nil
 }
 
 func ctlPath(getenv func(string) string) string {
