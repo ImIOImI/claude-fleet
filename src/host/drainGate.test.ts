@@ -8,7 +8,7 @@ import { fakeBroker } from './testFakes.js';
 const st = (phase: BrokerState['phase'], instance = 'i1', sessions: BrokerState['sessions'] = []): BrokerState =>
   ({ instance, phase, sessions, ...(phase !== 'serving' ? { softAt: 100, hardAt: 200 } : {}) });
 
-function rig(opts: { legacyMs?: number } = {}) {
+function rig(opts: { legacyMs?: number; now?: () => number } = {}) {
   const broker = fakeBroker([]);
   const events = new EventHub();
   const sent: Array<{ channel: string; payload: unknown }> = [];
@@ -20,9 +20,11 @@ function rig(opts: { legacyMs?: number } = {}) {
     return () => { t.live = false; };
   };
   const fire = (ms: number) => { for (const t of timers.filter((x) => x.live && x.ms === ms)) { t.live = false; t.fn(); } };
-  const gate = startDrainGate({ ops: broker.ops, log: createLogger(() => undefined), events, schedule, legacyMs: opts.legacyMs ?? 5000, retryMs: 1000, retryMaxMs: 4000 });
+  const lines: Array<Record<string, unknown>> = [];
+  const gate = startDrainGate({ ops: broker.ops, log: createLogger((l) => lines.push(JSON.parse(l))), events, schedule, legacyMs: opts.legacyMs ?? 5000, retryMs: 1000, retryMaxMs: 4000, now: opts.now });
   const drain = () => sent.filter((e) => e.channel === 'broker:drain').map((e) => e.payload);
-  return { broker, gate, drain, fire, timers };
+  const logged = (msg: string) => lines.filter((l) => l.msg === msg);
+  return { broker, gate, drain, fire, timers, logged };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -182,5 +184,118 @@ describe('DrainGate edge cases', () => {
     expect(timers.some((t) => t.live && t.ms === 5000)).toBe(false);
     expect(gate.phase()).toBe('unknown');
     gate.stop();
+  });
+});
+
+describe('DrainGate redial after a drained broker goes away', () => {
+  it('draining A, close, failed dials, then B serving: the gate serves B and logs each dial', async () => {
+    const { broker, gate, fire, logged } = rig();
+    await tick();
+    broker.pushState(st('draining', 'A'));
+    broker.setWatchable(false);
+    broker.dropWatch();
+    expect(gate.phase()).toBe('unknown');
+    for (const ms of [1000, 2000, 4000]) {
+      fire(ms);
+      await tick();
+      expect(gate.phase()).toBe('unknown');
+    }
+    broker.setWatchable(true);
+    fire(4000);
+    await tick();
+    broker.pushState(st('serving', 'B'));
+    expect(gate.phase()).toBe('serving');
+    expect(gate.last()?.instance).toBe('B');
+    expect(logged('broker watch dialing')).toHaveLength(5);
+    expect(logged('broker watch failed').map((l) => l.level)).toEqual(['info', 'info', 'info']);
+    expect(logged('broker watch closed')).toMatchObject([{ level: 'info', instance: 'A' }]);
+    expect(logged('broker watch connected')).toMatchObject([{ instance: 'A' }, { instance: 'B', phase: 'serving' }]);
+  });
+
+  it('a done broker whose WATCH stays open is hung up on and redialled; the next instance serves', async () => {
+    const { broker, gate, fire, logged } = rig();
+    await tick();
+    broker.pushState(st('draining', 'A'));
+    broker.pushState(st('done', 'A'));
+    broker.pushState(st('done', 'A'));
+    expect(gate.phase()).toBe('draining');
+    fire(3000);
+    expect(broker.watchers.size).toBe(0);
+    expect(gate.phase()).toBe('unknown');
+    expect(logged('broker drain done; redialing for the next instance')).toHaveLength(1);
+    fire(1000);
+    await tick();
+    expect(broker.watchers.size).toBe(1);
+    broker.pushState(st('serving', 'B'));
+    expect(gate.phase()).toBe('serving');
+    expect(gate.last()?.instance).toBe('B');
+  });
+
+  it('a redial that lands on the same done instance keeps backing off', async () => {
+    const { broker, gate, fire, timers } = rig();
+    await tick();
+    broker.pushState(st('done', 'A'));
+    fire(3000);
+    fire(1000);
+    await tick();
+    broker.pushState(st('done', 'A'));
+    expect(gate.phase()).toBe('draining');
+    fire(3000);
+    expect(timers.some((t) => t.live && t.ms === 2000)).toBe(true);
+  });
+
+  it('a dial that never settles times out and is retried; its late connection is closed', async () => {
+    const timers: Array<{ fn: () => void; ms: number; live: boolean }> = [];
+    const schedule = (fn: () => void, ms: number) => {
+      const t = { fn, ms, live: true };
+      timers.push(t);
+      return () => { t.live = false; };
+    };
+    const fire = (ms: number) => { for (const t of timers.filter((x) => x.live && x.ms === ms)) { t.live = false; t.fn(); } };
+    let lateStopped = false;
+    let resolveFirst: (w: { stop(): void }) => void = () => undefined;
+    const handlers: Array<{ onState(s: BrokerState): void; onClose(): void }> = [];
+    let n = 0;
+    const ops = {
+      watch: (h: { onState(s: BrokerState): void; onClose(): void }) => {
+        handlers.push(h);
+        return ++n === 1 ? new Promise<{ stop(): void }>((r) => { resolveFirst = r; }) : Promise.resolve({ stop: () => undefined });
+      }
+    };
+    const lines: Array<Record<string, unknown>> = [];
+    const gate = startDrainGate({ ops, log: createLogger((l) => lines.push(JSON.parse(l))), events: new EventHub(), schedule, retryMs: 1000 });
+    await tick();
+    expect(gate.phase()).toBe('unknown');
+    fire(10_000);
+    expect(lines.some((l) => l.msg === 'broker watch dial timed out; redialing')).toBe(true);
+    fire(1000);
+    await tick();
+    expect(n).toBe(2);
+    handlers[1].onState(st('serving', 'B'));
+    expect(gate.phase()).toBe('serving');
+    resolveFirst({ stop: () => { lateStopped = true; } });
+    await tick();
+    expect(lateStopped).toBe(true);
+    handlers[0].onState(st('draining', 'A'));
+    expect(gate.phase()).toBe('serving');
+    gate.stop();
+  });
+
+  it('a long run of failed dials is logged sparsely, with a suppressed count', async () => {
+    let t = 1_000_000;
+    const { broker, fire, logged } = rig({ now: () => t });
+    broker.setWatchable(false);
+    broker.dropWatch();
+    for (let i = 0; i < 10; i++) {
+      fire(1000); fire(2000); fire(4000);
+      await tick();
+    }
+    const failed = logged('broker watch failed').length;
+    expect(failed).toBeLessThan(6);
+    t += 30_000;
+    fire(4000);
+    await tick();
+    const last = logged('broker watch dialing').at(-1);
+    expect(last?.suppressed).toBeGreaterThan(0);
   });
 });
