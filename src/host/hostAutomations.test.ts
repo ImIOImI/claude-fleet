@@ -132,6 +132,17 @@ describe('startHostAutomations', () => {
     expect(published.some(([c]) => c === 'automations:changed')).toBe(true);
   });
 
+  it('reconciles and updates a definition with path and loadout script steps (D185)', async () => {
+    await start();
+    const sync = (file: string) => ({ definition: { name: 'sync', triggers: [{ manual: {} }], steps: [{ id: 'img', script: { path: '/opt/fleet-agent/bin/s.sh', runIn: '$self' } }, { id: 'pin', script: { loadout: 'git-sync@1.0.0', file } }] }, enabled: true });
+    await h!.reconcile([sync('a.sh')]);
+    expect(await names()).toEqual([['sync', true, 1]]);
+    await h!.reconcile([sync('b.sh')]);
+    expect(await names()).toEqual([['sync', true, 2]]);
+    const [a] = await h!.automations.list();
+    expect(a.definition.steps[1]).toEqual({ id: 'pin', script: { loadout: 'git-sync@1.0.0', file: 'b.sh' } });
+  });
+
   it('skips an invalid definition, keeps its current row, and leaves other automations alone', async () => {
     const { logs } = await start();
     await h!.reconcile([fresh('a'), fresh('live')]);
@@ -265,7 +276,7 @@ describe('startHostAutomations', () => {
     expect(broker.created[0].args.slice(-2)).toEqual(['--', expect.stringMatching(/^--model=x review/)]);
   });
 
-  it('refuses script and live steps at run time, before any step runs', async () => {
+  it('refuses inline script and live steps at run time, before any step runs', async () => {
     const { broker, store } = await start();
     const s = new AutomationStore(store.kysely);
     const defOf = (name: string, steps: AutomationDef['steps']): AutomationDef => ({ name, triggers: [{ manual: {} }], concurrency: 'skip', steps });
@@ -273,7 +284,7 @@ describe('startHostAutomations', () => {
     const live = await s.create(defOf('live', [ok, { id: 'go', prompt: { workspace: WS.id, mode: 'live', message: 'x' } }]), USER, Date.now(), true, { ...HOST_CONFIG_ORIGIN });
     const script = await s.create(defOf('script', [ok, { id: 'sh', script: { run: 'echo hi', runIn: WS.id } }]), USER, Date.now(), true, { ...HOST_CONFIG_ORIGIN });
     await expect(h!.automations.run(live.id, { kind: 'manual', by: USER, args: {} })).rejects.toThrow(/mode: live is not available on a remote host/);
-    await expect(h!.automations.run(script.id, { kind: 'manual', by: USER, args: {} })).rejects.toThrow(/script steps are not available on a remote host/);
+    await expect(h!.automations.run(script.id, { kind: 'manual', by: USER, args: {} })).rejects.toThrow(/inline scripts are not available on a remote host/);
     await h!.automations.settle();
     expect(broker.created).toEqual([]);
   });

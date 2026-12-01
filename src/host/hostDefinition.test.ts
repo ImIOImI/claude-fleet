@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { validateDefinition } from '../main/automations/definition.js';
+import type { AutomationDef, ScriptStepDef } from '../preload/inboxTypes.js';
 import { hostResolver, remoteHostRefusals, substituteSelf } from './hostDefinition.js';
 
 const WS = { id: '01JC0000000000000000000000', name: 'review-bot' };
-const ctx = { workspace: hostResolver(WS), check: remoteHostRefusals };
+const ctx = { workspace: hostResolver(WS), check: remoteHostRefusals, remote: true };
 const fresh = { id: 'go', prompt: { workspace: 'review-bot', mode: 'fresh', message: 'review' } };
 
 describe('remote host definitions', () => {
@@ -19,7 +20,7 @@ describe('remote host definitions', () => {
     const live = validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ ...fresh, prompt: { ...fresh.prompt, mode: 'live' } }] }, ctx);
     expect(live).toEqual({ ok: false, errors: ['steps[0].prompt.mode: live is not available on a remote host; use mode: fresh'] });
     const script = validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script: { run: 'echo hi' } }] }, { ...ctx, hostShells: ['bash'] });
-    expect(script).toEqual({ ok: false, errors: ['steps[0].script: script steps are not available on a remote host yet'] });
+    expect(script).toEqual({ ok: false, errors: ['steps[0].script.run: inline scripts are not available on a remote host; use path: /opt/… or loadout: <id>@<version> with file:'] });
     const idle = validateDefinition({ name: 'a', triggers: [{ event: { on: 'session.idle' } }], steps: [fresh] }, ctx);
     expect(idle).toEqual({ ok: false, errors: ['triggers[0].event.on: session.idle events are not available on a remote host'] });
   });
@@ -61,11 +62,33 @@ describe('remote host definitions', () => {
       'triggers[0].event.on: session.idle events are not available on a remote host',
       'triggers[1].event.on: workspace.started events are not available on a remote host',
       'steps[0].prompt.mode: live is not available on a remote host; use mode: fresh',
-      'steps[1].script: script steps are not available on a remote host yet'
+      'steps[1].script.run: inline scripts are not available on a remote host; use path: /opt/… or loadout: <id>@<version> with file:'
     ] });
   });
   it('treats a step with both script and prompt as a script step, and refuses it', () => {
     const r = validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script: { run: 'echo hi', runIn: 'review-bot' }, prompt: fresh.prompt }] }, ctx);
-    expect(r).toEqual({ ok: false, errors: ['steps[0].script: script steps are not available on a remote host yet'] });
+    expect(r).toEqual({ ok: false, errors: ['steps[0].script.run: inline scripts are not available on a remote host; use path: /opt/… or loadout: <id>@<version> with file:'] });
+  });
+});
+
+describe('remote script steps (D178)', () => {
+  const base = (script: ScriptStepDef['script']): AutomationDef => ({ name: 'sync', triggers: [{ manual: {} }], steps: [{ id: 'sync', script }] });
+  it('allows path and loadout steps in the hosted workspace', () => {
+    expect(remoteHostRefusals(base({ path: '/opt/fleet-agent/bin/s.sh', runIn: 'W' }))).toEqual([]);
+    expect(remoteHostRefusals(base({ loadout: 'git-sync@1.0.0', file: 'a/b.sh' }))).toEqual([]);
+    for (const runIn of [undefined, '$self', 'review-bot', WS.id]) {
+      const v = validateDefinition(substituteSelf({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script: { path: '/opt/x/s.sh', ...(runIn ? { runIn } : {}) } }] }, WS.id), ctx);
+      expect(v.ok, String(runIn)).toBe(true);
+    }
+  });
+  it('refuses inline run, runIn: host and secrets', () => {
+    expect(remoteHostRefusals(base({ run: 'echo hi' }))).toEqual(['steps[0].script.run: inline scripts are not available on a remote host; use path: /opt/… or loadout: <id>@<version> with file:']);
+    expect(remoteHostRefusals(base({ path: '/opt/x', runIn: 'host', shell: 'bash' }))).toEqual(['steps[0].script.runIn: runIn: host is not available on a remote host']);
+    expect(remoteHostRefusals(base({ path: '/opt/x', secrets: ['TOKEN'] }))).toEqual(['steps[0].script.secrets: secrets are not available on a remote host']);
+    expect(remoteHostRefusals(base({ path: '/opt/x', secrets: [] }))).toEqual([]);
+  });
+  it('refuses another workspace in runIn', () => {
+    const v = validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script: { path: '/opt/x', runIn: 'other' } }] }, ctx);
+    expect(v.ok).toBe(false);
   });
 });

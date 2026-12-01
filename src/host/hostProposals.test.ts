@@ -57,13 +57,20 @@ describe('host proposals are config drafts (D126)', () => {
     await expect(mcp().proposeChange('SOMEONE-ELSE', { id: 'triage', definition: yaml('triage') })).rejects.toThrow(/unknown workspace/);
   });
 
-  it('refuses script and live steps with the host refusals', async () => {
+  it('refuses inline script and live steps with the host refusals', async () => {
     const { mcp } = await setup();
     const live = yaml('x').replace('mode: fresh', 'mode: live');
     await expect(mcp().propose(WS.id, { definition: live })).rejects.toThrow(/live is not available on a remote host/);
     const script = 'name: s\ntriggers:\n  - manual: {}\nsteps:\n  - id: sh\n    script: { run: "echo hi", runIn: $self }\n';
-    await expect(mcp().propose(WS.id, { definition: script })).rejects.toThrow(/script steps are not available on a remote host/);
+    await expect(mcp().propose(WS.id, { definition: script })).rejects.toThrow(/inline scripts are not available on a remote host/);
     expect(await h!.proposals.list()).toEqual([]);
+  });
+
+  it('accepts a path script step', async () => {
+    const { mcp } = await setup();
+    const script = 'name: s\ntriggers:\n  - manual: {}\nsteps:\n  - id: sh\n    script: { path: /opt/fleet-agent/bin/s.sh, runIn: $self }\n';
+    await mcp().propose(WS.id, { definition: script });
+    expect(await h!.proposals.list()).toHaveLength(1);
   });
 
   it('a draft may not name another workspace, by name or id, in a new or a change proposal', async () => {

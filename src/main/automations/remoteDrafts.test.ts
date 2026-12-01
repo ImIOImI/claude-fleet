@@ -43,7 +43,7 @@ describe('remote drafts (D127: drafting runs locally)', () => {
     r.request(O);
     expect(() => r.take(yaml('review-bot').replace('mode: fresh', 'mode: live'), null, 'new')).toThrow(/live is not available on a remote host/);
     const script = 'name: s\ntriggers:\n  - manual: {}\nsteps:\n  - id: a\n    prompt: { workspace: review-bot, mode: fresh, message: x }\n  - id: sh\n    script: { run: "echo hi" }\n';
-    expect(() => r.take(script, null, 'new')).toThrow(/script steps are not available on a remote host/);
+    expect(() => r.take(script, null, 'new')).toThrow(/inline scripts are not available on a remote host/);
     const mixed = yaml('review-bot') + '  - id: two\n    prompt: { workspace: local-ws, mode: fresh, message: x }\n';
     expect(() => r.take(mixed, null, 'new')).toThrow(/local-ws/);
     expect(r.list()).toEqual([]);

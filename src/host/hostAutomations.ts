@@ -167,6 +167,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
     emitTodo: async (id, runId, input) => inbox.host.todoFromAutomation(id, runId, input),
     resolveWorkspace: resolve,
     checkDefinition: remoteHostRefusals,
+    remote: true,
     mayRun: (a) => (fromConfig(a) ? null : 'it is not from the host config'),
     changed: automationsChanged,
     onError: warn('automation run failed to record'),
@@ -188,6 +189,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
     workspaceName: name,
     trusted: async () => false,
     checkDefinition: remoteHostRefusals,
+    remote: true,
     notify: notice,
     changed: () => {
       o.events.publish('automations:changed', null);
@@ -236,7 +238,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
    *  is adopted, and any other enabled row is disabled. A lost lease ends it; other failures skip one entry. */
   async function reconcileOnce(entries: HostAutomationEntry[]): Promise<void> {
     const ws = o.workspace();
-    const ctx = { workspace: resolve, check: remoteHostRefusals };
+    const ctx = { workspace: resolve, check: remoteHostRefusals, remote: true };
     const records = await store.list();
     const wanted = new Set<string>();
     const each = async (name: string, fn: () => Promise<void>): Promise<void> => {
