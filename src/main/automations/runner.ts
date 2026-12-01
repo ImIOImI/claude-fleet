@@ -26,8 +26,8 @@ export interface RunnerDeps {
   /** Script steps (#407 Phase 7). */
   execScript?(
     target: { kind: 'container'; workspaceId: string } | { kind: 'host'; shell: ScriptShell },
-    opts: { automationId: string; script: string; env: Record<string, string>; timeoutMs: number }
-  ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>;
+    opts: { automationId: string; runId: string; stepId: string; def: ScriptStepDef['script']; script: string; env: Record<string, string>; timeoutMs: number }
+  ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean; stdoutTruncated?: boolean; via?: string; source?: string }>;
   /** The automations workspace (default home of script steps), if set up. */
   automationsWorkspace?(): string | null;
   secret?(workspaceId: string, key: string): Promise<string | null>;
@@ -124,9 +124,12 @@ async function runScriptStep(
     trigger: { kind: run.trigger.kind, ...(ev?.workspaceId ? { workspace: deps.workspaceName(ev.workspaceId) } : {}), ...(ev?.todoTitle ? { todo: ev.todoTitle } : {}) },
     secrets
   });
-  const res = await deps.execScript(host ? { kind: 'host', shell: sc.shell! } : { kind: 'container', workspaceId: ws! }, { automationId: a.id, script: sc.run ?? '', env, timeoutMs });
-  const out = parseScriptOutput(res.stdout);
-  const warnings = [...out.warnings];
+  const res = await deps.execScript(host ? { kind: 'host', shell: sc.shell! } : { kind: 'container', workspaceId: ws! }, {
+    automationId: a.id, runId: run.id, stepId: step.id, def: sc, script: sc.run ?? '', env, timeoutMs
+  });
+  // A capped stdout may end mid-line; never parse that fragment as an emit.
+  const out = parseScriptOutput(res.stdoutTruncated ? res.stdout.slice(0, res.stdout.lastIndexOf('\n') + 1) : res.stdout);
+  const warnings = [...(res.stdoutTruncated ? ['stdout was cut at its size cap; the rest was dropped'] : []), ...out.warnings];
   let todos = 0;
   let notes = 0;
   const failed = res.timedOut || (res.exitCode !== 0 && res.exitCode !== EXIT_NOTHING_TO_DO);
@@ -143,7 +146,8 @@ async function runScriptStep(
     }
   }
   const detail = {
-    via: host ? `host:${sc.shell}` : 'container', exitCode: res.exitCode, todos, notifications: notes,
+    via: res.via ?? (host ? `host:${sc.shell}` : 'container'), ...(res.source ? { source: res.source } : {}), exitCode: res.exitCode, todos, notifications: notes,
+    ...(res.stdoutTruncated ? { stdoutTruncated: true } : {}),
     ...(warnings.length ? { warnings: warnings.slice(0, 10) } : {}),
     ...(out.text ? { stdout: tail(out.text, 20, 2000) } : {}),
     ...(res.stderr.trim() ? { stderr: tail(res.stderr, 20, 2000) } : {})

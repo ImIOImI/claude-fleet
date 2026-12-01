@@ -164,6 +164,29 @@ describe('script steps (#407 Phase 7)', () => {
   }
   const sdef = (steps: AutomationDef['steps']) => def({ steps });
 
+  it('passes run and step ids and the step def, and records via/source from the executor', async () => {
+    const s = await scripted([{ exitCode: 0, stdout: '' }]);
+    let seen: Record<string, unknown> = {};
+    s.deps.execScript = async (_t, o) => { seen = { runId: o.runId, stepId: o.stepId, def: o.def, script: o.script }; return { exitCode: 0, stdout: '', stderr: '', timedOut: false, via: 'workspace', source: 'git-sync@1.0.0 0123456789ab a.sh' }; };
+    const a = await s.store.create(sdef([{ id: 'sync', script: { run: 'x' } }]), USER);
+    const run = await s.store.startRun(a, { kind: 'manual' }, {}, 'running');
+    await executeRun(s.deps, a, run, { callerSupplied: false });
+    expect(seen).toEqual({ runId: run.id, stepId: 'sync', def: { run: 'x' }, script: 'x' });
+    expect((await s.store.getRun(run.id))!.steps[0].detail).toMatchObject({ via: 'workspace', source: 'git-sync@1.0.0 0123456789ab a.sh' });
+  });
+
+  it('drops the cut last line of a truncated stdout and says so', async () => {
+    const s = await scripted([{ exitCode: 0, stdout: '{"todo":{"title":"kept"}}\n{"todo":{"title":"cu' }]);
+    s.deps.execScript = async () => ({ exitCode: 0, stdout: '{"todo":{"title":"kept"}}\n{"todo":{"title":"cu', stderr: '', timedOut: false, stdoutTruncated: true });
+    const a = await s.store.create(sdef([{ id: 'sync', script: { run: 'x' } }]), USER);
+    const run = await s.store.startRun(a, { kind: 'manual' }, {}, 'running');
+    await executeRun(s.deps, a, run, { callerSupplied: false });
+    expect(s.todos).toEqual([{ title: 'kept' }]);
+    const detail = (await s.store.getRun(run.id))!.steps[0].detail as Record<string, unknown>;
+    expect(detail).toMatchObject({ stdoutTruncated: true, warnings: ['stdout was cut at its size cap; the rest was dropped'] });
+    expect(detail.stdout).toBeUndefined();
+  });
+
   it('runs in the automations workspace with env inputs, posts emits, saves state, and feeds stdout to later prompts as data', async () => {
     const s = await scripted([{ exitCode: 0, stdout: 'Ana: can you look at the deploy?\n{"todo":{"title":"Reply to Ana","key":"webex:1"}}\n{"todo":{}}\n{"notify":{"title":"heads up"}}\n{"state":{"cursor":7}}\n' }], { secrets: { WEBEX_TOKEN: 'tok' } });
     const a = await s.store.create(sdef([
