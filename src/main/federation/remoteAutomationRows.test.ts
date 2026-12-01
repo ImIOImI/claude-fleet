@@ -27,6 +27,23 @@ describe('remote automation rows', () => {
     expect(parseAutomationRows({ rows: [{ ...auto, name: 'other' }] }, O)).toEqual([]);
   });
 
+  it('keeps a host row whose script step is a path or loadout form, and keeps step detail source (D185)', () => {
+    const sdef = { name: 'git-sync', triggers: [{ manual: {} }], steps: [{ id: 'sync', script: { loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh', runIn: O } }] };
+    const [a] = parseAutomationRows({ rows: [{ ...auto, name: 'git-sync', definition: sdef }] }, O);
+    expect(a.definition.steps[0]).toEqual(sdef.steps[0]);
+    const pdef = { ...sdef, steps: [{ id: 'sync', script: { path: '/opt/fleet-agent/bin/fleet-git-sync.sh', runIn: O } }] };
+    expect(parseAutomationRows({ rows: [{ ...auto, name: 'git-sync', definition: pdef }] }, O)[0].definition.steps[0]).toEqual(pdef.steps[0]);
+    const inline = { ...sdef, steps: [{ id: 'sync', script: { run: 'x', runIn: O } }] };
+    expect(parseAutomationRows({ rows: [{ ...auto, name: 'git-sync', definition: inline }] }, O)).toHaveLength(1);
+    const run = {
+      id: '01JC00000000000000000000R1', automationId: A, version: 2, trigger: { kind: 'manual' }, args: {}, status: 'succeeded', startedAt: 1, endedAt: 2, error: null,
+      steps: [{ id: 1, runId: '01JC00000000000000000000R1', stepId: 'sync', kind: 'script', status: 'succeeded', workspaceId: O, brokerSessionId: null, startedAt: 1, endedAt: 2, error: null,
+        detail: { via: 'workspace', source: 'git-sync@1.0.0 0123456789ab a.sh', exitCode: 0, stdoutTruncated: true } }]
+    };
+    const d = parseAutomationDetail({ automation: { ...auto, name: 'git-sync', definition: sdef }, runs: [run], yaml: '' }, O)!;
+    expect(d.runs[0].steps[0].detail).toEqual({ via: 'workspace', source: 'git-sync@1.0.0 0123456789ab a.sh', exitCode: 0, stdoutTruncated: true });
+  });
+
   it('throws on a bad envelope or more than 100 rows', () => {
     expect(() => parseAutomationRows({ rows: 'x' }, O)).toThrow(RemoteShapeError);
     expect(() => parseAutomationRows({ rows: Array(101).fill(auto) }, O)).toThrow(RemoteShapeError);

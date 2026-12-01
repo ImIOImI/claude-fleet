@@ -73,7 +73,8 @@ export function createRemoteDrafts(d: RemoteDraftsDeps) {
       if (!target) return null;
       const v = validateDefinition(substituteSelf(parsed.value, target.id), {
         workspace: (x) => (x === target.id || x === target.name ? target.id : null),
-        check: remoteHostRefusals
+        check: remoteHostRefusals,
+        remote: true
       });
       if (!v.ok) throw new Error(`definition (for ${target.name}'s host config): ${v.errors.join('; ')}`);
       const draft: RemoteDraft = {

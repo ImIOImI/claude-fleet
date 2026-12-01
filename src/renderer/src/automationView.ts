@@ -1,5 +1,5 @@
 // Pure display helpers for Inbox › Automations (#407 Phase 3).
-import type { Automation, AutomationDef, ParamDef, RunRow, RunStatus, ScriptShell } from '../../preload/inboxTypes';
+import type { Automation, AutomationDef, ParamDef, RunRow, RunStatus, ScriptShell, ScriptStepDef } from '../../preload/inboxTypes';
 import { hhmm } from './notifyView';
 import { relativeAgo } from './inboxView';
 
@@ -66,4 +66,11 @@ export function withShell(def: AutomationDef, stepId: string, shell: ScriptShell
 /** The host steps of a definition, in order. */
 export function hostSteps(def: AutomationDef): Array<{ id: string; shell: ScriptShell | undefined }> {
   return def.steps.flatMap((s) => ('script' in s && s.script.runIn === 'host' ? [{ id: s.id, shell: s.script.shell }] : []));
+}
+
+/** A script step's source for display: the image path, the pinned loadout file, or an inline script. */
+export function scriptSourceLabel(script: ScriptStepDef['script']): string {
+  if (script.path) return `script · ${script.path}`;
+  if (script.loadout) return `script · ${script.loadout} · ${script.file ?? ''}`;
+  return 'script';
 }

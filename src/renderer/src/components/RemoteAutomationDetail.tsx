@@ -3,7 +3,7 @@
 // config's (D125). Host text renders as text only.
 import { useEffect, useState } from 'react';
 import type { RemoteAutomation, RemoteAutomationDetail as Detail } from '../../../preload';
-import { RUN_LABELS, TRIGGER_LABELS, nextLabel, runDuration, runTone, runWhen } from '../automationView';
+import { RUN_LABELS, TRIGGER_LABELS, nextLabel, runDuration, runTone, runWhen, scriptSourceLabel } from '../automationView';
 import { actionGate, rowKey, stableFingerprint } from '../remoteAutomationsView';
 import { AskClaude } from './AskClaude';
 import { OriginBadge } from './OriginBadge';
@@ -79,7 +79,13 @@ export function RemoteAutomationDetail({ automation: a, version, automationsWs, 
             <span className="ib-dim">fresh session · runs to completion</span>
             {(s.prompt.allowedTools ?? []).map((t) => <span key={t} className="tag">{t}</span>)}
           </li>
-        ) : null)}
+        ) : (
+          <li key={s.id}>
+            <span className="step-k">{s.id}</span>
+            <span>{scriptSourceLabel(s.script)} in <b>{a.workspaceName}</b></span>
+            <span className="ib-dim">timeout {s.script.timeout ?? '5m'}</span>
+          </li>
+        ))}
       </ol>
       <div className="ib-sec">Runs</div>
       {!detail ? <p className="ib-dim">Loading…</p> : detail.runs.length === 0 ? <p className="ib-dim">No runs yet.</p> : (

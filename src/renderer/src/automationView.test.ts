@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { runTone, nextLabel, rescheduleLabel, runDuration, initialArgs, RUN_LABELS, hostSteps, withShell } from './automationView';
+import { runTone, nextLabel, rescheduleLabel, runDuration, initialArgs, RUN_LABELS, hostSteps, withShell, scriptSourceLabel } from './automationView';
 import type { Automation, RunRow } from '../../preload/inboxTypes';
 
 const now = new Date(2026, 9, 19, 10, 0).getTime();
@@ -53,5 +53,13 @@ describe('host step shells (#407)', () => {
     expect(hostSteps(def)).toEqual([{ id: 'a', shell: 'pwsh' }]);
     expect(hostSteps(withShell(def, 'a', 'wsl:Ubuntu'))).toEqual([{ id: 'a', shell: 'wsl:Ubuntu' }]);
     expect(withShell(def, 'a', 'powershell').steps[1]).toBe(def.steps[1]);
+  });
+});
+
+describe('scriptSourceLabel', () => {
+  it('names the image path or the pinned loadout file', () => {
+    expect(scriptSourceLabel({ path: '/opt/fleet-agent/bin/s.sh' })).toBe('script · /opt/fleet-agent/bin/s.sh');
+    expect(scriptSourceLabel({ loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh' })).toBe('script · git-sync@1.0.0 · automations/git-sync/fleet-git-sync.sh');
+    expect(scriptSourceLabel({ run: 'echo' })).toBe('script');
   });
 });

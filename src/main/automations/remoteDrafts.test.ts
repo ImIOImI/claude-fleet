@@ -49,6 +49,16 @@ describe('remote drafts (D127: drafting runs locally)', () => {
     expect(r.list()).toEqual([]);
   });
 
+  it('accepts path and loadout script steps for the host (D185)', () => {
+    const { r } = setup();
+    r.request(O);
+    const sync = (script: string) => `name: git-sync\ntriggers:\n  - manual: {}\nsteps:\n  - id: sync\n    script: { runIn: review-bot, ${script} }\n`;
+    const p = r.take(sync('path: /opt/fleet-agent/bin/fleet-git-sync.sh'), null, 'new')!;
+    expect(p.definition.steps[0]).toEqual({ id: 'sync', script: { runIn: O, path: '/opt/fleet-agent/bin/fleet-git-sync.sh' } });
+    const l = r.take(sync('loadout: git-sync@1.0.0, file: automations/git-sync/fleet-git-sync.sh'), null, 'new')!;
+    expect(l.definition.steps[0]).toEqual({ id: 'sync', script: { runIn: O, loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh' } });
+  });
+
   it('binds $self only when exactly one remote workspace was requested; two named hosts are refused', () => {
     const { r } = setup();
     r.request(O);
