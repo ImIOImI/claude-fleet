@@ -58,6 +58,8 @@ type Session struct {
 	terminating bool
 	endReason   string
 	onEnd       func()
+
+	script *scriptState // nil for a claude PTY session
 }
 
 type attachState struct {
@@ -137,6 +139,9 @@ func (s *Session) pump() {
 // by the manager in a goroutine right after newSession returns.
 func (s *Session) wait() {
 	err := s.cmd.Wait()
+	if s.script != nil {
+		s.finishScript()
+	}
 	s.mu.Lock()
 	s.dead = true
 	s.exitErr = err
@@ -184,6 +189,9 @@ func (s *Session) ExitError() error {
 // ErrEnded if the session has already exited; ErrAlreadyAttached if a
 // live writer already holds the session (the caller must DETACH first).
 func (s *Session) Attach(w ChannelWriter, channel uint32) ([]byte, error) {
+	if s.script != nil {
+		return nil, ErrScriptSession
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dead {
@@ -216,18 +224,26 @@ func (s *Session) Detach(w ChannelWriter) {
 // Input feeds bytes into the PTY's stdin. Returns the write error if
 // the PTY is closed (session ended).
 func (s *Session) Input(b []byte) error {
+	if s.ptmx == nil {
+		return ErrScriptSession
+	}
 	_, err := s.ptmx.Write(b)
 	return err
 }
 
 // Resize forwards a window-size change to the PTY.
 func (s *Session) Resize(cols, rows uint16) error {
+	if s.ptmx == nil {
+		return ErrScriptSession
+	}
 	return pty.Setsize(s.ptmx, &pty.Winsize{Cols: cols, Rows: rows})
 }
 
 // kill terminates the PTY (and thus claude). Safe to call multiple times.
 func (s *Session) kill() {
-	_ = s.ptmx.Close()
+	if s.ptmx != nil {
+		_ = s.ptmx.Close()
+	}
 	if s.cmd != nil && s.cmd.Process != nil {
 		_ = s.cmd.Process.Kill()
 	}

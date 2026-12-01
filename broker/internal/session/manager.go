@@ -16,6 +16,7 @@ type ManagerConfig struct {
 	RingBufBytes int    // per-session ring buffer size
 	// OnChange runs after a session is created, ends or is closed.
 	OnChange func()
+	Script   ScriptConfig
 }
 
 type Manager struct {
@@ -31,6 +32,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.ClaudeExec == "" {
 		cfg.ClaudeExec = "claude"
 	}
+	cfg.Script = cfg.Script.withDefaults()
 	return &Manager{cfg: cfg, sessions: map[string]*Session{}}
 }
 
@@ -61,6 +63,65 @@ func (m *Manager) CreateWith(id string, cols, rows uint16, args []string, headle
 	go s.wait()
 	m.changed()
 	return s, nil
+}
+
+// CreateScript starts a script session (no PTY, always headless). An ended one is dropped after Script.Retention unless released.
+func (m *Manager) CreateScript(id string, spec ScriptSpec) (*Session, error) {
+	m.mu.Lock()
+	if _, ok := m.sessions[id]; ok {
+		m.mu.Unlock()
+		return nil, ErrIDInUse
+	}
+	s, err := newScriptSession(id, spec, m.cfg.Script)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	s.onEnd = m.changed
+	m.sessions[id] = s
+	m.mu.Unlock()
+	go s.wait()
+	go func() {
+		<-s.Done()
+		time.AfterFunc(m.cfg.Script.Retention, func() { m.removeIf(id, s) })
+	}()
+	m.changed()
+	return s, nil
+}
+
+// ScriptResult reads a script session's outcome; release kills a live one and removes it.
+func (m *Manager) ScriptResult(id string, release bool) (Result, error) {
+	s := m.Get(id)
+	if s == nil {
+		return Result{}, ErrNotFound
+	}
+	if !s.IsScript() {
+		return Result{}, ErrNotScript
+	}
+	if release && s.Alive() {
+		s.killGroup()
+		select {
+		case <-s.Done():
+		case <-time.After(TerminateGrace):
+		}
+	}
+	r, _ := s.Result()
+	if release {
+		m.removeIf(id, s)
+	}
+	return r, nil
+}
+
+func (m *Manager) removeIf(id string, s *Session) {
+	m.mu.Lock()
+	removed := m.sessions[id] == s
+	if removed {
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	if removed {
+		m.changed()
+	}
 }
 
 func (m *Manager) changed() {
@@ -126,7 +187,11 @@ func (m *Manager) CloseAll() {
 	m.sessions = map[string]*Session{}
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.kill()
+		if s.IsScript() {
+			s.killGroup()
+		} else {
+			s.kill()
+		}
 	}
 }
 
