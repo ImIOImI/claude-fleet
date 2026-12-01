@@ -20,14 +20,21 @@ const BIN = process.env.FLEET_BROKER_BIN;
 describe.runIf(BIN)('fleet-host against the real broker', () => {
   let proc: ChildProcess;
   let socket: string;
+  let scriptRoot: string;
 
   beforeAll(async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fh-broker-'));
+    scriptRoot = mkdtempSync(join(tmpdir(), 'fh-script-'));
     socket = join(dir, 'broker.sock');
     const fake = join(dir, 'fake-claude');
     writeFileSync(fake, '#!/bin/sh\nexec cat\n');
     chmodSync(fake, 0o755);
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_FLEET_BROKER_SOCKET: socket, CLAUDE_FLEET_BROKER_CLAUDE: fake };
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAUDE_FLEET_BROKER_SOCKET: socket,
+      CLAUDE_FLEET_BROKER_CLAUDE: fake,
+      CLAUDE_FLEET_BROKER_SCRIPT_ROOT: scriptRoot + '/'
+    };
     delete env.CLAUDE_FLEET_BROKER_TCP_PORT;
     proc = spawn(BIN!, [], { env, stdio: 'ignore' });
     for (let i = 0; i < 50 && !existsSync(socket); i++) await new Promise((r) => setTimeout(r, 100));
@@ -35,6 +42,7 @@ describe.runIf(BIN)('fleet-host against the real broker', () => {
 
   afterAll(() => {
     proc?.kill();
+    rmSync(scriptRoot, { recursive: true, force: true });
   });
 
   it('CREATE, two viewers, steer input echoes to both, read input is dropped', async () => {
@@ -72,6 +80,41 @@ describe.runIf(BIN)('fleet-host against the real broker', () => {
     expect(st?.instance).toMatch(/^[0-9a-f]{16}$/);
     expect(st?.sessions.find((x) => x.id === 'hl1')).toMatchObject({ alive: true, headless: true });
     c.close();
+  });
+
+  it('runs a script session and returns its result once (D180, D181)', async () => {
+    const c = new BrokerClient(socket);
+    await c.ready();
+    try {
+      expect((await c.status())?.features).toEqual(['script']);
+      const created = await c.createSession('auto-01JC0000000000000000000000-sync', 0, 0, [], {
+        headless: true,
+        script: { run: 'echo "{\\"todo\\":{\\"title\\":\\"$FLEET_RUN_ID\\"}}"; echo warn >&2; exit 10', env: { FLEET_RUN_ID: 'r1' }, dir: `${scriptRoot}/automations/a`, timeoutMs: 5000 }
+      });
+      expect(created.ok).toBe(true);
+      await expect.poll(async () => (await c.scriptResult('auto-01JC0000000000000000000000-sync', false)).alive, { timeout: 5000 }).toBe(false);
+      const r = await c.scriptResult('auto-01JC0000000000000000000000-sync', true);
+      expect(r).toMatchObject({ ok: true, exitCode: 10, timedOut: false, stdout: '{"todo":{"title":"r1"}}\n', stderr: 'warn\n' });
+      expect((await c.scriptResult('auto-01JC0000000000000000000000-sync', false)).ok).toBe(false);
+    } finally {
+      c.close();
+    }
+  });
+
+  it('a script session refuses ATTACH, and brokerOps reads its result (D181)', async () => {
+    const ops = brokerOps(socket);
+    expect((await ops.status!())?.features).toEqual(['script']);
+    expect(await ops.create('auto-01JC0000000000000000000001-hold', 0, 0, [], { headless: true, script: { run: 'sleep 30', env: {}, dir: `${scriptRoot}/automations/b`, timeoutMs: 60_000 } })).toMatchObject({ ok: true });
+    const c = new BrokerClient(socket);
+    await c.ready();
+    try {
+      expect(await c.attachSession('auto-01JC0000000000000000000001-hold', 5)).toMatchObject({ ok: false, error: 'script session' });
+    } finally {
+      c.close();
+    }
+    expect(await ops.result!('auto-01JC0000000000000000000001-hold', false)).toMatchObject({ ok: true, alive: true, stdout: '' });
+    expect(await ops.result!('auto-01JC0000000000000000000001-hold', true)).toMatchObject({ ok: true, alive: false });
+    expect(await ops.list()).not.toContainEqual(expect.objectContaining({ id: 'auto-01JC0000000000000000000001-hold' }));
   });
 
   it('the DrainGate over brokerOps.watch reads serving and sees sessions end', async () => {

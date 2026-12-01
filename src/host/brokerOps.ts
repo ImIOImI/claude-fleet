@@ -1,7 +1,7 @@
 // The host's view of the in-container broker. One upstream attachment per
 // session (the broker allows one writer); control ops use a fresh connection
 // each, because BrokerClient allows one in-flight request per response type.
-import { BrokerClient, type BrokerPortInfo, type BrokerState, type SessionInfo } from '../main/broker.js';
+import { BrokerClient, type BrokerPortInfo, type BrokerScriptResult, type BrokerScriptSpec, type BrokerState, type SessionInfo } from '../main/broker.js';
 import type { HostPort } from './endpoint.js';
 
 /** A Unix socket path, or the workspace pod's broker on TCP. */
@@ -30,12 +30,16 @@ export interface Upstream {
 
 export interface BrokerOps {
   attach(id: string, h: UpstreamHandlers): Promise<{ ok: true; upstream: Upstream } | { ok: false; error: string }>;
-  create(id: string, cols: number, rows: number, args: string[], opts?: { headless?: boolean }): Promise<{ ok: boolean; error?: string }>;
+  create(id: string, cols: number, rows: number, args: string[], opts?: { headless?: boolean; script?: BrokerScriptSpec }): Promise<{ ok: boolean; error?: string }>;
   list(): Promise<SessionInfo[]>;
   listPorts(): Promise<BrokerPortInfo[]>;
   killPort(port: number): Promise<{ ok: boolean; error?: string }>;
   /** One persistent WATCH connection; rejects when the broker can't be reached. */
   watch?(h: { onState(s: BrokerState): void; onClose(): void }): Promise<{ stop(): void }>;
+  /** A script session's outcome; release frees it (D181). */
+  result?(id: string, release: boolean): Promise<BrokerScriptResult>;
+  /** One STATUS on a fresh connection. */
+  status?(): Promise<BrokerState | null>;
 }
 
 /**
@@ -119,6 +123,8 @@ export function brokerOps(endpoint: BrokerEndpoint): BrokerOps {
     },
     list: () => withClient(endpoint, (c) => c.listSessions()),
     listPorts: () => withClient(endpoint, (c) => c.listPorts()),
-    killPort: (port) => withClient(endpoint, (c) => c.killPort(port))
+    killPort: (port) => withClient(endpoint, (c) => c.killPort(port)),
+    result: (id, release) => withClient(endpoint, (c) => c.scriptResult(id, release)),
+    status: () => withClient(endpoint, (c) => c.status())
   };
 }
