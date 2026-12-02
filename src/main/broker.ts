@@ -51,7 +51,9 @@ export enum FrameType {
   STATE = 0x1b,
   WATCH = 0x1c,
   DRAIN = 0x1d,
-  NOTICE = 0x1e
+  NOTICE = 0x1e,
+  RESULT = 0x1f,
+  RESULTED = 0x20
 }
 
 export const MAX_FRAME_PAYLOAD = 1 << 20; // mirror proto.MaxFramePayload
@@ -164,11 +166,44 @@ export interface SessionInfo {
 export type DrainPhase = 'serving' | 'draining' | 'done';
 export interface BrokerStateSession { id: string; alive: boolean; headless?: boolean; ended?: string }
 /** Times are epoch ms, present once a drain started. */
-export interface BrokerState { instance: string; phase: DrainPhase; startedAt?: number; softAt?: number; hardAt?: number; sessions: BrokerStateSession[] }
+export interface BrokerState { instance: string; phase: DrainPhase; features?: string[]; startedAt?: number; softAt?: number; hardAt?: number; sessions: BrokerStateSession[] }
 /** End reasons that cut a turn short (the drain's Esc/SIGINT, or its hard stop). */
 export const DRAIN_CUT_REASONS: ReadonlySet<string> = new Set(['drain-interrupted', 'drain-killed']);
 
 const DRAIN_PHASES = new Set<string>(['serving', 'draining', 'done']);
+
+/** A script session's request (D180); `run` and `exec` are exclusive. */
+export interface BrokerScriptSpec { run?: string; exec?: string; env: Record<string, string>; dir: string; timeoutMs: number }
+export interface BrokerScriptResult {
+  ok: boolean; error?: string; alive: boolean; exitCode: number; timedOut: boolean; ended?: string;
+  stdout: string; stderr: string; stdoutTruncated: boolean; stderrTruncated: boolean;
+}
+
+const b64 = (v: unknown): string => (typeof v === 'string' ? Buffer.from(v, 'base64').toString('utf8') : '');
+
+export function parseScriptResult(raw: string): BrokerScriptResult {
+  let o: Record<string, unknown> | null;
+  try {
+    o = JSON.parse(raw) as Record<string, unknown> | null;
+  } catch {
+    o = null;
+  }
+  if (!o || typeof o !== 'object' || typeof o.ok !== 'boolean') {
+    return { ok: false, error: 'malformed RESULTED', alive: false, exitCode: -1, timedOut: false, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
+  }
+  return {
+    ok: o.ok,
+    ...(typeof o.error === 'string' && o.error ? { error: o.error.slice(0, 300) } : {}),
+    alive: o.alive === true,
+    exitCode: o.ok && typeof o.exitCode === 'number' && Number.isInteger(o.exitCode) ? o.exitCode : -1,
+    timedOut: o.timedOut === true,
+    ...(typeof o.ended === 'string' && o.ended ? { ended: o.ended } : {}),
+    stdout: b64(o.stdout),
+    stderr: b64(o.stderr),
+    stdoutTruncated: o.stdoutTruncated === true,
+    stderrTruncated: o.stderrTruncated === true
+  };
+}
 
 /** Broker replies are untrusted (SPEC §9): an off-shape frame is null; an off-shape session entry is skipped. */
 export function parseBrokerState(raw: string): BrokerState | null {
@@ -190,7 +225,12 @@ export function parseBrokerState(raw: string): BrokerState | null {
   }
   // A phase from a newer broker is not serving: fail safe. Dropping the STATE would read as legacy (serving) after 5 s.
   const phase: DrainPhase = DRAIN_PHASES.has(r.phase) ? (r.phase as DrainPhase) : 'draining';
-  const out: BrokerState = { instance: r.instance, phase, sessions };
+  const out: BrokerState = {
+    instance: r.instance,
+    phase,
+    ...(Array.isArray(r.features) ? { features: r.features.filter((f): f is string => typeof f === 'string').slice(0, 32) } : {}),
+    sessions
+  };
   for (const k of ['startedAt', 'softAt', 'hardAt'] as const) {
     const v = r[k];
     if (typeof v === 'number' && Number.isSafeInteger(v) && v > 0) out[k] = v;
@@ -427,14 +467,15 @@ export class BrokerClient extends EventEmitter {
     cols: number,
     rows: number,
     args?: string[],
-    opts: { headless?: boolean } = {}
+    opts: { headless?: boolean; script?: BrokerScriptSpec } = {}
   ): Promise<CreateResponse> {
     const body = {
       id,
       cols,
       rows,
       ...(args && args.length > 0 ? { args } : {}),
-      ...(opts.headless ? { headless: true } : {})
+      ...(opts.headless ? { headless: true } : {}),
+      ...(opts.script ? { script: opts.script } : {})
     };
     const payload = await this.rpc(
       { type: FrameType.CREATE, payload: Buffer.from(JSON.stringify(body), 'utf8') },
@@ -472,6 +513,14 @@ export class BrokerClient extends EventEmitter {
     );
     const obj = JSON.parse(payload.toString('utf8')) as { sessions: SessionInfo[] };
     return obj.sessions;
+  }
+
+  async scriptResult(id: string, release: boolean): Promise<BrokerScriptResult> {
+    const payload = await this.rpc(
+      { type: FrameType.RESULT, payload: Buffer.from(JSON.stringify({ id, ...(release ? { release: true } : {}) }), 'utf8') },
+      FrameType.RESULTED
+    );
+    return parseScriptResult(payload.toString('utf8'));
   }
 
   async status(): Promise<BrokerState | null> {

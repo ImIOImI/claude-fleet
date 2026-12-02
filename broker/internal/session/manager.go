@@ -16,6 +16,7 @@ type ManagerConfig struct {
 	RingBufBytes int    // per-session ring buffer size
 	// OnChange runs after a session is created, ends or is closed.
 	OnChange func()
+	Script   ScriptConfig
 }
 
 type Manager struct {
@@ -31,6 +32,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.ClaudeExec == "" {
 		cfg.ClaudeExec = "claude"
 	}
+	cfg.Script = cfg.Script.withDefaults()
 	return &Manager{cfg: cfg, sessions: map[string]*Session{}}
 }
 
@@ -61,6 +63,66 @@ func (m *Manager) CreateWith(id string, cols, rows uint16, args []string, headle
 	go s.wait()
 	m.changed()
 	return s, nil
+}
+
+// CreateScript starts a script session (no PTY, always headless). An ended one is dropped after Script.Retention unless released.
+func (m *Manager) CreateScript(id string, spec ScriptSpec) (*Session, error) {
+	m.mu.Lock()
+	if _, ok := m.sessions[id]; ok {
+		m.mu.Unlock()
+		return nil, ErrIDInUse
+	}
+	s, err := newScriptSession(id, spec, m.cfg.Script)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	s.onEnd = m.changed
+	m.sessions[id] = s
+	m.mu.Unlock()
+	go s.wait()
+	go func() {
+		<-s.Done()
+		s.startRetention(m.cfg.Script.Retention, func() { m.removeIf(id, s) })
+	}()
+	m.changed()
+	return s, nil
+}
+
+// ScriptResult reads a script session's outcome; release kills a live one and removes it.
+func (m *Manager) ScriptResult(id string, release bool) (Result, error) {
+	s := m.Get(id)
+	if s == nil {
+		return Result{}, ErrNotFound
+	}
+	if !s.IsScript() {
+		return Result{}, ErrNotScript
+	}
+	if release && s.Alive() {
+		s.KillWith(ReasonReleased)
+		select {
+		case <-s.Done():
+		case <-time.After(TerminateGrace):
+		}
+	}
+	r, _ := s.Result()
+	if release {
+		s.releaseScript()
+		m.removeIf(id, s)
+	}
+	return r, nil
+}
+
+func (m *Manager) removeIf(id string, s *Session) {
+	m.mu.Lock()
+	removed := m.sessions[id] == s
+	if removed {
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	if removed {
+		m.changed()
+	}
 }
 
 func (m *Manager) changed() {
@@ -100,7 +162,7 @@ func (m *Manager) List() []SessionInfo {
 	return out
 }
 
-// RootPids maps each live session's PTY root pid → session id. LISTPORTS
+// RootPids maps each live claude session's PTY root pid → session id. LISTPORTS
 // uses it to attribute a listening port to the session whose process tree
 // spawned the server. Dead-but-listed sessions are excluded: their pid may
 // already be reused by an unrelated process.
@@ -109,7 +171,7 @@ func (m *Manager) RootPids() map[int]string {
 	defer m.mu.Unlock()
 	out := make(map[int]string, len(m.sessions))
 	for id, s := range m.sessions {
-		if !s.Alive() {
+		if !s.Alive() || s.IsScript() {
 			continue
 		}
 		if pid := s.Pid(); pid > 0 {
@@ -126,7 +188,11 @@ func (m *Manager) CloseAll() {
 	m.sessions = map[string]*Session{}
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.kill()
+		if s.IsScript() {
+			s.killGroup()
+		} else {
+			s.kill()
+		}
 	}
 }
 
@@ -140,6 +206,7 @@ type Snap struct {
 	ID       string
 	Alive    bool
 	Headless bool
+	Script   bool
 	Pid      int
 	Ended    string
 }
@@ -149,7 +216,7 @@ func (m *Manager) Snapshot() []Snap {
 	m.mu.Lock()
 	out := make([]Snap, 0, len(m.sessions))
 	for id, s := range m.sessions {
-		out = append(out, Snap{ID: id, Alive: s.Alive(), Headless: s.headless, Pid: s.Pid(), Ended: s.EndReason()})
+		out = append(out, Snap{ID: id, Alive: s.Alive(), Headless: s.headless, Script: s.IsScript(), Pid: s.Pid(), Ended: s.EndReason()})
 	}
 	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

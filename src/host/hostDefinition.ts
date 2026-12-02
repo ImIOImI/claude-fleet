@@ -9,8 +9,12 @@ export function remoteHostRefusals(def: AutomationDef): string[] {
     if ('event' in t && NO_EVENTS.has(t.event.on)) errors.push(`triggers[${i}].event.on: ${t.event.on} events are not available on a remote host`);
   });
   def.steps.forEach((s, i) => {
-    if ('script' in s) errors.push(`steps[${i}].script: script steps are not available on a remote host yet`);
-    else if ((s.prompt.mode ?? 'live') === 'live') errors.push(`steps[${i}].prompt.mode: live is not available on a remote host; use mode: fresh`);
+    if ('script' in s) {
+      const sc = s.script;
+      if (sc.run !== undefined) errors.push(`steps[${i}].script.run: inline scripts are not available on a remote host; use path: /opt/… or loadout: <id>@<version> with file:`);
+      if (sc.runIn === 'host') errors.push(`steps[${i}].script.runIn: runIn: host is not available on a remote host`);
+      if (sc.secrets?.length) errors.push(`steps[${i}].script.secrets: secrets are not available on a remote host`);
+    } else if ((s.prompt.mode ?? 'live') === 'live') errors.push(`steps[${i}].prompt.mode: live is not available on a remote host; use mode: fresh`);
   });
   return errors;
 }

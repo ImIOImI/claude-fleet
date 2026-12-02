@@ -82,6 +82,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
+	scriptDir, err := scriptRoot(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
 	if drainOn {
 		if _, err := readyPort(os.Getenv); err != nil {
 			log.Fatalf("%v", err)
@@ -97,7 +101,8 @@ func main() {
 	}
 
 	bus := &notify.Bus{}
-	mgr := session.NewManager(session.ManagerConfig{ClaudeExec: claudeExec, RingBufBytes: ringBytes, OnChange: bus.Notify})
+	mgr := session.NewManager(session.ManagerConfig{ClaudeExec: claudeExec, RingBufBytes: ringBytes, OnChange: bus.Notify,
+		Script: session.ScriptConfig{DirRoot: scriptDir}})
 	instance := newInstance()
 	reader := activity.Reader{Dir: activity.DefaultDir(os.Getenv)}
 	d := drain.New(dcfg, mgr, reader.Of, time.Now, instance, bus)

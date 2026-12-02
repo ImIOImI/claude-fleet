@@ -115,6 +115,24 @@ describe('per-frame tier gating', () => {
   });
 });
 
+describe('script sessions are never a viewer’s to start or read (D181)', () => {
+  it('a viewer CREATE with script or headless reaches the broker as a plain claude CREATE', async () => {
+    const { broker, v } = setup('session', []);
+    await v.receive(jsonFrame(FrameType.CREATE, { id: 'n', headless: true, script: { run: 'id', env: {}, dir: '/workspace/x', timeoutMs: 5000 } }));
+    expect(broker.created).toHaveLength(1);
+    expect(broker.created[0]).not.toHaveProperty('script');
+    expect(broker.created[0]).not.toHaveProperty('headless');
+    expect(broker.scripts.size).toBe(0);
+  });
+
+  it.each([FrameType.RESULT, FrameType.RESULTED])('frame %d from a viewer closes with 1008', async (t) => {
+    const { broker, rec, v } = setup('session', []);
+    await v.receive(jsonFrame(t, { id: 's1', release: true }));
+    expect(rec.closes).toEqual([[1008, `frame type ${t} not accepted`]]);
+    expect(broker.scripts.size).toBe(0);
+  });
+});
+
 describe('CLOSE ownership', () => {
   it('the creator may close; another session-tier user may not', async () => {
     const broker = fakeBroker([]);

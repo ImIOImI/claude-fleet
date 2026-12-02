@@ -72,7 +72,7 @@ function scrub(v: unknown): unknown {
 }
 
 function definition(v: unknown, origin: string): AutomationDef | null {
-  const r = validateDefinition(v, { workspace: (x) => (x === origin ? origin : null) });
+  const r = validateDefinition(v, { workspace: (x) => (x === origin ? origin : null), remote: true });
   return r.ok ? (scrub(r.value) as AutomationDef) : null;
 }
 
@@ -92,9 +92,11 @@ function stepDetail(v: unknown): Record<string, unknown> | null {
   const d = v as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   if (typeof d.via === 'string') out.via = oneLine(d.via, 64);
+  if (typeof d.source === 'string') out.source = oneLine(d.source, 300);
   if (typeof d.exitCode === 'number' && Number.isInteger(d.exitCode)) out.exitCode = d.exitCode;
   if (nat(d.todos)) out.todos = d.todos;
   if (nat(d.notifications)) out.notifications = d.notifications;
+  if (d.stdoutTruncated === true) out.stdoutTruncated = true;
   const w = lines(d.warnings, 10, 200);
   if (w?.length) out.warnings = w;
   if (typeof d.stdout === 'string') out.stdout = block(d.stdout, 16_384);

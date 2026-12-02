@@ -120,6 +120,13 @@ function parseVersion(v: unknown): string | undefined {
   return s || undefined;
 }
 
+/** `version` from a loadout.md's frontmatter, as parseLoadout reads it. */
+export function loadoutVersionOf(loadoutMd: string): string | undefined {
+  const { fm } = splitFrontmatter(loadoutMd);
+  const data = (fm ? (parseYaml(fm) as Record<string, unknown> | null) : null) ?? {};
+  return parseVersion(data.version);
+}
+
 /**
  * Parse a loadout folder's `loadout.md`. `id` defaults to the folder name (the
  * stable identity). Tolerant: missing/!string fields fall back to safe defaults.

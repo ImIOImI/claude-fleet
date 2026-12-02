@@ -54,3 +54,15 @@ func TestDrainSettingsBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptRoot(t *testing.T) {
+	if r, err := scriptRoot(envOf(nil)); err != nil || r != "/workspace/" {
+		t.Fatalf("default: %q %v", r, err)
+	}
+	if r, err := scriptRoot(envOf(map[string]string{"CLAUDE_FLEET_BROKER_SCRIPT_ROOT": "/tmp/x"})); err != nil || r != "/tmp/x" {
+		t.Fatalf("set: %q %v", r, err)
+	}
+	if _, err := scriptRoot(envOf(map[string]string{"CLAUDE_FLEET_BROKER_SCRIPT_ROOT": "tmp/x"})); err == nil {
+		t.Fatal("relative root accepted")
+	}
+}

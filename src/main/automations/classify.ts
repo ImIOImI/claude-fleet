@@ -98,7 +98,7 @@ export function classifyChange(before: AutomationDef | null, after: AutomationDe
       const o = prev && isScript(prev) ? prev.script : null;
       if (!o) reasons.push(`adds a script step (${s.id})`);
       else {
-        if (o.run !== s.script.run) reasons.push(`changes the ${s.id} script`);
+        if (o.run !== s.script.run || o.path !== s.script.path || o.loadout !== s.script.loadout || o.file !== s.script.file) reasons.push(`changes the ${s.id} script`);
         if ((o.runIn ?? '') !== (s.script.runIn ?? '') || (o.shell ?? '') !== (s.script.shell ?? '')) reasons.push(`moves ${s.id} to ${s.script.runIn === 'host' ? 'your computer' : s.script.runIn ? name(s.script.runIn) : 'the automations workspace'}`);
         const had = new Set(o.secrets ?? []);
         const gained = (s.script.secrets ?? []).filter((k) => !had.has(k));

@@ -20,6 +20,8 @@ export interface AutomationDeps extends Omit<RunnerDeps, 'store'> {
   hostShells?(): string[] | undefined;
   /** Refusals for this runtime (fleet-host's remoteHostRefusals). */
   checkDefinition?(def: AutomationDef): string[];
+  /** fleet-host: definitions may use the remote script forms (D185). */
+  remote?: boolean;
   /** Why this runtime won't run a stored automation (fleet-host: rows not from its config); null runs it. */
   mayRun?(a: AutomationRecord): string | null;
   store: AutomationStore;
@@ -99,7 +101,7 @@ export function createAutomationService(deps: AutomationDeps) {
   const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
-  const ctx = { workspace: (v: string) => deps.resolveWorkspace(v), refusal: (v: string) => deps.refuseWorkspace?.(v) ?? null, get hostShells() { return deps.hostShells?.(); }, check: deps.checkDefinition };
+  const ctx = { workspace: (v: string) => deps.resolveWorkspace(v), refusal: (v: string) => deps.refuseWorkspace?.(v) ?? null, get hostShells() { return deps.hostShells?.(); }, check: deps.checkDefinition, remote: deps.remote };
 
   /** Registers a background run for settle(); a failure goes to onError, never an unhandled rejection. */
   function track(p: Promise<unknown>): void {

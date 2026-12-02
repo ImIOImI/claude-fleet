@@ -1,6 +1,6 @@
 // Test doubles shared by the host's unit tests (not shipped: only *.test.ts import it).
 import { FrameReader, FrameType, decodeChannelData, encodeChannelData, encodeFrame, encodeJSONFrame } from '../main/broker.js';
-import type { BrokerPortInfo, BrokerState } from '../main/broker.js';
+import type { BrokerPortInfo, BrokerScriptResult, BrokerScriptSpec, BrokerState } from '../main/broker.js';
 import type { Identity } from '../main/identity/types.js';
 import type { BrokerOps, Upstream, UpstreamHandlers } from './brokerOps.js';
 import type { ViewerSink } from './attachHub.js';
@@ -21,7 +21,11 @@ export interface FakeSession {
 
 export function fakeBroker(initial: string[] = []) {
   const sessions = new Map<string, FakeSession>();
-  const created: Array<{ id: string; args: string[]; headless?: boolean }> = [];
+  const created: Array<{ id: string; args: string[]; headless?: boolean; script?: BrokerScriptSpec }> = [];
+  const scripts = new Map<string, { spec: BrokerScriptSpec; result: BrokerScriptResult | null; released: boolean }>();
+  const noResult = (r: Partial<BrokerScriptResult>): BrokerScriptResult => ({
+    ok: true, alive: false, exitCode: -1, timedOut: false, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, ...r
+  });
   const killed: number[] = [];
   const ports: BrokerPortInfo[] = [{ port: 3000, session: 's1' }];
   const add = (id: string): FakeSession => {
@@ -57,7 +61,8 @@ export function fakeBroker(initial: string[] = []) {
     async create(id, _c, _r, args, opts) {
       if (sessions.has(id)) return { ok: false, error: 'session id in use' };
       add(id);
-      created.push({ id, args, ...(opts?.headless ? { headless: true } : {}) });
+      created.push({ id, args, ...(opts?.headless ? { headless: true } : {}), ...(opts?.script ? { script: opts.script } : {}) });
+      if (opts?.script) scripts.set(id, { spec: opts.script, result: null, released: false });
       return { ok: true };
     },
     async watch(h) {
@@ -66,7 +71,11 @@ export function fakeBroker(initial: string[] = []) {
       return { stop: () => watchers.delete(h) };
     },
     async list() {
-      return [...sessions.keys()].map((id) => ({ id, alive: !sessions.get(id)!.closed }));
+      return [...sessions.keys()].map((id) => {
+        const sc = scripts.get(id);
+        if (!sc) return { id, alive: !sessions.get(id)!.closed };
+        return { id, alive: sc.result == null, ...(sc.result?.ended ? { ended: sc.result.ended } : {}) };
+      });
     },
     async listPorts() {
       return ports.map((p) => ({ ...p }));
@@ -74,10 +83,27 @@ export function fakeBroker(initial: string[] = []) {
     async killPort(port) {
       killed.push(port);
       return { ok: true };
+    },
+    async result(id, release) {
+      const s = scripts.get(id);
+      if (!s || s.released) return noResult({ ok: false, error: 'session: not found' });
+      if (release) {
+        // As the real broker: a live one's group is SIGKILLed and it ends 'released'.
+        s.result ??= noResult({ exitCode: 137, ended: 'released' });
+        s.released = true;
+        sessions.delete(id);
+      }
+      return s.result ?? noResult({ alive: true });
+    },
+    async status() {
+      return null;
     }
   };
   return {
-    ops, sessions, created, killed, ports, attachCalls: () => attachCalls, watchers,
+    ops, sessions, created, killed, ports, attachCalls: () => attachCalls, watchers, scripts,
+    finishScript: (id: string, r: Partial<BrokerScriptResult>) => {
+      scripts.get(id)!.result = noResult({ exitCode: 0, ended: 'exit', ...r });
+    },
     pushState: (s: BrokerState) => { for (const w of [...watchers]) w.onState(s); },
     dropWatch: () => { for (const w of [...watchers]) { watchers.delete(w); w.onClose(); } },
     setWatchable: (v: boolean) => { watchable = v; }

@@ -43,10 +43,20 @@ describe('remote drafts (D127: drafting runs locally)', () => {
     r.request(O);
     expect(() => r.take(yaml('review-bot').replace('mode: fresh', 'mode: live'), null, 'new')).toThrow(/live is not available on a remote host/);
     const script = 'name: s\ntriggers:\n  - manual: {}\nsteps:\n  - id: a\n    prompt: { workspace: review-bot, mode: fresh, message: x }\n  - id: sh\n    script: { run: "echo hi" }\n';
-    expect(() => r.take(script, null, 'new')).toThrow(/script steps are not available on a remote host/);
+    expect(() => r.take(script, null, 'new')).toThrow(/inline scripts are not available on a remote host/);
     const mixed = yaml('review-bot') + '  - id: two\n    prompt: { workspace: local-ws, mode: fresh, message: x }\n';
     expect(() => r.take(mixed, null, 'new')).toThrow(/local-ws/);
     expect(r.list()).toEqual([]);
+  });
+
+  it('accepts path and loadout script steps for the host (D185)', () => {
+    const { r } = setup();
+    r.request(O);
+    const sync = (script: string) => `name: git-sync\ntriggers:\n  - manual: {}\nsteps:\n  - id: sync\n    script: { runIn: review-bot, ${script} }\n`;
+    const p = r.take(sync('path: /opt/fleet-agent/bin/fleet-git-sync.sh'), null, 'new')!;
+    expect(p.definition.steps[0]).toEqual({ id: 'sync', script: { runIn: O, path: '/opt/fleet-agent/bin/fleet-git-sync.sh' } });
+    const l = r.take(sync('loadout: git-sync@1.0.0, file: automations/git-sync/fleet-git-sync.sh'), null, 'new')!;
+    expect(l.definition.steps[0]).toEqual({ id: 'sync', script: { runIn: O, loadout: 'git-sync@1.0.0', file: 'automations/git-sync/fleet-git-sync.sh' } });
   });
 
   it('binds $self only when exactly one remote workspace was requested; two named hosts are refused', () => {

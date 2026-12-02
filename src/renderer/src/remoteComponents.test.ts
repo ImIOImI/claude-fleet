@@ -35,6 +35,10 @@ describe('remote components', () => {
     expect(src('RemoteAutomationDetail.tsx')).toMatch(/act\.run\(runKey, stableFingerprint\(\{ id: a\.id, args: values \}\), \(rid\) => window\.api\.remoteAutomations\.run\(a\.origin, a\.id, values, rid\)\)/);
   });
 
+  it('a run step shows its script source as text', () => {
+    expect(src('RemoteAutomationDetail.tsx')).toMatch(/\{typeof s\.detail\?\.source === 'string' && <span className="ib-dim">\{s\.detail\.source\}<\/span>\}/);
+  });
+
   it('a host draft card copies exactly the YAML it shows and has no Approve', () => {
     const s = src('RemoteProposalCard.tsx');
     expect(s).toMatch(/const text = configEntryYaml\(it\.after, p\.origin\);/);

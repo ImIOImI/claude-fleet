@@ -58,6 +58,13 @@ describe('script steps (#407 Phase 7)', () => {
     const r = (b: AutomationDef, a: AutomationDef) => classifyChange(b, a, name);
     expect(r(base, scripted({})).reasons).toEqual(['adds a script step (fetch)']);
     expect(r(scripted({}), scripted({ run: 'curl y' })).reasons).toEqual(['changes the fetch script']);
+    const remote = (script: Record<string, unknown>): AutomationDef => with_({ steps: [{ id: 'fetch', script } as never, ...base.steps] });
+    const ld = { loadout: 'git-sync@1.0.0', file: 'a.sh' };
+    expect(r(remote({ path: '/opt/a.sh' }), remote({ path: '/opt/b.sh' })).reasons).toEqual(['changes the fetch script']);
+    expect(r(remote(ld), remote({ ...ld, loadout: 'git-sync@1.0.1' })).reasons).toEqual(['changes the fetch script']);
+    expect(r(remote(ld), remote({ ...ld, file: 'b.sh' })).reasons).toEqual(['changes the fetch script']);
+    expect(r(remote({ path: '/opt/a.sh' }), remote(ld)).reasons).toEqual(['changes the fetch script']);
+    expect(r(remote(ld), remote({ ...ld })).reasons).toEqual([]);
     expect(r(scripted({}), scripted({ runIn: 'W2' })).reasons).toEqual(['moves fetch to webex-triage']);
     expect(r(scripted({ secrets: ['A'] }), scripted({ secrets: ['A', 'B'] })).reasons).toEqual(['gives fetch secrets B']);
     expect(r(scripted({}), { ...scripted({}), tags: ['x'] })).toEqual({ lowRisk: true, reasons: [] });

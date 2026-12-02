@@ -14,6 +14,8 @@ export interface ProposalDeps {
   hostShells?(): string[] | undefined;
   /** Refusals for this runtime (fleet-host's remoteHostRefusals). */
   checkDefinition?(def: AutomationDef): string[];
+  /** fleet-host: definitions may use the remote script forms (D185). */
+  remote?: boolean;
   proposals: ProposalStore;
   automations: AutomationStore;
   now(): number;
@@ -38,7 +40,7 @@ export function statusOf(items: ProposalItem[]): ProposalStatus {
 }
 
 export function createProposalService(deps: ProposalDeps) {
-  const ctx = { workspace: (v: string) => deps.resolveWorkspace(v), refusal: (v: string) => deps.refuseWorkspace?.(v) ?? null, get hostShells() { return deps.hostShells?.(); }, check: deps.checkDefinition };
+  const ctx = { workspace: (v: string) => deps.resolveWorkspace(v), refusal: (v: string) => deps.refuseWorkspace?.(v) ?? null, get hostShells() { return deps.hostShells?.(); }, check: deps.checkDefinition, remote: deps.remote };
   /** Proposal ids with a decision in progress (approve/reject/revert). Claimed before the first await. */
   const deciding = new Set<string>();
   /** Applies an approved capture-settings change (#483 §5a). Late-bound: the

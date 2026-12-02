@@ -1,8 +1,9 @@
 // The hosted workspace's automations, inbox and proposals, on the holder's
 // fenced store (SPEC §7 *Host automations*). Definitions come only from the
 // host config; sessions may propose drafts, which nothing applies (D126).
-// Script steps, live steps and other workspaces are refused. Notices are
-// recorded undelivered for desktops to fetch (D131).
+// Script steps run in the hosted workspace (path / loadout only); live steps
+// and other workspaces are refused. Notices are recorded undelivered for
+// desktops to fetch (D131).
 import { randomUUID } from 'node:crypto';
 import type { TodoSource } from '../preload/inboxTypes.js';
 import { DRAIN_CUT_REASONS } from '../main/broker.js';
@@ -21,6 +22,8 @@ import type { BrokerOps } from './brokerOps.js';
 import { isOpen, type DrainGate } from './drainGate.js';
 import type { DrainStore } from './drainStore.js';
 import { freshRunId } from './hostDrain.js';
+import { hostScriptExec } from './hostScriptExec.js';
+import type { LoadoutScripts } from './loadoutScript.js';
 import type { HostAutomationEntry } from './config.js';
 import type { EventHub } from './events.js';
 import { memoryActionLedger, type ActionLedger } from './hostActions.js';
@@ -64,6 +67,8 @@ export interface HostAutomationsOptions {
   stepWaitMs?: number;
   /** Re-run ledger: a CREATE the broker refuses as draining queues the run's one re-run (D150). */
   drains?: Pick<DrainStore, 'markRetry'>;
+  /** Pinned-loadout script resolver (D179); absent: loadout steps fail. */
+  scripts?: LoadoutScripts;
   /** Tests: the service deps and the spawned-instance map. */
   onDeps?: (deps: AutomationDeps, spawnedOn: Map<string, string | null>) => void;
 }
@@ -112,6 +117,12 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
   /** Fresh session id → the broker instance it was created on. */
   const spawnedOn = new Map<string, string | null>();
   const open = (): boolean => !o.gate || isOpen(o.gate.phase());
+  const fence = async (): Promise<void> => { await o.inbox.kysely.transaction().execute(async () => undefined); };
+  const queueRetry = async (sessionId: string): Promise<void> => {
+    const runId = freshRunId(sessionId);
+    const run = runId ? await store.getRun(runId) : null;
+    if (run && !run.trigger.retryOf) await o.drains?.markRetry(run.id, run.automationId, now());
+  };
   const deps: AutomationDeps = {
     store,
     now,
@@ -121,7 +132,8 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
     ensureRunning: async () => undefined,
     // Defence in depth: checkDefinition already refuses these at validation and at run start.
     post: async () => { throw new Error('live steps are not available on a remote host'); },
-    execScript: async () => { throw new Error('script steps are not available on a remote host'); },
+    execScript: (target, opts) => scriptExec(target, opts),
+    automationsWorkspace: () => o.workspace().id,
     busy: () => false,
     paused: () => (open() ? null : RESTARTING),
     spawnFresh: async (_ws, sessionId, args) => {
@@ -129,16 +141,14 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
       const claudeId = randomUUID();
       const argv = freshArgv(args, o.mcpArgs, claudeId);
       // A write transaction runs the lease fence. A takeover after it still starts this one session; its run's next write fails.
-      await o.inbox.kysely.transaction().execute(async () => undefined);
+      await fence();
       const recorded = (await o.owners?.record({ brokerSessionId: sessionId, sessionId: claudeId, owner: automationOwner(o.workspace().id), startedAt: now() })) ?? false;
       const r = await o.ops.create(sessionId, 120, 40, argv, { headless: true });
       if (!r.ok) {
         if (recorded) await o.owners?.release?.(sessionId, claudeId).catch(warn('session owner release failed'));
         // The pod started draining after waitServing: interrupted, not failed.
         if (r.error?.startsWith('draining')) {
-          const runId = freshRunId(sessionId);
-          const run = runId ? await store.getRun(runId) : null;
-          if (run && !run.trigger.retryOf) await o.drains?.markRetry(run.id, run.automationId, now());
+          await queueRetry(sessionId);
           throw new StepError(HOST_RESTART_ERROR, 'interrupted');
         }
         throw new Error(`could not start a fresh session: ${r.error ?? 'unknown broker error'}`);
@@ -165,8 +175,10 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
       spawnedOn.delete(sessionId);
     },
     emitTodo: async (id, runId, input) => inbox.host.todoFromAutomation(id, runId, input),
+    emitNotify: async (id, runId, input) => inbox.host.notifyFromAutomation(id, runId, input),
     resolveWorkspace: resolve,
     checkDefinition: remoteHostRefusals,
+    remote: true,
     mayRun: (a) => (fromConfig(a) ? null : 'it is not from the host config'),
     changed: automationsChanged,
     onError: warn('automation run failed to record'),
@@ -175,6 +187,22 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
       notice(n);
     }
   };
+  const scriptExec = hostScriptExec({
+    ops: o.ops,
+    scripts: o.scripts ?? null,
+    waitServing: async () => !o.gate || o.gate.waitServing(o.stepWaitMs ?? STEP_WAIT_MS),
+    features: () => {
+      const last = o.gate?.last();
+      return last ? last.features ?? [] : null;
+    },
+    fence,
+    onDraining: queueRetry,
+    created: (id) => spawnedOn.set(id, o.gate?.last()?.instance ?? null),
+    state: (id) => deps.freshState(o.workspace().id, id),
+    finished: (id) => spawnedOn.delete(id),
+    now,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms))
+  });
   const svc = createAutomationService(deps);
   o.onDeps?.(deps, spawnedOn);
   automations = svc;
@@ -188,6 +216,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
     workspaceName: name,
     trusted: async () => false,
     checkDefinition: remoteHostRefusals,
+    remote: true,
     notify: notice,
     changed: () => {
       o.events.publish('automations:changed', null);
@@ -236,7 +265,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
    *  is adopted, and any other enabled row is disabled. A lost lease ends it; other failures skip one entry. */
   async function reconcileOnce(entries: HostAutomationEntry[]): Promise<void> {
     const ws = o.workspace();
-    const ctx = { workspace: resolve, check: remoteHostRefusals };
+    const ctx = { workspace: resolve, check: remoteHostRefusals, remote: true };
     const records = await store.list();
     const wanted = new Set<string>();
     const each = async (name: string, fn: () => Promise<void>): Promise<void> => {
@@ -257,6 +286,12 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
         }
         const def = v.value;
         wanted.add(def.name);
+        for (const s of def.steps) {
+          if ('script' in s && s.script.loadout && s.script.file) {
+            const ref = { loadout: s.script.loadout, file: s.script.file };
+            void o.scripts?.get(ref).catch((err: unknown) => o.log.log('error', 'host-config script fetch failed', { name: def.name, ...ref, error: errText(err) }));
+          }
+        }
         const existing = records.find((r) => r.name === def.name);
         if (!existing) {
           await store.create(def, OPERATOR, now(), e.enabled, { ...HOST_CONFIG_ORIGIN });
@@ -291,6 +326,19 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
       publishCounts();
     }
   }
+  /** A script left running by the last holder has no poller, so its run's concurrency: skip no longer holds it back. */
+  async function releaseOrphanedScripts(runIds: ReadonlySet<string>): Promise<void> {
+    const result = o.ops.result;
+    if (!runIds.size || !result) return;
+    const failed = (err: Error): void => o.log.log('warn', 'orphaned script release failed', { error: err.message });
+    const live = await o.ops.list().catch((err: Error) => { failed(err); return []; });
+    for (const x of live) {
+      const runId = freshRunId(x.id);
+      if (!x.alive || !runId || !runIds.has(runId)) continue;
+      const r = await result(x.id, true).catch((err: Error) => { failed(err); return null; });
+      if (r?.ok) o.log.log('info', 'released an orphaned script', { sessionId: x.id, runId });
+    }
+  }
   let reconciling: Promise<unknown> = Promise.resolve();
   function reconcile(entries: HostAutomationEntry[]): Promise<void> {
     const run = reconciling.then(() => reconcileOnce(entries));
@@ -298,7 +346,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
     return run;
   }
 
-  await svc.recover();
+  await releaseOrphanedScripts(new Set((await svc.recover()).map((r) => r.id)));
   let stopped = false;
   const timer = setInterval(() => {
     if (!stopped) svc.tick().catch(warn('automation tick failed'));

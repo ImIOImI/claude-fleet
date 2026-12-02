@@ -18,6 +18,7 @@
 //
 //	Control (JSON):
 //	  CREATE     C→S  {"id":"<uuid>","cols":N,"rows":M,"args":[...]}  spawn a claude PTY (args optional, e.g. ["--resume","<uuid>"])
+//	             C→S  {"id":"…","headless":true,"script":{run|exec,env,dir,timeoutMs}}  run a script with no PTY instead
 //	  CREATED    S→C  {"id":"<uuid>","ok":true,"error":"..."}
 //	  ATTACH     C→S  {"id":"<uuid>","channel":N}              claim a channel for a session
 //	  ATTACHED   S→C  {"channel":N,"ok":true,"error":"..."}
@@ -45,10 +46,14 @@
 //
 //	Drain (JSON):
 //	  STATUS     C→S  {}                                       one STATE reply
-//	  STATE      S→C  {"instance":"…","phase":"serving|draining|done","startedAt"?,"softAt"?,"hardAt"?,"sessions":[{id,alive,headless?,ended?}]}
+//	  STATE      S→C  {"instance":"…","phase":"serving|draining|done","features"?:["script"],"startedAt"?,"softAt"?,"hardAt"?,"sessions":[{id,alive,headless?,ended?}]}
 //	  WATCH      C→S  {}                                       STATE now and on every change, on this connection
 //	  DRAIN      C→S  {}                                       control socket only: start the drain, stream STATE until done
 //	  NOTICE     S→C  {"channel":N,"code":"draining"}          INPUT on N was dropped
+//
+//	Script (JSON):
+//	  RESULT     C→S  {"id":"…","release"?:true}                a script session's outcome; release kills and removes it
+//	  RESULTED   S→C  {"id","ok","error"?,"alive","exitCode","timedOut"?,"ended"?,"stdout","stderr",…}  streams base64, once ended
 //
 // Why split INPUT/OUTPUT instead of one DATA: makes direction explicit in
 // logs and lets either side reject mis-directed frames as a bug rather
@@ -93,6 +98,8 @@ const (
 	FrameWatch     FrameType = 0x1c
 	FrameDrain     FrameType = 0x1d
 	FrameNotice    FrameType = 0x1e
+	FrameResult    FrameType = 0x1f
+	FrameResulted  FrameType = 0x20
 )
 
 // MaxFramePayload caps individual frame payloads so a malformed length
@@ -157,6 +164,10 @@ func (t FrameType) String() string {
 		return "DRAIN"
 	case FrameNotice:
 		return "NOTICE"
+	case FrameResult:
+		return "RESULT"
+	case FrameResulted:
+		return "RESULTED"
 	}
 	return fmt.Sprintf("UNKNOWN(0x%02x)", uint8(t))
 }
@@ -173,7 +184,40 @@ type CreateRequest struct {
 	Args []string `json:"args,omitempty"`
 	// Headless marks an unattended `claude -p` session: a drain treats it as busy until it exits.
 	Headless bool `json:"headless,omitempty"`
+	// Script, when set, excludes Args and implies Headless.
+	Script *ScriptSpec `json:"script,omitempty"`
 }
+
+// ScriptSpec runs a script with no PTY instead of claude (fleet-host script steps). Exactly one of Run and Exec.
+type ScriptSpec struct {
+	Run       string            `json:"run,omitempty"`
+	Exec      string            `json:"exec,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Dir       string            `json:"dir"`
+	TimeoutMs int64             `json:"timeoutMs"`
+}
+
+type ResultRequest struct {
+	ID      string `json:"id"`
+	Release bool   `json:"release,omitempty"`
+}
+
+// Stdout and Stderr are set only once the session has ended.
+type ResultResponse struct {
+	ID              string `json:"id"`
+	OK              bool   `json:"ok"`
+	Error           string `json:"error,omitempty"`
+	Alive           bool   `json:"alive"`
+	ExitCode        int    `json:"exitCode"`
+	TimedOut        bool   `json:"timedOut,omitempty"`
+	Ended           string `json:"ended,omitempty"`
+	Stdout          []byte `json:"stdout"`
+	Stderr          []byte `json:"stderr"`
+	StdoutTruncated bool   `json:"stdoutTruncated,omitempty"`
+	StderrTruncated bool   `json:"stderrTruncated,omitempty"`
+}
+
+const FeatureScript = "script"
 
 type CreateResponse struct {
 	ID    string `json:"id"`
@@ -276,6 +320,7 @@ type StateSession struct {
 type StateNotice struct {
 	Instance  string         `json:"instance"`
 	Phase     string         `json:"phase"`
+	Features  []string       `json:"features,omitempty"`
 	StartedAt int64          `json:"startedAt,omitempty"`
 	SoftAt    int64          `json:"softAt,omitempty"`
 	HardAt    int64          `json:"hardAt,omitempty"`

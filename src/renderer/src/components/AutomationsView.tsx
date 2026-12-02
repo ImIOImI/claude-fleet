@@ -11,7 +11,7 @@ import { RunModal } from './RunModal';
 import { AskClaude } from './AskClaude';
 import { HostShellPicker } from './HostShellPicker';
 import { stringify } from 'yaml';
-import { withShell } from '../automationView';
+import { scriptSourceLabel, withShell } from '../automationView';
 import { Markdown } from './Markdown';
 import { OriginBadge } from './OriginBadge';
 import { RemoteAutomationDetail } from './RemoteAutomationDetail';
@@ -273,7 +273,7 @@ export function AutomationsView({ names, automationsWs = null, workspaces = [], 
                 )}
                 <span className="ib-dim">{s.script.timeout ? `timeout ${s.script.timeout}` : 'timeout 5m'}{s.script.ensureRunning ? ' · starts it if needed' : ''}</span>
                 {(s.script.secrets ?? []).map((k) => <span key={k} className="tag" title="Secret injected into this script only">🔑 {k}</span>)}
-                <pre className="ib-pre step-script">{s.script.run}</pre>
+                <pre className="ib-pre step-script">{s.script.run ?? scriptSourceLabel(s.script)}</pre>
               </li>
             ) : (
               <li key={s.id}>

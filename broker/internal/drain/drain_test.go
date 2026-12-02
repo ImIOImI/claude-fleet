@@ -191,6 +191,24 @@ func TestHeadlessIsBusyUntilExitAndGetsOneInterrupt(t *testing.T) {
 	}
 }
 
+// A script session has its own deadline; only the hard stop ends it.
+func TestScriptSessionGetsNoInterruptOnlyTheHardStop(t *testing.T) {
+	d, tg, c := rig(acts{}, session.Snap{ID: "auto-R-sync", Alive: true, Pid: 5, Headless: true, Script: true})
+	d.Start()
+	c.advance(30 * time.Minute)
+	d.Step()
+	c.advance(2 * time.Minute)
+	d.Step()
+	if tg.interrupts["auto-R-sync"] != 0 || len(tg.terminated) != 0 || d.Phase() != PhaseDraining {
+		t.Fatalf("interrupts %d terminated %v phase %s", tg.interrupts["auto-R-sync"], tg.terminated, d.Phase())
+	}
+	c.advance(3 * time.Minute)
+	d.Step()
+	if tg.killedAll != session.ReasonKilled || d.Phase() != PhaseDone {
+		t.Fatalf("killedAll %q phase %s", tg.killedAll, d.Phase())
+	}
+}
+
 func TestHardStopKillsEverythingAndFinishes(t *testing.T) {
 	d, tg, c := rig(acts{3: activity.Busy}, session.Snap{ID: "busy", Alive: true, Pid: 3})
 	d.Start()

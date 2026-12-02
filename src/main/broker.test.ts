@@ -281,3 +281,47 @@ describe('drain frames', () => {
     expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).toEqual({ id: 'b', cols: 80, rows: 24 });
   });
 });
+
+describe('script frames', () => {
+  it('parses RESULTED with base64 streams and STATE features', async () => {
+    const { parseScriptResult, parseBrokerState, FrameType } = await import('./broker.js');
+    expect(FrameType.RESULT).toBe(0x1f);
+    expect(FrameType.RESULTED).toBe(0x20);
+    const r = parseScriptResult(JSON.stringify({ id: 'a', ok: true, alive: false, exitCode: 10, stdout: Buffer.from('{"todo":{}}\n').toString('base64'), stderr: null, ended: 'exit' }));
+    expect(r).toEqual({ ok: true, alive: false, exitCode: 10, timedOut: false, ended: 'exit', stdout: '{"todo":{}}\n', stderr: '', stdoutTruncated: false, stderrTruncated: false });
+    expect(parseScriptResult('{"id":"a","ok":false,"error":"not a script session"}')).toMatchObject({ ok: false, error: 'not a script session', exitCode: -1 });
+    expect(parseScriptResult('nope')).toMatchObject({ ok: false, error: 'malformed RESULTED' });
+    expect(parseScriptResult('null')).toMatchObject({ ok: false, error: 'malformed RESULTED' });
+    expect(parseScriptResult('{"ok":"yes","alive":true}')).toMatchObject({ ok: false, error: 'malformed RESULTED', alive: false });
+    expect(parseScriptResult('{"ok":true,"alive":"yes"}').alive).toBe(false);
+    expect(parseScriptResult('{"ok":true,"alive":false,"exitCode":1.5,"timedOut":true,"stdoutTruncated":true,"stderrTruncated":true,"error":""}'))
+      .toEqual({ ok: true, alive: false, exitCode: -1, timedOut: true, stdout: '', stderr: '', stdoutTruncated: true, stderrTruncated: true });
+    expect(parseScriptResult(JSON.stringify({ ok: false, error: 'x'.repeat(500), exitCode: 3 })).error).toHaveLength(300);
+    expect(parseScriptResult(JSON.stringify({ ok: false, exitCode: 3 })).exitCode).toBe(-1);
+    expect(parseBrokerState('{"instance":"i","phase":"serving","features":["script",7],"sessions":[]}')?.features).toEqual(['script']);
+    expect(parseBrokerState('{"instance":"i","phase":"serving","features":"script","sessions":[]}')?.features).toBeUndefined();
+    expect(parseBrokerState(JSON.stringify({ instance: 'i', phase: 'serving', features: Array.from({ length: 40 }, (_, i) => `f${i}`), sessions: [] }))?.features).toHaveLength(32);
+    expect(parseBrokerState('{"instance":"i","phase":"serving","sessions":[]}')?.features).toBeUndefined();
+  });
+
+  it('createSession sends script only when given; scriptResult sends release only when true', async () => {
+    const { client, toClient, fromClient } = pair();
+    const script = { run: 'echo hi', env: { FLEET_RUN_ID: 'r' }, dir: '/workspace/automations/a', timeoutMs: 5000 };
+    const p = client.createSession('auto-r-s', 0, 0, [], { headless: true, script });
+    toClient.write(encodeFrame(FrameType.CREATED, Buffer.from('{"id":"auto-r-s","ok":true}')));
+    await p;
+    expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).toEqual({ id: 'auto-r-s', cols: 0, rows: 0, headless: true, script });
+    const q = client.createSession('b', 80, 24, [], { headless: true });
+    toClient.write(encodeFrame(FrameType.CREATED, Buffer.from('{"id":"b","ok":true}')));
+    await q;
+    expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).not.toHaveProperty('script');
+    for (const release of [false, true]) {
+      const r = client.scriptResult('auto-r-s', release);
+      toClient.write(encodeFrame(FrameType.RESULTED, Buffer.from(JSON.stringify({ id: 'auto-r-s', ok: true, alive: false, exitCode: 0, stdout: Buffer.from('out').toString('base64'), stderr: '' }))));
+      expect(await r).toMatchObject({ ok: true, exitCode: 0, stdout: 'out' });
+      const sent = fromClient.at(-1)!;
+      expect(sent[4]).toBe(FrameType.RESULT);
+      expect(JSON.parse(sent.subarray(5).toString())).toEqual(release ? { id: 'auto-r-s', release: true } : { id: 'auto-r-s' });
+    }
+  });
+});

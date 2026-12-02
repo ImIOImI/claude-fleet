@@ -54,6 +54,20 @@ describe('loadout automations', () => {
     expect(ps[2]).toMatchObject({ ok: false, errors: [expect.stringMatching(/not valid YAML/)] });
     expect(ps[3]).toMatchObject({ ok: true, hostStep: true });
   });
+  it('inlines a ./file up to 65 536 UTF-8 bytes', async () => {
+    const yaml = (n: string) => `name: ${n}\ntriggers: [{ manual: {} }]\nsteps: [{ id: s, script: { run: ./s.sh } }]\n`;
+    const dir = loadout({
+      'automations/big/automation.yaml': yaml('big'), 'automations/big/s.sh': 'é'.repeat(32_769),
+      'automations/fits/automation.yaml': yaml('fits'), 'automations/fits/s.sh': 'é'.repeat(32_768),
+      'automations/sync/automation.yaml': yaml('sync'), 'automations/sync/s.sh': 'x'.repeat(19_917)
+    });
+    const ps = prepareLoadoutAutomations(await readLoadoutAutomations(dir), 'T1', ctx, () => [], null);
+    expect(ps.map((p) => [p.name, p.ok, p.errors])).toEqual([
+      ['big', false, ['steps[0].script.run: ./s.sh is longer than 65536 bytes']],
+      ['fits', true, []],
+      ['sync', true, []]
+    ]);
+  });
   it('copyName keeps the name when free, else suffixes the target workspace', () => {
     const taken = new Set(['webex-watch', 'webex-watch-ops-oncall']);
     expect(copyName('fresh', 'ops-oncall', (n) => taken.has(n))).toBe('fresh');

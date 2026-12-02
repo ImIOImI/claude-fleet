@@ -7,7 +7,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, normalize, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { AutomationDef } from '../../preload/inboxTypes.js';
-import { parseDefinitionText, validateDefinition, MAX_SCRIPT_CHARS, type ResolveCtx } from './definition.js';
+import { parseDefinitionText, validateDefinition, MAX_SCRIPT_BYTES, scriptBytes, type ResolveCtx } from './definition.js';
 
 export interface LoadoutAutomationSource {
   /** Folder name under automations/. */
@@ -56,7 +56,7 @@ export function bindLoadoutDefinition(raw: unknown, targetId: string, files: Rec
         const rel = normalize(run.trim().slice(2));
         const body = rel.includes('..') || rel.startsWith(sep) ? undefined : files[rel];
         if (body === undefined) errors.push(`steps[${i}].script.run: ${run.trim()} isn't a file in this automation's folder`);
-        else if (body.length > MAX_SCRIPT_CHARS) errors.push(`steps[${i}].script.run: ${run.trim()} is longer than ${MAX_SCRIPT_CHARS} characters`);
+        else if (scriptBytes(body) > MAX_SCRIPT_BYTES) errors.push(`steps[${i}].script.run: ${run.trim()} is longer than ${MAX_SCRIPT_BYTES} bytes`);
         else st.script.run = body as never;
       }
     }

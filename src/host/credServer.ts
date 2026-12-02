@@ -17,6 +17,8 @@ export interface CredServer {
   close(): Promise<void>;
   /** The bound TCP port; null on a Unix socket. */
   port: number | null;
+  /** The in-process minter (D179); absent on a server started without the App. */
+  minter?: TokenMinter;
 }
 
 async function prepareCredSocket(socketPath: string): Promise<void> {
@@ -73,6 +75,7 @@ export async function listenCred(listen: ListenTarget, minter: TokenMinter, log:
   if ('path' in listen) await chmod(listen.path, 0o600);
   return {
     port,
+    minter,
     close: () =>
       new Promise<void>((r) => {
         const cut = setTimeout(() => server.closeAllConnections(), CRED_CLOSE_GRACE_MS);
