@@ -601,6 +601,38 @@ describe('script steps on the host (D178–D184)', () => {
     expect(logs.some((l) => l.includes('host-config automation skipped') && l.includes('inline scripts are not available on a remote host'))).toBe(true);
   });
 
+  it('a holder restart releases a live script of an interrupted run before anything else runs', async () => {
+    const { store, broker } = await startScripted();
+    await h!.reconcile([sync({ path: '/opt/fleet-agent/bin/fleet-git-sync.sh' })]);
+    const rec = (await h!.store.get((await h!.automations.list())[0].id))!;
+    const cut = await h!.store.startRun(rec, { kind: 'schedule' }, {}, 'running');
+    const other = '01JC00000000000000000000ZZ';
+    const spec = { exec: '/opt/x', env: {}, dir: '/workspace/a', timeoutMs: 60_000 };
+    for (const id of [`auto-${cut.id}-sync`, `auto-${other}-sync`]) await broker.ops.create(id, 0, 0, [], { headless: true, script: spec });
+    await broker.ops.create('tab-1', 80, 24, []);
+    await h!.stop();
+    const asked: string[] = [];
+    const result = broker.ops.result!.bind(broker.ops);
+    broker.ops.result = async (id, release) => { asked.push(`${id} ${release}`); return result(id, release); };
+    h = await startHostAutomations({ inbox: store, workspace: () => WS, ops: broker.ops, mcpArgs: MCP_ARGS, events: { publish: () => undefined }, log: createLogger(() => undefined), tickMs: 60_000, settleMs: 50 });
+    expect(asked).toEqual([`auto-${cut.id}-sync true`]);
+    expect(broker.scripts.get(`auto-${cut.id}-sync`)!.released).toBe(true);
+    expect(broker.scripts.get(`auto-${other}-sync`)!.released).toBe(false);
+    expect((await h.store.getRun(cut.id))!.status).toBe('interrupted');
+  });
+
+  it('a holder restart with an unreachable broker still starts', async () => {
+    const { store, broker } = await startScripted();
+    await h!.reconcile([sync({ path: '/opt/fleet-agent/bin/fleet-git-sync.sh' })]);
+    const rec = (await h!.store.get((await h!.automations.list())[0].id))!;
+    await h!.store.startRun(rec, { kind: 'schedule' }, {}, 'running');
+    await h!.stop();
+    broker.ops.list = async () => { throw new Error('broker unreachable'); };
+    const logs: string[] = [];
+    h = await startHostAutomations({ inbox: store, workspace: () => WS, ops: broker.ops, mcpArgs: MCP_ARGS, events: { publish: () => undefined }, log: createLogger((l) => logs.push(l)), tickMs: 60_000, settleMs: 50 });
+    expect(logs.some((l) => l.includes('orphaned script release failed') && l.includes('broker unreachable'))).toBe(true);
+  });
+
   it('a CREATE refused as draining queues the run\'s one re-run, as fresh steps do', async () => {
     const store = await openTestInbox();
     const broker = fakeBroker([]);

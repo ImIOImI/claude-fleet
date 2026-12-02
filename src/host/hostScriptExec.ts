@@ -58,6 +58,8 @@ async function canRunScripts(o: HostScriptExecOptions): Promise<boolean> {
 export function hostScriptExec(o: HostScriptExecOptions): NonNullable<RunnerDeps['execScript']> {
   return async (_target, opts) => {
     const sessionId = `auto-${opts.runId}-${opts.stepId}`;
+    // The broker refuses timeoutMs under 5 s; a late step has only the run's remainder.
+    if (opts.timeoutMs < 5_000) throw new StepError('the run passed its timeout', 'timed-out');
     if (!(await o.waitServing())) throw new Error('the workspace is still restarting');
     if (!(await canRunScripts(o))) throw new Error(NO_SCRIPT_BROKER);
     const result = o.ops.result!;
@@ -92,6 +94,10 @@ export function hostScriptExec(o: HostScriptExecOptions): NonNullable<RunnerDeps
           };
         }
       }
+    } catch (e) {
+      // An interrupted session stays for hostDrain; any other failure must not leave it running past concurrency: skip.
+      if (!(e instanceof StepError && e.status === 'interrupted')) await result(sessionId, true).catch(() => undefined);
+      throw e;
     } finally {
       o.finished(sessionId);
     }

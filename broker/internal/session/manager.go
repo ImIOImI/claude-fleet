@@ -206,6 +206,7 @@ type Snap struct {
 	ID       string
 	Alive    bool
 	Headless bool
+	Script   bool
 	Pid      int
 	Ended    string
 }
@@ -215,7 +216,7 @@ func (m *Manager) Snapshot() []Snap {
 	m.mu.Lock()
 	out := make([]Snap, 0, len(m.sessions))
 	for id, s := range m.sessions {
-		out = append(out, Snap{ID: id, Alive: s.Alive(), Headless: s.headless, Pid: s.Pid(), Ended: s.EndReason()})
+		out = append(out, Snap{ID: id, Alive: s.Alive(), Headless: s.headless, Script: s.IsScript(), Pid: s.Pid(), Ended: s.EndReason()})
 	}
 	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

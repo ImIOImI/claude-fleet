@@ -49,10 +49,10 @@ describe('loadoutScripts (D179)', () => {
     expect(await fail(s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT }))).toBe(`git-sync@1.0.0: verify: ${SCRIPT} is not in the loadout`);
     gh.tags.set('git-sync/v1.0.0', { commit: sha(9), files: { ...loadoutFiles('git-sync', '1.0.0'), [`loadouts/git-sync/${SCRIPT}`]: { type: '2', linkname: '/etc/passwd' } } });
     expect(await fail(s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT }))).toBe(`git-sync@1.0.0: verify: ${SCRIPT} is not a regular file`);
-    tag({ [`loadouts/git-sync/${SCRIPT}`]: 'a'.repeat(20_001) });
-    expect(await fail(s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT }))).toBe(`git-sync@1.0.0: verify: ${SCRIPT} is over 20000 bytes`);
-    tag({ [`loadouts/git-sync/${SCRIPT}`]: 'a'.repeat(20_000) });
-    expect((await s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT })).text).toHaveLength(20_000);
+    tag({ [`loadouts/git-sync/${SCRIPT}`]: 'é'.repeat(32_769) });
+    expect(await fail(s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT }))).toBe(`git-sync@1.0.0: verify: ${SCRIPT} is over 65536 bytes`);
+    tag({ [`loadouts/git-sync/${SCRIPT}`]: 'é'.repeat(32_768) });
+    expect((await s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT })).text).toHaveLength(32_768);
     s = loadoutScripts({ settings: () => ({ api: gh.url, repo: REPO }), token: async () => gh.token });
     tag({ [`loadouts/git-sync/${SCRIPT}`]: 'a\0b' });
     expect(await fail(s.get({ loadout: 'git-sync@1.0.0', file: SCRIPT }))).toBe(`git-sync@1.0.0: verify: ${SCRIPT} is not UTF-8 text`);

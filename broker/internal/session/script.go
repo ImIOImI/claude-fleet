@@ -26,6 +26,9 @@ const (
 	scriptWaitDelay   = 2 * time.Second
 )
 
+// ScriptPath replaces the broker's PATH: sessions can write $HOME, and a PATH entry there would choose what the script execs.
+const ScriptPath = "/usr/local/lib/fleet-host/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 var (
 	ErrScriptSession = errors.New("script session")
 	ErrNotScript     = errors.New("not a script session")
@@ -191,7 +194,8 @@ func newScriptSession(id string, sp ScriptSpec, cfg ScriptConfig) (*Session, err
 	if err := os.MkdirAll(sp.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("script: dir: %w", err)
 	}
-	env := os.Environ()
+	// exec keeps the last value of a duplicated key.
+	env := append(os.Environ(), "PATH="+ScriptPath)
 	for k, v := range sp.Env {
 		env = append(env, k+"="+v)
 	}

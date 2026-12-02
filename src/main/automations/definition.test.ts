@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { validateDefinition, validateArgs, parseDefinitionText, parseDuration, definitionToYaml, STARTER_YAML } from './definition.js';
+import { validateDefinition, validateArgs, parseDefinitionText, parseDuration, definitionToYaml, STARTER_YAML, MAX_SCRIPT_BYTES } from './definition.js';
 import { renderPrompt } from './template.js';
 
 const ctx = { workspace: (v: string) => ({ 'ops-oncall': 'W1', W1: 'W1', 'webex-triage': 'W2' } as Record<string, string>)[v] ?? null };
@@ -169,7 +169,13 @@ describe('script steps (#407 Phase 7)', () => {
     expect(errs([{ id: 'a', script: { run: 'x', secrets: ['PATH'] } }])[0]).toMatch(/vault key names/);
     expect(errs([{ id: 'a', script: { run: 'x', secrets: ['FLEET_ARGS'] } }])[0]).toMatch(/vault key names/);
     expect(errs([{ id: 'a', script: { run: 'x', runIn: 'host', shell: 'sh', ensureRunning: true } }])[0]).toMatch(/not for host steps/);
-    expect(errs([{ id: 'a', script: { run: 'x'.repeat(20_001) } }])[0]).toMatch(/longer than 20000/);
+  });
+  it('caps run at 65 536 UTF-8 bytes, the broker\'s ScriptRunMax', () => {
+    expect(MAX_SCRIPT_BYTES).toBe(65_536);
+    expect(errs([{ id: 'a', script: { run: 'é'.repeat(32_769) } }])).toEqual(['steps[0].script.run: longer than 65536 bytes']);
+    expect(errs([{ id: 'a', script: { run: 'é'.repeat(32_768) } }])).toEqual([]);
+    expect(errs([{ id: 'a', script: { run: 'x'.repeat(19_917) } }])).toEqual([]);
+    expect(errs([{ id: 'a', script: { run: 'x'.repeat(65_537) } }])).toEqual(['steps[0].script.run: longer than 65536 bytes']);
   });
   it('{{steps.<id>.stdout}} must name an earlier script step', () => {
     expect(errs([{ id: 'tell', prompt: { workspace: 'ops-oncall', message: '{{steps.fetch.stdout}}' } }, { id: 'fetch', script: { run: 'x' } }])[0]).toMatch(/earlier script step/);

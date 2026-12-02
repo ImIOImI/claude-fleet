@@ -72,6 +72,31 @@ func TestScriptEnvIsTheAllowlist(t *testing.T) {
 	}
 }
 
+// A session can write $HOME, so a PATH from the broker's env must not reach the script.
+func TestScriptGetsTheFixedPath(t *testing.T) {
+	t.Setenv("PATH", "/home/fleet/bin:"+os.Getenv("PATH"))
+	m, root := scriptMgr(t)
+	r := runScript(t, m, root, "sp", `echo "$PATH"; env | grep -c '^PATH='`, 5000)
+	if want := ScriptPath + "\n1\n"; string(r.Stdout) != want {
+		t.Fatalf("PATH %q, want %q", r.Stdout, want)
+	}
+	if ScriptPath != "/usr/local/lib/fleet-host/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
+		t.Fatalf("ScriptPath %q", ScriptPath)
+	}
+}
+
+func TestSnapshotMarksScriptSessions(t *testing.T) {
+	m, root := scriptMgr(t)
+	if _, err := m.CreateScript("sn", ScriptSpec{Run: "sleep 5", Dir: root + "/automations/a", TimeoutMs: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range m.Snapshot() {
+		if x.ID == "sn" && (!x.Script || !x.Headless) {
+			t.Fatalf("snap %+v", x)
+		}
+	}
+}
+
 // A ms value whose nanosecond product wraps into the allowed range is still refused.
 func TestScriptTimeoutOverflowIsRefused(t *testing.T) {
 	m, root := scriptMgr(t)

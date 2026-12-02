@@ -87,6 +87,13 @@ describe('remote script steps (D178)', () => {
     expect(remoteHostRefusals(base({ path: '/opt/x', secrets: ['TOKEN'] }))).toEqual(['steps[0].script.secrets: secrets are not available on a remote host']);
     expect(remoteHostRefusals(base({ path: '/opt/x', secrets: [] }))).toEqual([]);
   });
+  it('refuses runIn: host with exactly the remote message, with or without a shell', () => {
+    const only = ['steps[0].script.runIn: runIn: host is not available on a remote host'];
+    const v = (script: Record<string, unknown>) => validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script }] }, ctx);
+    expect(v({ path: '/opt/x', runIn: 'host' })).toEqual({ ok: false, errors: only });
+    expect(v({ path: '/opt/x', runIn: 'host', shell: 'bash' })).toEqual({ ok: false, errors: only });
+    expect(validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script: { path: '/opt/x', runIn: 'host' } }] }, { ...ctx, hostShells: ['bash', 'pwsh'] })).toEqual({ ok: false, errors: only });
+  });
   it('refuses another workspace in runIn', () => {
     const v = validateDefinition({ name: 'a', triggers: [{ manual: {} }], steps: [{ id: 's', script: { path: '/opt/x', runIn: 'other' } }] }, ctx);
     expect(v.ok).toBe(false);

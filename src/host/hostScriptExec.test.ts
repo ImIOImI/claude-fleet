@@ -125,6 +125,32 @@ describe('hostScriptExec (D180–D182)', () => {
     expect(t.now()).toBeLessThan(5_000 + SCRIPT_BACKSTOP_MS + 2_001);
     expect(SCRIPT_BACKSTOP_MS).toBe(30_000);
   });
+  it('releases the session when the step fails after CREATE, except when interrupted', async () => {
+    const e = rig({ state: async () => { throw new Error('broker unreachable'); } });
+    await expect(e.exec(target, opts({ path: '/opt/x' }))).rejects.toThrow('broker unreachable');
+    expect(e.b.scripts.get(SID)!.released).toBe(true);
+    const bad = rig();
+    bad.states.push('ended');
+    const asked: boolean[] = [];
+    bad.b.ops.result = async (_id, release) => {
+      asked.push(release);
+      return { ok: false, error: 'boom', alive: false, exitCode: -1, timedOut: false, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
+    };
+    await expect(bad.exec(target, opts({ path: '/opt/x' }))).rejects.toThrow("could not read the script's result: boom");
+    expect(asked).toEqual([true, true]);
+    const gone = rig();
+    gone.b.ops.result = async () => { throw new Error('closed'); };
+    gone.states.push('missing');
+    await expect(gone.exec(target, opts({ path: '/opt/x' }))).rejects.toThrow('the script session disappeared');
+  });
+  it('refuses a step budget under the broker\'s 5 s minimum as timed out, before touching the broker', async () => {
+    const r = rig();
+    const e = await r.exec(target, opts({ path: '/opt/x' }, 4_999)).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(StepError);
+    expect(e).toMatchObject({ message: 'the run passed its timeout', status: 'timed-out' });
+    expect(r.b.created).toEqual([]);
+    expect(r.log).toEqual([]);
+  });
   it('fails a loadout step when the host has no resolver, and an inline step, without touching the broker', async () => {
     const n = rig({ scripts: null });
     await expect(n.exec(target, opts({ loadout: 'git-sync@1.0.0', file: 'a.sh' }))).rejects.toThrow('git-sync@1.0.0: loadout scripts are not available on this host');

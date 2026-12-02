@@ -104,6 +104,7 @@ export function RemoteAutomationDetail({ automation: a, version, automationsWs, 
                     <div className="run-step" key={s.id}>
                       <span className="step-k">{s.stepId}</span>
                       <span><span className={`run-chip ${runTone(s.status)}`}>{RUN_LABELS[s.status]}</span>{s.error ? ` · ${s.error}` : ''}</span>
+                      {typeof s.detail?.source === 'string' && <span className="ib-dim">{s.detail.source}</span>}
                       {Array.isArray(s.detail?.warnings) && (s.detail.warnings as string[]).map((w, i) => <span key={i} className="run-warn">⚠ {w}</span>)}
                     </div>
                   ))}

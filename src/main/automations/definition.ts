@@ -19,7 +19,9 @@ const PLACEHOLDER_RE = /\{\{\s*([a-z]+)(?:\.([a-z0-9_-]+))?((?:\.[a-z0-9_]+)*)\s
 const SECRET_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const RESERVED_ENV = /^(FLEET_|ARG_)|^(PATH|HOME|USER|SHELL|PWD|LANG|TERM|SystemRoot|WSLENV)$/;
 const DISTRO_RE = /^[A-Za-z0-9._-]{1,64}$/;
-export const MAX_SCRIPT_CHARS = 20_000;
+/** The broker's ScriptRunMax. */
+export const MAX_SCRIPT_BYTES = 65_536;
+export const scriptBytes = (s: string): number => new TextEncoder().encode(s).length;
 
 export const DEFAULT_RUN_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_STEP_TIMEOUT_MS = 10 * 60_000;
@@ -217,7 +219,7 @@ function validateScript(raw: unknown, w: string, ctx: ResolveCtx, errors: string
     }
   } else {
     if (typeof o.run !== 'string' || !o.run.trim()) { errors.push(`${w}.script.run: the script text is required`); return null; }
-    if (o.run.length > MAX_SCRIPT_CHARS) { errors.push(`${w}.script.run: longer than ${MAX_SCRIPT_CHARS} characters`); return null; }
+    if (scriptBytes(o.run) > MAX_SCRIPT_BYTES) { errors.push(`${w}.script.run: longer than ${MAX_SCRIPT_BYTES} bytes`); return null; }
     out = { run: o.run };
   }
   if (o.runIn !== undefined && o.runIn !== 'automations') {
@@ -228,7 +230,9 @@ function validateScript(raw: unknown, w: string, ctx: ResolveCtx, errors: string
       out.runIn = id;
     }
   }
-  if (o.shell !== undefined) {
+  // On a remote host ctx.check refuses runIn: host, so there is no shell to resolve.
+  const hostShell = !(ctx.remote && out.runIn === 'host');
+  if (hostShell && o.shell !== undefined) {
     if (out.runIn !== 'host') { errors.push(`${w}.script.shell: only for runIn: host (containers use bash)`); return null; }
     const sh = String(o.shell);
     if (!(['bash', 'sh', 'zsh', 'pwsh', 'powershell'].includes(sh) || (sh.startsWith('wsl:') && DISTRO_RE.test(sh.slice(4))))) {
@@ -240,7 +244,7 @@ function validateScript(raw: unknown, w: string, ctx: ResolveCtx, errors: string
       return null;
     }
     out.shell = sh as ScriptShell;
-  } else if (out.runIn === 'host') {
+  } else if (hostShell && out.runIn === 'host') {
     // One shell on this computer → use it; several → the step must pick.
     if (ctx.hostShells?.length === 1) out.shell = ctx.hostShells[0] as ScriptShell;
     else {

@@ -29,7 +29,9 @@ A host-config automation on a remote host can have script steps. The script runs
 ## Trust model
 
 - Sessions run as uid 1000, and so does the script. Sessions can write `/workspace` and `/shared`.
-- So the guarantee is about **which bytes start**: exactly the reviewed bytes, either a root-owned file baked into the image or a file at a pinned, verified commit of the loadouts repo. Nothing a session wrote is ever executed as the script.
+- So the guarantee is about **which bytes start**: exactly the reviewed bytes, either a root-owned file baked into the image or a file at a pinned, verified commit of the loadouts repo. Nothing a session wrote is ever executed as the script. A session can't choose the script text.
+- The script gets a fixed system `PATH` (`/usr/local/lib/fleet-host/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`), so a session-writable `$HOME` `PATH` entry doesn't apply.
+- The loadout trust root is whoever can push to the loadouts repo's default branch and move its `<id>/v*` tags. Tag protection is recommended.
 - While it runs, a same-uid session can signal it, ptrace it (subject to the node's `ptrace_scope`) or edit the files it reads. This is accepted. The script holds nothing a session lacks: no token in its env, and git authenticates through `fleet-host-cred git-credential`, which any session can already call.
 - What a script reads from `/shared` is untrusted data, for example `/shared/.git-sync.d/*.json`. Only its code is pinned.
 - A temp file "with 0700" would not help: same-uid sessions can rewrite it. The script text travels in the `CREATE`, and the broker passes it as an argv string (`/bin/bash -c <text> fleet-script`). No file is written.
@@ -70,7 +72,7 @@ The host resolves a loadout script itself, through `src/host/loadoutScript.ts`:
 - **Resolve.** The tag `<id>/v<version>` is resolved to a commit on the default branch, exactly as in D161 (`loadoutFetch.resolveTag`). The host then downloads the tarball (`downloadTarball`, 25 MiB cap) and reads it in memory with `tarEntries`. Nothing is written to disk.
 - **Checks.**
   - `loadouts/<id>/loadout.md`'s `version` must equal the pin.
-  - `loadouts/<id>/<file>` must be a regular file (type `0`) of at most 20 000 bytes (`MAX_SCRIPT_CHARS`), valid UTF-8, with no NUL.
+  - `loadouts/<id>/<file>` must be a regular file (type `0`) of at most 65 536 bytes (`MAX_SCRIPT_BYTES`, equal to the broker's `ScriptRunMax`; inline `run` and inlined `./file` use the same cap in UTF-8 bytes), valid UTF-8, with no NUL.
   - Errors name the pin and the stage: "git-sync@1.0.0: resolve: tag git-sync/v1.0.0 is not on main".
 - **Cache.** Results are cached for the fleet-host process lifetime, keyed by `(repo, id, version, file)` → `{ commit, text }`. Concurrent lookups share one fetch. A failure isn't cached.
   - Reconcile prefetches every loadout step of every valid host-config automation without waiting for it. A failure is logged as `host-config script fetch failed` `{name, loadout, file, error}`.
@@ -97,7 +99,7 @@ A refused request answers `CREATED {ok:false, error:"script: …"}`. A script se
 **Process.**
 - `run` executes `/bin/bash -c <run> fleet-script`; `exec` executes the checked path with no arguments.
 - `cwd` is `dir`, created 0700 if missing. stdin is `/dev/null`. The process gets its own session (`Setsid`), so it leads its process group.
-- The env is the broker's (the container env, including `GIT_SYNC_IDENTITY` and `FLEET_HOST_CRED_ADDR`), plus `CLAUDE_FLEET_BROKER_SESSION_ID`, `FLEET_SCRATCH=<dir>` and `env`.
+- The env is the broker's (the container env, including `GIT_SYNC_IDENTITY` and `FLEET_HOST_CRED_ADDR`) with `PATH` replaced by the fixed system `PATH` above, plus `CLAUDE_FLEET_BROKER_SESSION_ID`, `FLEET_SCRATCH=<dir>` and `env`.
 - stdout and stderr go to separate pipes. The first 512 KiB of stdout and the last 64 KiB of stderr are kept, each with a truncated flag.
 
 **Deadline.** At `timeoutMs` the broker sends SIGTERM to the group, then SIGKILL after 5 s, and marks the session `timedOut`.
@@ -107,7 +109,7 @@ A refused request answers `CREATED {ok:false, error:"script: …"}`. A script se
 - The pipes are drained for at most 2 s (`WaitDelay`).
 - `exitCode` is the exit status, or 128+n when killed by signal n.
 
-**Drain.** A script session is headless, so a drain treats it like a fresh step (D145): busy until it exits, one SIGINT to its group at `softAt`, and killed at `hardAt`. `ended` is `exit`, `drain-interrupted` or `drain-killed`.
+**Drain.** A script session is headless, so a drain treats it like a fresh step (D145): busy until it exits, and killed at `hardAt`. It gets no SIGINT at `softAt`: it has its own deadline. `ended` is `exit`, `drain-interrupted` or `drain-killed`.
 
 **Other frames.** `ATTACH`, `INPUT` and `RESIZE` on a script session are refused ("script session"). The hub never forwards `script` or `RESULT` from a viewer, because `AttachHub` builds `CREATE` itself and whitelists the frames it passes on.
 
@@ -129,15 +131,16 @@ A refused request answers `CREATED {ok:false, error:"script: …"}`. A script se
 2. **Check the capability** (D181).
 3. **Resolve the source.** A `path` becomes `exec`; a `loadout` becomes `run` = the cached text (D179).
 4. **Run the lease fence** (an empty write transaction), as fresh steps do. No session-owner row is written, because a script has no claude transcript.
-5. **Create the session.** It sends `CREATE` with session id `auto-<runId>-<stepId>`, `headless: true`, the step env from `scriptEnv`, `dir` = `/workspace/automations/<automationId>` and `timeoutMs` = the step's remaining budget.
+5. **Create the session.** It sends `CREATE` with session id `auto-<runId>-<stepId>`, `headless: true`, the step env from `scriptEnv`, `dir` = `/workspace/automations/<automationId>` and `timeoutMs` = the step's remaining budget. A budget under 5 s fails the step `timed-out` ("the run passed its timeout") before `CREATE`.
    - A `draining…` refusal marks the run for its one re-run and throws `interrupted by host restart` (D150), as fresh steps do.
 6. **Poll every 2 s** with the fresh-step state function (`freshState`: drain gate, then broker instance, then `LIST`).
    - `ended`: `RESULT {release: true}`, then return `{exitCode, stdout, stderr, timedOut}`.
    - `interrupted`: throw `StepError(HOST_RESTART_ERROR, 'interrupted')`, leaving the session in the broker (retention drops it). `hostDrain.ts` already queues the one re-run for a headless `auto-<runId>-<step>` session that ended `drain-*`.
    - `missing`: fail with "the script session disappeared".
    - A host backstop at `timeoutMs + 30 s` releases the session (which kills it) and returns `timedOut: true`.
+   - Any other failure after `CREATE` releases the session (errors ignored); `interrupted` doesn't.
 
-A holder takeover mid-script works as for fresh steps: the new holder's `recover()` marks the run `interrupted`, and the script finishes unobserved.
+A holder takeover mid-script: the new holder's `recover()` marks the run `interrupted`, then the holder releases every alive broker session whose `auto-<runId>-<step>` run id it just marked, so `concurrency: skip` isn't bypassed by an orphaned script.
 
 The step row's detail gets `via: "workspace"` and `source`: `path` for an image script, or `git-sync@1.0.0 <commit12> automations/git-sync/fleet-git-sync.sh` for a loadout script.
 

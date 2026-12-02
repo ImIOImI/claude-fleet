@@ -140,7 +140,8 @@ func (d *Drainer) Step() {
 				continue
 			}
 		}
-		if elapsed >= d.cfg.Soft && d.escDue(s.ID, s.Headless, now) {
+		// A script has its own deadline; the hard stop ends it if that is later.
+		if elapsed >= d.cfg.Soft && !s.Script && d.escDue(s.ID, s.Headless, now) {
 			d.target.Interrupt(s.ID)
 		}
 	}

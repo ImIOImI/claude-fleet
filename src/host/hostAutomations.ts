@@ -326,6 +326,19 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
       publishCounts();
     }
   }
+  /** A script left running by the last holder has no poller, so its run's concurrency: skip no longer holds it back. */
+  async function releaseOrphanedScripts(runIds: ReadonlySet<string>): Promise<void> {
+    const result = o.ops.result;
+    if (!runIds.size || !result) return;
+    const failed = (err: Error): void => o.log.log('warn', 'orphaned script release failed', { error: err.message });
+    const live = await o.ops.list().catch((err: Error) => { failed(err); return []; });
+    for (const x of live) {
+      const runId = freshRunId(x.id);
+      if (!x.alive || !runId || !runIds.has(runId)) continue;
+      const r = await result(x.id, true).catch((err: Error) => { failed(err); return null; });
+      if (r?.ok) o.log.log('info', 'released an orphaned script', { sessionId: x.id, runId });
+    }
+  }
   let reconciling: Promise<unknown> = Promise.resolve();
   function reconcile(entries: HostAutomationEntry[]): Promise<void> {
     const run = reconciling.then(() => reconcileOnce(entries));
@@ -333,7 +346,7 @@ export async function startHostAutomations(o: HostAutomationsOptions) {
     return run;
   }
 
-  await svc.recover();
+  await releaseOrphanedScripts(new Set((await svc.recover()).map((r) => r.id)));
   let stopped = false;
   const timer = setInterval(() => {
     if (!stopped) svc.tick().catch(warn('automation tick failed'));

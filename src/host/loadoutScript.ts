@@ -1,6 +1,7 @@
 // Loadout script steps on a remote host: fetched and verified by the host itself, never read from /workspace (SPEC §7 Loadout scripts, D179).
-import { gunzipSync } from 'node:zlib';
-import { MAX_SCRIPT_CHARS } from '../main/automations/definition.js';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
+import { MAX_SCRIPT_BYTES } from '../main/automations/definition.js';
 import { loadoutVersionOf } from '../main/loadoutCore.js';
 import { defaultBranch, downloadTarball, resolveTag, type GithubSource } from './loadoutFetch.js';
 import type { TokenMinter } from './appToken.js';
@@ -18,6 +19,7 @@ export interface LoadoutScriptOptions {
   timeoutMs?: number;
 }
 
+const gunzipAsync = promisify(gunzip);
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** The loadouts repo from fleet-host's own env, as the pinned-loadout sync reads it. */
@@ -59,7 +61,7 @@ export function loadoutScripts(o: LoadoutScriptOptions): LoadoutScripts {
     let md: TarEntry | undefined;
     let body: TarEntry | undefined;
     try {
-      for (const e of tarEntries(gunzipSync(tgz, { maxOutputLength: TAR_LIMITS.tar }))) {
+      for (const e of tarEntries(await gunzipAsync(tgz, { maxOutputLength: TAR_LIMITS.tar }))) {
         const rel = e.path.slice(e.path.indexOf('/') + 1);
         if (rel === `loadouts/${id}/loadout.md`) md = e;
         else if (rel === `loadouts/${id}/${ref.file}`) body = e;
@@ -73,7 +75,7 @@ export function loadoutScripts(o: LoadoutScriptOptions): LoadoutScripts {
     if (v !== version) throw fail('verify', `loadout.md version is ${v ?? 'unset'}, not ${version}`);
     if (!body) throw fail('verify', `${ref.file} is not in the loadout`);
     if (body.type !== '0') throw fail('verify', `${ref.file} is not a regular file`);
-    if (body.data.length > MAX_SCRIPT_CHARS) throw fail('verify', `${ref.file} is over ${MAX_SCRIPT_CHARS} bytes`);
+    if (body.data.length > MAX_SCRIPT_BYTES) throw fail('verify', `${ref.file} is over ${MAX_SCRIPT_BYTES} bytes`);
     let text: string;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(body.data); } catch { throw fail('verify', `${ref.file} is not UTF-8 text`); }
     if (text.includes('\0')) throw fail('verify', `${ref.file} is not UTF-8 text`);
