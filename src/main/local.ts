@@ -64,11 +64,12 @@ import type {
 } from './docker.js';
 import { randomUUID } from 'node:crypto';
 import {
-  lookupResumableBrokerSession,
   recordBrokerSessionMapping,
   recordUsageEvent
 } from './db.js';
 import { logError } from './errorLog.js';
+import { autoResumeOf } from './autoResume.js';
+export { effectiveResumeOf, _setResumeLookupTimeoutForTest } from './autoResume.js';
 import { learnMapping as learnMirrorMapping } from './mirrorPolicy.js';
 import { workspaceStateDir, assertValidWorkspaceId } from './paths.js';
 import { resolveWorkspaceEnv } from './vault.js';
@@ -588,32 +589,6 @@ export async function removeWorkspace(
   }
 }
 
-/**
- * Which claude session (if any) a local attach should `--resume`.
- * - An explicit target (Sessions-pane resume, tab Refresh) always wins.
- * - A tab with a live pty re-attaches; resume args would be ignored anyway.
- * - Otherwise the tab's process is gone — most commonly because the app
- *   restarted (a local claude dies with the Electron main process). Resume
- *   the tab's verified broker→claude mapping so the restored chip's tabs
- *   pick their conversations back up instead of spawning fresh ones.
- * - A rejecting lookup (dormant DB in mock mode) degrades to a fresh spawn.
- *
- * Exported for tests.
- */
-export async function effectiveResumeOf(
-  explicit: string | undefined,
-  hasLivePty: boolean,
-  lookupResumable: () => Promise<string | null>
-): Promise<string | undefined> {
-  if (explicit) return explicit;
-  if (hasLivePty) return undefined;
-  try {
-    return (await lookupResumable()) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Fire-and-forget the resume usage signal off the attach path, matching
  *  docker.ts's recordResumeUsageQuietly: the write must never delay or fail a
  *  spawn, so a rejection is logged, not thrown. */
@@ -624,33 +599,6 @@ export function recordResumeUsageQuietly(workspaceId: string, sessionId: string)
 }
 
 const spawnQueue = createSpawnQueue();
-let resumeLookupTimeoutMs = 3000;
-let resumeTimeoutLogged = false;
-
-/** Test-only. */
-export function _setResumeLookupTimeoutForTest(ms: number): void {
-  resumeLookupTimeoutMs = ms;
-}
-
-/** Resolves null (and calls onTimeout) if `p` hasn't settled within `ms`. */
-function withTimeout<T>(p: Promise<T | null>, ms: number, onTimeout: () => void): Promise<T | null> {
-  return new Promise<T | null>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      onTimeout();
-      resolve(null);
-    }, ms);
-    p.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e: unknown) => {
-        clearTimeout(timer);
-        reject(e);
-      }
-    );
-  });
-}
 // Latest attach per tab, stamped on arrival: attach prep is async, so an
 // older request can reach the queue after a newer one and must not replace it.
 const latestAttach = new Map<string, number>();
@@ -751,20 +699,7 @@ export async function attachPty(
   // previous app run resumes its mapped conversation instead of spawning a
   // fresh one. Looked up before queueing: the queue is serial, so a slow DB
   // must not hold up other tabs' spawns. A live process ignores resume args.
-  const resume = await effectiveResumeOf(resumeOf, hasLiveSession(id, sessionId), () =>
-    withTimeout(lookupResumableBrokerSession(id, sessionId), resumeLookupTimeoutMs, () => {
-      if (resumeTimeoutLogged) return;
-      resumeTimeoutLogged = true;
-      logError({
-        source: 'main',
-        type: 'resume-lookup-timeout',
-        level: 'warn',
-        message: `resume lookup exceeded ${resumeLookupTimeoutMs} ms; spawning without --resume`,
-        workspaceId: id,
-        extra: { brokerSessionId: sessionId }
-      });
-    })
-  );
+  const resume = await autoResumeOf(id, sessionId, resumeOf, hasLiveSession(id, sessionId));
   // Only cheap synchronous checks run inside the task: the tab may have
   // spawned, closed or been stopped while queued.
   const attach = async (): Promise<PtyHandle> => {
