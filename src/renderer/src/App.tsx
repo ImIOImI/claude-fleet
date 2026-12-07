@@ -26,7 +26,7 @@ import {
   type WorkspaceManifest
 } from './workspaceLifecycle';
 import { contextBarSummary } from './contextBarSource';
-import { clearOnVaultChange, dismissEnv, recreateBanner, startAction } from './envStale';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
@@ -62,8 +62,11 @@ import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
 
+/** Outcome of the stale-env start prompt; 'cancelled' = superseded by a newer prompt. */
+type StartOutcome = 'start' | 'recreated' | 'cancelled' | 'failed';
+
 /** The lifecycle IPC surface `applyContainerEdit` needs, bound to `window.api`.
- *  Shared by the restart-to-apply banner and the resume-time image refresh. */
+ *  Shared by the recreate banner and the resume-time image refresh. */
 function makeLifecycleApi(): WorkspaceLifecycleApi {
   return {
     getManifest: (id) =>
@@ -390,11 +393,14 @@ export function App() {
     useState<Partial<WorkspaceFormSubmit & { id: string }> | null>(null);
   // Workspaces whose container-level fields were just edited while
   // running. TerminalPane reads this map to render the
-  // restart-to-apply banner; clearing happens on Restart or Dismiss.
+  // recreate banner; clearing happens on Restart or Dismiss.
   const [restartBannerIds, setRestartBannerIds] = useState<Set<string>>(new Set());
   const [envDismissed, setEnvDismissed] = useState<Set<string>>(new Set());
-  const [restartSessionsReq, setRestartSessionsReq] = useState<{ workspaceId: string; token: number } | null>(null);
+  const [restartSessionsReq, setRestartSessionsReq] = useState<Record<string, number>>({});
   const [startPrompt, setStartPrompt] = useState<{ name: string; resolve: (c: StartChoice) => void } | null>(null);
+  const startPromptRef = useRef<{ resolve: (c: StartChoice) => void } | null>(null);
+  // Bound each render; lets the stable handleResumeSession reach prepareStart.
+  const prepareStartRef = useRef<(w: WorkspaceSummary) => Promise<StartOutcome>>(async () => 'start');
   const [summaries, setSummaries] = useState<
     Record<string, WorkspaceObservabilitySummary | null>
   >({});
@@ -582,6 +588,10 @@ export function App() {
             'error'
           );
           return;
+        }
+        if (ws) {
+          const r = await prepareStartRef.current(ws);
+          if (r === 'cancelled' || r === 'failed') return;
         }
         const res = await window.api.sessions.resume(item.workspaceId);
         if (!res) {
@@ -1262,7 +1272,7 @@ export function App() {
    *     `workspace:start(id)` resumes the existing container by id-label
    *     lookup. Container-level edits (env, image, resources, authMode, mounts)
    *     don't take effect until the container is recreated — Phase 2's
-   *     restart-to-apply banner surfaces this.
+   *     recreate banner surfaces this.
    *   - **deleted** (manifest exists, no container): the create flow runs
    *     with the original id reused so state-dir + vault + observability
    *     history stay attached.
@@ -1308,25 +1318,23 @@ export function App() {
     // container, recreate it so the resume runs the new image (rather than
     // silently reusing the old one, which stop/start can't change). The main
     // verdict pulls the image and only returns true for a stopped container —
-    // running/paused ones refresh via the explicit restart-to-apply banner.
+    // running/paused ones refresh via the explicit recreate banner.
     if (submit.kind === 'container') {
       // Re-listed: the vault edits above may have changed envStale.
-      const current = ((await window.api.workspace.list()) as WorkspaceSummary[]).find((w) => w.id === id);
-      if (current?.containerId && startAction(current) === 'prompt') {
-        const choice = await askStart(submit.name);
-        if (choice === null) {
+      const fresh = ((await window.api.workspace.list()) as WorkspaceSummary[]).find((w) => w.id === id);
+      if (fresh) {
+        const r = await prepareStart(fresh);
+        if (r === 'failed') throw new Error(`Recreating ${submit.name} failed.`);
+        if (r === 'cancelled') {
           setStatus(null);
           return;
         }
-        if (choice === 'recreate') {
-          setStatus('Recreating with the current vault env…');
-          await applyContainerEdit(makeLifecycleApi(), { id, containerId: current.containerId }, (m) => setStatus(m));
-          pushToast('Workspace recreated with the current vault env.', 'Recreated', 4000, 'ok');
-          focusWorkspaceWhenWarm(id);
+        if (r === 'recreated') {
           refresh();
           return;
         }
       }
+      const current = fresh;
       setStatus(`Checking ${submit.name} image…`);
       const stale = await window.api.workspace.resumeImageStale(id, ({ message }) =>
         setStatus(message)
@@ -1379,7 +1387,7 @@ export function App() {
 
   /**
    * Apply edits to a live workspace's manifest. Returns true when any
-   * container-level field changed (caller flips the restart-to-apply
+   * container-level field changed (caller flips the recreate banner
    * banner in TerminalPane).
    */
   const handleEditSave = async (submit: WorkspaceFormSubmit): Promise<boolean> => {
@@ -1462,7 +1470,7 @@ export function App() {
     setCreateOpen(true);
   };
 
-  const restartFromBanner = async (workspaceId: string, containerId: string): Promise<void> => {
+  const restartFromBanner = async (workspaceId: string, containerId: string): Promise<boolean> => {
     // Container-level edits (image/env/resources/authMode/mounts) are fixed at
     // create time, so applying them means RECREATING the container from the
     // saved manifest — not a stop→start, which would reuse the old spec.
@@ -1484,10 +1492,12 @@ export function App() {
       });
       focusWorkspaceWhenWarm(workspaceId);
       pushToast('Workspace recreated with the updated settings.', 'Recreated', 4000, 'ok', toastKey);
+      return true;
     } catch (err) {
       // Keep the banner up so the user can retry.
       console.error('recreate from restart-banner failed:', err);
       pushToast(`Recreate failed: ${(err as Error).message}`, 'Recreate failed', 8000, 'error', toastKey);
+      return false;
     } finally {
       refresh();
     }
@@ -1502,11 +1512,16 @@ export function App() {
     });
   };
 
-  const askStart = (name: string): Promise<StartChoice> =>
-    new Promise((resolve) => setStartPrompt({ name, resolve }));
+  const askStart = (name: string): Promise<StartChoice> => {
+    startPromptRef.current?.resolve(null);
+    return new Promise((resolve) => {
+      startPromptRef.current = { resolve };
+      setStartPrompt({ name, resolve });
+    });
+  };
 
   const restartSessions = (workspaceId: string): void => {
-    setRestartSessionsReq((prev) => ({ workspaceId, token: (prev?.token ?? 0) + 1 }));
+    setRestartSessionsReq((prev) => requestRestart(prev, workspaceId));
   };
 
   /** Recreate a container workspace (or respawn a live local one's sessions). */
@@ -1517,14 +1532,18 @@ export function App() {
     else if (w.kind === 'container' && w.containerId) await restartFromBanner(w.id, w.containerId);
   };
 
-  /** Chip Start/Resume: a stale stopped container asks before starting. */
+  /** Every renderer start path runs this first: a stale stopped container asks. */
+  const prepareStart = async (w: WorkspaceSummary): Promise<StartOutcome> => {
+    if (startAction(w) !== 'prompt' || !w.containerId) return 'start';
+    const choice = await askStart(w.name);
+    if (choice === 'as-is') return 'start';
+    if (choice === 'recreate') return (await restartFromBanner(w.id, w.containerId)) ? 'recreated' : 'failed';
+    return 'cancelled';
+  };
+  prepareStartRef.current = prepareStart;
+
   const startWorkspace = async (w: WorkspaceSummary): Promise<void> => {
-    if (startAction(w) === 'prompt' && w.containerId) {
-      const choice = await askStart(w.name);
-      if (choice === 'recreate') return restartFromBanner(w.id, w.containerId);
-      if (choice === null) return;
-    }
-    await window.api.workspace.start(w.id);
+    if ((await prepareStart(w)) === 'start') await window.api.workspace.start(w.id);
   };
 
   // Union of waiting claude UUIDs across all workspaces — for the Sessions list.
@@ -1586,7 +1605,9 @@ export function App() {
         onDeleteWorkspace={(w) => setDeleteTargetId(w.id)}
         onRefresh={refresh}
         onStart={startWorkspace}
-        onRecreate={(w) => (w.containerId ? restartFromBanner(w.id, w.containerId) : Promise.resolve())}
+        onRecreate={async (w) => {
+          if (w.containerId) await restartFromBanner(w.id, w.containerId);
+        }}
         onReorderWorkspace={handleReorderWorkspaces}
         onRenameRemote={(w) => setRenameRemoteId(w.id)}
         waitingByWorkspace={waitingByWorkspaceFlag}
@@ -1670,7 +1691,10 @@ export function App() {
                   setCreateOpen(true);
                 }}
                 onEditAutomationsWs={() => { if (roleWsId) setEditTargetId(roleWsId); }}
-                onStartAutomationsWs={() => { if (roleWsId) void window.api.workspace.start(roleWsId).then(() => refresh()); }}
+                onStartAutomationsWs={() => {
+                  const w = roleWsId ? workspaces.find((x) => x.id === roleWsId) : undefined;
+                  if (w) void startWorkspace(w).then(() => refresh());
+                }}
                 focusTodoId={inboxFocus?.todoId ?? null}
                 focusNonce={inboxFocus?.nonce}
                 onOpenSchedules={() => setSettingsTab('notifications')}
@@ -1732,9 +1756,10 @@ export function App() {
                     if (restartBannerIds.has(w.id)) dismissBanner(w.id);
                     else setEnvDismissed((prev) => dismissEnv(prev, w.id));
                   }}
-                  restartSessionsToken={restartSessionsReq?.workspaceId === w.id ? restartSessionsReq.token : null}
+                  restartSessionsToken={restartSessionsReq[w.id] ?? null}
+                  onRestartSessionsConsumed={() => setRestartSessionsReq((prev) => consumeRestart(prev, w.id))}
                   onResume={async () => {
-                    await window.api.workspace.start(w.id);
+                    await startWorkspace(w);
                     refresh();
                   }}
                   onActiveTabChange={(workspaceId, brokerSessionId, isFresh) => {
@@ -1911,6 +1936,7 @@ export function App() {
           name={startPrompt.name}
           onChoose={(c) => {
             startPrompt.resolve(c);
+            startPromptRef.current = null;
             setStartPrompt(null);
           }}
         />

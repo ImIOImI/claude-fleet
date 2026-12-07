@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearOnVaultChange, dismissEnv, recreateBanner, startAction } from './envStale';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction } from './envStale';
 
 describe('startAction', () => {
   it('prompts only for a stopped container whose env is stale', () => {
@@ -28,6 +28,10 @@ describe('recreateBanner', () => {
     expect(recreateBanner({ ...c, kind: 'local' }, none, none)).toBe('env-local');
   });
 
+  it('a paused local gets no env banner (its sessions cannot respawn while frozen)', () => {
+    expect(recreateBanner({ ...c, kind: 'local', state: 'paused' }, none, none)).toBeNull();
+  });
+
   it('nothing when fresh, dismissed, remote or cold', () => {
     expect(recreateBanner({ ...c, envStale: false }, none, none)).toBeNull();
     expect(recreateBanner(c, none, new Set(['a']))).toBeNull();
@@ -44,5 +48,18 @@ describe('env banner dismissals', () => {
     expect(clearOnVaultChange(once).size).toBe(0);
     const empty = new Set<string>();
     expect(clearOnVaultChange(empty)).toBe(empty);
+  });
+});
+
+describe('restart-sessions requests', () => {
+  it('are per workspace, increase per request, and clear on consume', () => {
+    const a1 = requestRestart({}, 'a');
+    const both = requestRestart(a1, 'b');
+    const a2 = requestRestart(both, 'a');
+    expect(a2.a).toBeGreaterThan(a1.a);
+    expect(a2.b).toBeDefined();
+    const consumed = consumeRestart(a2, 'a');
+    expect(consumed).toEqual({ b: a2.b });
+    expect(consumeRestart(consumed, 'a')).toBe(consumed);
   });
 });

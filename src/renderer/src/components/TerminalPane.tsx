@@ -96,6 +96,7 @@ interface Props {
   onDismissBanner?: () => void;
   /** Each new token respawns every open tab with resume (tab-menu Refresh on all). */
   restartSessionsToken?: number | null;
+  onRestartSessionsConsumed?: () => void;
   /** Latest committee message injected into this workspace (#123); the `nonce`
    *  re-triggers the transient `[committee]` toast on each new inbound. */
   inbound?: { message: string; nonce: number } | null;
@@ -232,6 +233,7 @@ export function TerminalPane({
   onRestartFromBanner,
   onDismissBanner,
   restartSessionsToken,
+  onRestartSessionsConsumed,
   inbound,
   onResume,
   onActiveTabChange,
@@ -706,6 +708,7 @@ export function TerminalPane({
     if (!loaded || restartSessionsToken == null || lastRestartToken.current === restartSessionsToken) return;
     lastRestartToken.current = restartSessionsToken;
     restartAllSessions();
+    onRestartSessionsConsumed?.();
   }, [loaded, restartSessionsToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function closeSession(id: string): Promise<void> {

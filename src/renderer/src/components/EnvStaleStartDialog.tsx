@@ -1,11 +1,12 @@
 import { createPortal } from 'react-dom';
 import { ModalBackdrop } from './ModalBackdrop';
 
+/** null: superseded by a newer prompt. */
 export type StartChoice = 'recreate' | 'as-is' | null;
 
 export function EnvStaleStartDialog({ name, onChoose }: { name: string; onChoose: (c: StartChoice) => void }) {
   return createPortal(
-    <ModalBackdrop onClose={() => onChoose(null)}>
+    <ModalBackdrop>
       <div className="modal env-stale-start" role="dialog" aria-label={`Start ${name}`} onClick={(e) => e.stopPropagation()}>
         <h2>Start {name}</h2>
         <p className="muted">Env changed since this container was created.</p>

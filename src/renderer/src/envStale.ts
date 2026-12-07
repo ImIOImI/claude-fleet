@@ -17,9 +17,8 @@ export function recreateBanner(
 ): RecreateBanner | null {
   if (editPending.has(w.id)) return 'edit';
   if (!w.envStale || envDismissed.has(w.id)) return null;
-  if (w.state !== 'running' && w.state !== 'paused') return null;
-  if (w.kind === 'container') return 'env-container';
-  if (w.kind === 'local') return 'env-local';
+  if (w.kind === 'container' && (w.state === 'running' || w.state === 'paused')) return 'env-container';
+  if (w.kind === 'local' && w.state === 'running') return 'env-local';
   return null;
 }
 
@@ -30,4 +29,18 @@ export function dismissEnv(prev: Set<string>, id: string): Set<string> {
 
 export function clearOnVaultChange(prev: Set<string>): Set<string> {
   return prev.size === 0 ? prev : new Set();
+}
+
+let restartSeq = 0;
+
+/** Per-workspace restart-sessions tokens; a TerminalPane consumes its own. */
+export function requestRestart(prev: Record<string, number>, id: string): Record<string, number> {
+  return { ...prev, [id]: ++restartSeq };
+}
+
+export function consumeRestart(prev: Record<string, number>, id: string): Record<string, number> {
+  if (!(id in prev)) return prev;
+  const next = { ...prev };
+  delete next[id];
+  return next;
 }
