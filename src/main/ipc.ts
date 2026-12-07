@@ -92,7 +92,7 @@ import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
-import { isEnvPending, readEnvApplied } from './envApplied.js';
+import { envStaleIds, isEnvPending, readEnvApplied } from './envApplied.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
 import { readGithubClientId, registerGithubClientIdIpc, type GithubClientIdDeps } from './githubClientIdIpc.js';
@@ -2283,6 +2283,14 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     workspaceKind: vaultWorkspaceKind
   }, (write) => patChanged(write));
   registerVaultIpc(ipcMain, vaultIpcDeps);
+
+  ipcMain.handle('workspace:envStale', async (_e, ids: unknown): Promise<string[]> => {
+    if (!Array.isArray(ids)) return [];
+    return envStaleIds(ids.filter((id): id is string => typeof id === 'string'), {
+      kind: vaultWorkspaceKind,
+      pending: vaultIpcDeps.pendingFor
+    });
+  });
 
   // GitHub sign-in (identity:*). The token stays in the host-only vault scope
   // identity:github; private ghcr.io loadout sources borrow it via the hook.

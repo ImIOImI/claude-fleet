@@ -816,14 +816,14 @@ export function TerminalPane({
       {restartBanner && (
         <div className="restart-banner" role="status" aria-live="polite">
           <span className="restart-banner-text">
-            Changes apply on next start.
+            Settings or vault values changed. Recreate the container to apply them; running sessions restart.
           </span>
           <button
             type="button"
             className="btn primary restart-banner-btn"
             onClick={onRestartFromBanner}
           >
-            Restart now
+            Recreate now
           </button>
           <button
             type="button"

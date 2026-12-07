@@ -27,6 +27,27 @@ export async function readEnvApplied(workspaceId: string): Promise<string | null
   }
 }
 
+/** The container workspaces among `ids` whose baked env no longer matches the
+ *  vault — only a recreate applies it. Failures count as not stale. */
+export async function envStaleIds(
+  ids: string[],
+  d: {
+    kind: (ws: string) => Promise<'container' | 'local' | 'remote' | null>;
+    pending: (ws: string) => Promise<boolean>;
+  }
+): Promise<string[]> {
+  const stale = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        return (await d.kind(id)) === 'container' && (await d.pending(id));
+      } catch {
+        return false;
+      }
+    })
+  );
+  return ids.filter((_, i) => stale[i]);
+}
+
 /** True when the env last applied differs from the vault's current resolution.
  *  A local workspace's env only applies to a running process, so a stopped
  *  one is never pending; a container keeps its env until recreated. */

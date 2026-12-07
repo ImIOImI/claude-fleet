@@ -204,6 +204,10 @@ function loadIdOrder(key: string): string[] {
   return [];
 }
 
+function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  return a.size === b.size && [...a].every((id) => b.has(id));
+}
+
 /**
  * Stable-sort `list` by a saved id order. Items whose id is in `order` lead, in
  * that order; anything not yet in `order` (newly created workspaces) keeps its
@@ -385,6 +389,10 @@ export function App() {
   // running. TerminalPane reads this map to render the
   // restart-to-apply banner; clearing happens on Restart or Dismiss.
   const [restartBannerIds, setRestartBannerIds] = useState<Set<string>>(new Set());
+  // Containers whose baked env no longer matches the vault (#650). Derived from
+  // main on every refresh, so the banner survives an app restart.
+  const [envStaleIds, setEnvStaleIds] = useState<Set<string>>(new Set());
+  const [envBannerDismissed, setEnvBannerDismissed] = useState<Set<string>>(new Set());
   const [summaries, setSummaries] = useState<
     Record<string, WorkspaceObservabilitySummary | null>
   >({});
@@ -844,6 +852,31 @@ export function App() {
     const list = applyIdOrder((await window.api.workspace.list()) as WorkspaceSummary[], wsOrderRef.current);
     setWorkspaces(list);
     workspacesRef.current = list;
+    const stale = new Set(
+      await window.api.workspace
+        .envStale(list.filter((w) => w.kind === 'container' && w.containerId).map((w) => w.id))
+        .catch(() => [])
+    );
+    setEnvStaleIds((prev) => (sameIds(prev, stale) ? prev : stale));
+    setEnvBannerDismissed((prev) => {
+      const kept = new Set([...prev].filter((id) => stale.has(id)));
+      return sameIds(prev, kept) ? prev : kept;
+    });
+  };
+
+  /** Start a workspace; a stopped container with stale vault env is recreated
+   *  instead, since a plain start would reuse the old env (#650). */
+  const startWorkspace = async (id: string): Promise<void> => {
+    const w = workspacesRef.current.find((x) => x.id === id);
+    if (w?.kind === 'container' && w.state === 'stopped' && w.containerId) {
+      const [stale] = await window.api.workspace.envStale([id]);
+      if (stale) {
+        await recreateWorkspace(id, w.containerId, 'Workspace recreated with the current vault values.');
+        return;
+      }
+    }
+    await window.api.workspace.start(id);
+    refresh();
   };
 
   // Drag-reorder of workspace chips. `workspaces` is the display-ordered source,
@@ -1298,12 +1331,19 @@ export function App() {
       const stale = await window.api.workspace.resumeImageStale(id, ({ message }) =>
         setStatus(message)
       );
-      if (stale && current?.containerId) {
-        setStatus('Newer image available — recreating…');
+      const envStale =
+        current?.state === 'stopped' && (await window.api.workspace.envStale([id])).length > 0;
+      if ((stale || envStale) && current?.containerId) {
+        setStatus(stale ? 'Newer image available — recreating…' : 'Vault values changed — recreating…');
         await applyContainerEdit(makeLifecycleApi(), { id, containerId: current.containerId }, (m) =>
           setStatus(m)
         );
-        pushToast('Workspace recreated with the latest image.', 'Updated', 4000, 'ok');
+        pushToast(
+          stale ? 'Workspace recreated with the latest image.' : 'Workspace recreated with the current vault values.',
+          'Updated',
+          4000,
+          'ok'
+        );
         focusWorkspaceWhenWarm(id);
         refresh();
         return;
@@ -1429,7 +1469,10 @@ export function App() {
     setCreateOpen(true);
   };
 
-  const restartFromBanner = async (workspaceId: string, containerId: string): Promise<void> => {
+  const restartFromBanner = (workspaceId: string, containerId: string): Promise<void> =>
+    recreateWorkspace(workspaceId, containerId, 'Workspace recreated with the updated settings.');
+
+  const recreateWorkspace = async (workspaceId: string, containerId: string, doneMessage: string): Promise<void> => {
     // Container-level edits (image/env/resources/authMode/mounts) are fixed at
     // create time, so applying them means RECREATING the container from the
     // saved manifest — not a stop→start, which would reuse the old spec.
@@ -1450,7 +1493,7 @@ export function App() {
         return next;
       });
       focusWorkspaceWhenWarm(workspaceId);
-      pushToast('Workspace recreated with the updated settings.', 'Recreated', 4000, 'ok', toastKey);
+      pushToast(doneMessage, 'Recreated', 4000, 'ok', toastKey);
     } catch (err) {
       // Keep the banner up so the user can retry.
       console.error('recreate from restart-banner failed:', err);
@@ -1461,6 +1504,7 @@ export function App() {
   };
 
   const dismissBanner = (workspaceId: string): void => {
+    if (envStaleIds.has(workspaceId)) setEnvBannerDismissed((prev) => new Set(prev).add(workspaceId));
     setRestartBannerIds((prev) => {
       if (!prev.has(workspaceId)) return prev;
       const next = new Set(prev);
@@ -1524,6 +1568,8 @@ export function App() {
         onOpenSettings={() => setSettingsTab('settings')}
         onCloseWorkspace={(w) => setCloseTargetId(w.id)}
         onEditWorkspace={(w) => setEditTargetId(w.id)}
+        onStartWorkspace={(w) => startWorkspace(w.id)}
+        onRecreateWorkspace={(w) => { if (w.containerId) void restartFromBanner(w.id, w.containerId); }}
         onCloneWorkspace={(w) => openCloneFrom(w)}
         onDeleteWorkspace={(w) => setDeleteTargetId(w.id)}
         onRefresh={refresh}
@@ -1610,7 +1656,7 @@ export function App() {
                   setCreateOpen(true);
                 }}
                 onEditAutomationsWs={() => { if (roleWsId) setEditTargetId(roleWsId); }}
-                onStartAutomationsWs={() => { if (roleWsId) void window.api.workspace.start(roleWsId).then(() => refresh()); }}
+                onStartAutomationsWs={() => { if (roleWsId) void startWorkspace(roleWsId); }}
                 focusTodoId={inboxFocus?.todoId ?? null}
                 focusNonce={inboxFocus?.nonce}
                 onOpenSchedules={() => setSettingsTab('notifications')}
@@ -1666,13 +1712,12 @@ export function App() {
                     activeTabFreshByWorkspace[w.id] ?? false
                   )}
                   inbound={inboundByWorkspace[w.id] ?? null}
-                  restartBanner={restartBannerIds.has(w.id)}
+                  restartBanner={
+                    restartBannerIds.has(w.id) || (envStaleIds.has(w.id) && !envBannerDismissed.has(w.id))
+                  }
                   onRestartFromBanner={() => restartFromBanner(w.id, w.containerId!)}
                   onDismissBanner={() => dismissBanner(w.id)}
-                  onResume={async () => {
-                    await window.api.workspace.start(w.id);
-                    refresh();
-                  }}
+                  onResume={() => startWorkspace(w.id)}
                   onActiveTabChange={(workspaceId, brokerSessionId, isFresh) => {
                     setActiveTabByWorkspace((prev) =>
                       prev[workspaceId] === brokerSessionId
@@ -1829,6 +1874,10 @@ export function App() {
           initialTab={settingsTab}
           names={workspaceNames}
           workspaces={vaultWorkspaces}
+          onRecreateWorkspace={async (id) => {
+            const w = workspacesRef.current.find((x) => x.id === id);
+            if (w?.kind === 'container' && w.containerId) await restartFromBanner(id, w.containerId);
+          }}
           onClose={() => setSettingsTab(null)}
           onSaved={(cfg) => {
             setSharedDir(cfg.sharedDir);

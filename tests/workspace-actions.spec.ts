@@ -214,14 +214,14 @@ test('Chip ⋮ Edit: Save with container-level changes (image) shows the restart
     // Banner appears in the visible TerminalPane.
     const banner = window.locator('.terminal-pane:not([aria-hidden="true"]) .restart-banner');
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Changes apply on next start');
-    await expect(banner.getByRole('button', { name: 'Restart now' })).toBeVisible();
+    await expect(banner).toContainText('Recreate the container to apply them');
+    await expect(banner.getByRole('button', { name: 'Recreate now' })).toBeVisible();
   } finally {
     await app.close();
   }
 });
 
-test('Restart banner: Restart now recreates the container on the edited image', async () => {
+test('Restart banner: Recreate now recreates the container on the edited image', async () => {
   const { app, window } = await launch();
   try {
     await mockMainIpc(app, { workspaceList: [RUNNING_WS] });
@@ -236,10 +236,10 @@ test('Restart banner: Restart now recreates the container on the edited image', 
     const banner = window.locator('.terminal-pane:not([aria-hidden="true"]) .restart-banner');
     await expect(banner).toBeVisible();
 
-    // Restart now → the container is RECREATED (not stop→start, which would
+    // Recreate now → the container is RECREATED (not stop→start, which would
     // reuse it and drop the image change): ensureImage → stop → remove
     // (keeping state) → create on the new image. Banner clears.
-    await banner.getByRole('button', { name: 'Restart now' }).click();
+    await banner.getByRole('button', { name: 'Recreate now' }).click();
     await expect(banner).toBeHidden();
 
     const calls = await getCalls(app);

@@ -84,9 +84,10 @@ interface Props {
   workspaces?: { id: string; name: string; kind: 'container' | 'local' | 'remote' }[];
   /** Vault tab: expand and scroll to this key on open. */
   focusKey?: string;
+  onRecreateWorkspace?: (workspaceId: string) => Promise<void>;
 }
 
-export function SettingsModal({ onClose, onSaved, initialTab, names = {}, workspaces = [], focusKey: initialFocusKey }: Props) {
+export function SettingsModal({ onClose, onSaved, initialTab, names = {}, workspaces = [], focusKey: initialFocusKey, onRecreateWorkspace }: Props) {
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab ?? 'settings');
   const [focusKey, setFocusKey] = useState(initialFocusKey);
 
@@ -420,7 +421,7 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
 
         {activeTab === 'vault' && (
           <>
-            <VaultSettings workspaces={workspaces} names={names} focusKey={focusKey} />
+            <VaultSettings workspaces={workspaces} names={names} focusKey={focusKey} onRecreate={onRecreateWorkspace} />
             <div className="modal-footer notif-footer">
               <span className="modal-footer-spacer" />
               <button type="button" className="btn" onClick={onClose}>Close</button>

@@ -27,6 +27,8 @@ export interface VaultKeyRowProps {
   onDeleteKey?: () => Promise<void>;
   onSetLine: (workspaceId: string, line: LineEdit) => Promise<void>;
   onRemoveLine: (workspaceId: string) => Promise<void>;
+  /** Recreates a container workspace so a pending line takes effect. */
+  onRecreate?: (workspaceId: string) => Promise<void>;
 }
 
 const ROOT_SLOT = '';
@@ -202,6 +204,17 @@ export function VaultKeyRow(p: VaultKeyRowProps) {
           </>
         )}
         {pending && <span className="vault-pending">{pending}</span>}
+        {pending && p.onRecreate && p.kinds[ws] === 'container' && (
+          <button
+            type="button"
+            className="btn-mini"
+            onClick={() => void run(() => p.onRecreate!(ws))}
+            disabled={locked}
+            title="Recreate this workspace's container with the current vault values; running sessions restart"
+          >
+            Recreate now
+          </button>
+        )}
         <button
           type="button"
           className="vault-icon-btn"

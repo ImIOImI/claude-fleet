@@ -7,7 +7,7 @@ import { useBlinkSync } from '../blinkSync';
 import { reorderDragHandlers } from '../dropIngestion';
 import { dotClass } from './chipState';
 import { usePortalMenu } from './portalMenu';
-import { IconCopy, IconEject, IconPause, IconPencil, IconPlay, IconStop, IconTrash } from './menuIcons';
+import { IconCopy, IconEject, IconPause, IconPencil, IconPlay, IconRefresh, IconStop, IconTrash } from './menuIcons';
 import { isWarm } from '../fleetTemperature';
 import { forgetText, remoteChip, tierTitle } from '../remoteView';
 import { blockFor } from '../signedOutView';
@@ -66,6 +66,10 @@ interface Props {
   onCloseWorkspace: (workspace: WorkspaceSummary) => void;
   /** Open the EditWorkspaceModal for the given workspace. */
   onEditWorkspace: (workspace: WorkspaceSummary) => void;
+  /** Start/resume; recreates a stopped container whose vault env changed. */
+  onStartWorkspace: (workspace: WorkspaceSummary) => Promise<void>;
+  /** Recreate the container from its saved manifest (applies env/image edits). */
+  onRecreateWorkspace: (workspace: WorkspaceSummary) => void;
   /** Open the WorkspaceModal in Clone mode with this workspace as the source. */
   onCloneWorkspace: (workspace: WorkspaceSummary) => void;
   /** Open the DeleteWorkspaceModal (purge) — distinct from Close (keep state dir). */
@@ -133,6 +137,8 @@ export function WorkspaceTabStrip({
   onOpenSettings,
   onCloseWorkspace,
   onEditWorkspace,
+  onStartWorkspace,
+  onRecreateWorkspace,
   onCloneWorkspace,
   onDeleteWorkspace,
   onRefresh,
@@ -158,7 +164,7 @@ export function WorkspaceTabStrip({
     closeMenu();
     try {
       if (action === 'start') {
-        await window.api.workspace.start(w.id);
+        await onStartWorkspace(w);
       } else if (w.containerId) {
         if (action === 'pause') await window.api.workspace.pause(w.containerId);
         else if (action === 'stop') await window.api.workspace.stop(w.containerId);
@@ -398,6 +404,19 @@ export function WorkspaceTabStrip({
               <IconPencil />
               <span>Edit…</span>
             </button>
+            {menuWorkspace.kind === 'container' && menuWorkspace.containerId && (
+              <button
+                role="menuitem"
+                title="Rebuild the container from its saved settings and current vault values; running sessions restart"
+                onClick={() => {
+                  closeMenu();
+                  onRecreateWorkspace(menuWorkspace);
+                }}
+              >
+                <IconRefresh />
+                <span>Recreate</span>
+              </button>
+            )}
             <button
               role="menuitem"
               onClick={() => {

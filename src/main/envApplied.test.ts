@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 let root = '';
 vi.mock('./paths.js', () => ({ workspaceStateDir: (id: string) => join(root, id) }));
 
-const { recordEnvApplied, readEnvApplied, isEnvPending } = await import('./envApplied.js');
+const { recordEnvApplied, readEnvApplied, isEnvPending, envStaleIds } = await import('./envApplied.js');
 const { envHash } = await import('./vaultModel.js');
 
 beforeEach(async () => {
@@ -37,4 +37,17 @@ it('isEnvPending: a stopped local workspace is never pending; containers and liv
   expect(await isEnvPending('w', deps('container', false, stale))).toBe(true);
   expect(await isEnvPending('w', deps('container', false, envHash({ A: 'new' })))).toBe(false);
   expect(await isEnvPending('w', deps('container', false, null))).toBe(false);
+});
+
+it('envStaleIds: keeps only pending container workspaces, in order; a throwing check is not stale', async () => {
+  const kinds: Record<string, 'container' | 'local' | 'remote' | null> = { a: 'container', b: 'local', c: 'container', d: 'container', e: 'remote' };
+  const pending: Record<string, boolean> = { a: true, b: true, c: false, e: true };
+  const ids = await envStaleIds(['a', 'b', 'c', 'd', 'e'], {
+    kind: async (id) => kinds[id] ?? null,
+    pending: async (id) => {
+      if (id === 'd') throw new Error('boom');
+      return pending[id] ?? false;
+    }
+  });
+  expect(ids).toEqual(['a']);
 });

@@ -319,6 +319,8 @@ const api = {
      * running a stale image (a newer one landed) — the cue to recreate it on
      * resume so the update takes effect. Streams pull progress like ensureImage.
      */
+    /** Container workspaces among `ids` whose baked env no longer matches the vault (#650). */
+    envStale: (ids: string[]): Promise<string[]> => ipcRenderer.invoke('workspace:envStale', ids),
     resumeImageStale: async (
       id: string,
       onProgress: (p: { message: string }) => void
