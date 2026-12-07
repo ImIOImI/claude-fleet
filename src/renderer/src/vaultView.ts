@@ -107,3 +107,14 @@ export function pendingLabel(kind: string | undefined): string | null {
   if (kind === 'local') return 'restart to apply';
   return null;
 }
+
+export function applyEnvLabel(kind: string | undefined): string | null {
+  if (kind === 'container') return 'Recreate now';
+  if (kind === 'local') return 'Restart';
+  return null;
+}
+
+/** Removing a line drops the key for that workspace; the root value is not a fallback. */
+export function removeLineWarning(e: VaultEntry, workspaceName: string): string | null {
+  return e.root.set ? `${workspaceName} loses ${e.key}; it won't fall back to the root value.` : null;
+}

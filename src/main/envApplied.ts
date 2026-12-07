@@ -1,6 +1,6 @@
-// Tracks whether a workspace's container/process env matches the vault's
-// current resolution for it, without persisting the values themselves —
-// only a hash, written beside the workspace's state (<stateDir>/<id>/env-applied.json).
+// Whether a workspace runs with the vault's current env resolution. A container
+// records a hash of its env at create (<stateDir>/<id>/env-applied.json, no
+// values); a local workspace's live sessions carry theirs (localSessions.ts).
 
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -27,20 +27,52 @@ export async function readEnvApplied(workspaceId: string): Promise<string | null
   }
 }
 
-/** True when the env last applied differs from the vault's current resolution.
- *  A local workspace's env only applies to a running process, so a stopped
- *  one is never pending; a container keeps its env until recreated. */
-export async function isEnvPending(
-  ws: string,
-  d: {
-    kind: (ws: string) => Promise<'container' | 'local' | 'remote' | null>;
-    localLive: (ws: string) => Promise<boolean>;
-    applied: (ws: string) => Promise<string | null>;
-    current: (ws: string) => Promise<Record<string, string>>;
+export interface EnvPendingDeps {
+  kind: (ws: string) => Promise<'container' | 'local' | 'remote' | null>;
+  /** Container: hash recorded at create. */
+  applied: (ws: string) => Promise<string | null>;
+  /** Local: hashes of the env each live session was spawned with. */
+  localHashes: (ws: string) => string[];
+  current: (ws: string) => Promise<Record<string, string>>;
+  /** An undecryptable vault resolves to {}; nothing can be judged stale then. */
+  degraded?: () => Promise<boolean>;
+}
+
+/** True when the env a workspace runs with differs from the vault's current
+ *  resolution: a container until recreated, a local workspace while any live
+ *  session still holds an older env. */
+export async function isEnvPending(ws: string, d: EnvPendingDeps): Promise<boolean> {
+  if (await d.degraded?.()) return false;
+  if ((await d.kind(ws)) === 'local') {
+    const live = d.localHashes(ws);
+    if (live.length === 0) return false;
+    const h = envHash(await d.current(ws));
+    return live.some((x) => x !== h);
   }
-): Promise<boolean> {
   const h = await d.applied(ws);
   if (h === null) return false;
-  if ((await d.kind(ws)) === 'local' && !(await d.localLive(ws))) return false;
   return h !== envHash(await d.current(ws));
+}
+
+type StaleCandidate = {
+  id: string;
+  kind?: 'container' | 'local' | 'remote';
+  state: 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
+};
+
+/** Copies of `list` with `envStale`. A deleted container is recreated on resume
+ *  anyway, and an unreachable one can't be acted on, so neither is stale. */
+export async function withEnvStale<W extends StaleCandidate>(
+  list: W[],
+  d: Omit<EnvPendingDeps, 'kind'>
+): Promise<(W & { envStale: boolean })[]> {
+  const degraded = (await d.degraded?.()) ?? false;
+  return Promise.all(
+    list.map(async (w) => {
+      const kind = w.kind ?? 'container';
+      const eligible = !degraded && kind !== 'remote' && (w.state === 'running' || w.state === 'paused' || (w.state === 'stopped' && kind === 'container'));
+      const envStale = eligible && (await isEnvPending(w.id, { ...d, degraded: undefined, kind: async () => kind }));
+      return { ...w, envStale };
+    })
+  );
 }

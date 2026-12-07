@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction } from './envStale';
+
+describe('startAction', () => {
+  it('prompts only for a stopped container whose env is stale', () => {
+    expect(startAction({ kind: 'container', state: 'stopped', envStale: true })).toBe('prompt');
+    expect(startAction({ kind: 'container', state: 'stopped', envStale: false })).toBe('start');
+    expect(startAction({ kind: 'container', state: 'stopped' })).toBe('start');
+    expect(startAction({ kind: 'container', state: 'paused', envStale: true })).toBe('start');
+    expect(startAction({ kind: 'container', state: 'deleted', envStale: true })).toBe('start');
+    expect(startAction({ kind: 'local', state: 'stopped', envStale: true })).toBe('start');
+    expect(startAction({ kind: 'remote', state: 'stopped', envStale: true })).toBe('start');
+  });
+});
+
+describe('recreateBanner', () => {
+  const none = new Set<string>();
+  const c = { id: 'a', kind: 'container' as const, state: 'running' as const, envStale: true };
+
+  it('an edit pending recreate wins over a stale env', () => {
+    expect(recreateBanner(c, new Set(['a']), none)).toBe('edit');
+    expect(recreateBanner({ ...c, envStale: false }, new Set(['a']), none)).toBe('edit');
+  });
+
+  it('a stale running/paused container gets the recreate banner, a stale local the restart banner', () => {
+    expect(recreateBanner(c, none, none)).toBe('env-container');
+    expect(recreateBanner({ ...c, state: 'paused' }, none, none)).toBe('env-container');
+    expect(recreateBanner({ ...c, kind: 'local' }, none, none)).toBe('env-local');
+  });
+
+  it('a paused local gets no env banner (its sessions cannot respawn while frozen)', () => {
+    expect(recreateBanner({ ...c, kind: 'local', state: 'paused' }, none, none)).toBeNull();
+  });
+
+  it('nothing when fresh, dismissed, remote or cold', () => {
+    expect(recreateBanner({ ...c, envStale: false }, none, none)).toBeNull();
+    expect(recreateBanner(c, none, new Set(['a']))).toBeNull();
+    expect(recreateBanner({ ...c, kind: 'remote' }, none, none)).toBeNull();
+    expect(recreateBanner({ ...c, state: 'stopped' }, none, none)).toBeNull();
+  });
+});
+
+describe('env banner dismissals', () => {
+  it('dismiss adds the workspace; a vault change clears every dismissal', () => {
+    const once = dismissEnv(new Set(), 'a');
+    expect([...once]).toEqual(['a']);
+    expect(dismissEnv(once, 'a')).toBe(once);
+    expect(clearOnVaultChange(once).size).toBe(0);
+    const empty = new Set<string>();
+    expect(clearOnVaultChange(empty)).toBe(empty);
+  });
+});
+
+describe('restart-sessions requests', () => {
+  it('are per workspace, increase per request, and clear on consume', () => {
+    const a1 = requestRestart({}, 'a');
+    const both = requestRestart(a1, 'b');
+    const a2 = requestRestart(both, 'a');
+    expect(a2.a).toBeGreaterThan(a1.a);
+    expect(a2.b).toBeDefined();
+    const consumed = consumeRestart(a2, 'a');
+    expect(consumed).toEqual({ b: a2.b });
+    expect(consumeRestart(consumed, 'a')).toBe(consumed);
+  });
+});

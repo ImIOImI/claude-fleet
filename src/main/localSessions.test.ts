@@ -9,6 +9,7 @@ import {
   killWorkspaceSessions,
   hasLiveSession,
   hasLiveSessions,
+  liveEnvHashes,
   _resetForTest,
   safeReplayStart,
   type PtyProc,
@@ -350,5 +351,30 @@ describe('reattach replay starts at a safe boundary (#268)', () => {
     expect(r.slice(0, 4)).not.toBe('[6n\x1b');
     // And no orphaned DSR tail anywhere in the replayed history.
     expect(r.match(/(?<!\x1b\[)6n/g)).toBeNull();
+  });
+});
+
+describe('liveEnvHashes', () => {
+  it('holds the env hash each live session was spawned with; a re-attach keeps the original', () => {
+    const t = tracker();
+    attachLocalSession({ ...base, workspaceId: 'ws1', sessionId: 's1', envHash: 'old', spawn: t.spawn });
+    attachLocalSession({ ...base, workspaceId: 'ws1', sessionId: 's1', envHash: 'new', spawn: t.spawn });
+    attachLocalSession({ ...base, workspaceId: 'ws1', sessionId: 's2', envHash: 'new', spawn: t.spawn });
+    attachLocalSession({ ...base, workspaceId: 'ws2', sessionId: 's1', envHash: 'other', spawn: t.spawn });
+    expect(t.procs).toHaveLength(3);
+    expect(liveEnvHashes('ws1').sort()).toEqual(['new', 'old']);
+  });
+
+  it('drops exited, closed and killed sessions', async () => {
+    const t = tracker();
+    attachLocalSession({ ...base, workspaceId: 'ws1', sessionId: 's1', envHash: 'a', spawn: t.spawn });
+    const h2 = attachLocalSession({ ...base, workspaceId: 'ws1', sessionId: 's2', envHash: 'b', spawn: t.spawn });
+    t.procs[0].fireExit();
+    expect(liveEnvHashes('ws1')).toEqual(['b']);
+    await h2.close();
+    expect(liveEnvHashes('ws1')).toEqual([]);
+    attachLocalSession({ ...base, workspaceId: 'ws1', sessionId: 's3', envHash: 'c', spawn: t.spawn });
+    killWorkspaceSessions('ws1');
+    expect(liveEnvHashes('ws1')).toEqual([]);
   });
 });

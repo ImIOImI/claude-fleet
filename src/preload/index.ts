@@ -766,7 +766,13 @@ const api = {
     applyWorkspaceEdits: (workspaceId: string, edits: VaultWorkspaceEdit[]): Promise<void> =>
       ipcRenderer.invoke('vault:applyWorkspaceEdits', workspaceId, edits),
     deleteAllForWorkspace: (workspaceId: string): Promise<void> =>
-      ipcRenderer.invoke('vault:deleteAllForWorkspace', workspaceId)
+      ipcRenderer.invoke('vault:deleteAllForWorkspace', workspaceId),
+    /** Any vault write landed; refetch `workspace:list` (`envStale`) and `vault:list`. */
+    onChanged: (cb: () => void): (() => void) => {
+      const h = () => cb();
+      ipcRenderer.on('vault:changed', h);
+      return () => ipcRenderer.removeListener('vault:changed', h);
+    }
   },
   identity: {
     /** Signed-in GitHub account (never the token). `refresh` re-verifies with GitHub. */
