@@ -1,4 +1,6 @@
 import { app, ipcMain, BrowserWindow, dialog, clipboard, Menu, shell, powerMonitor } from 'electron';
+import type { Chapter } from './chapters.js';
+import { pickContext, type ContextMessage } from './sessionContext.js';
 import { appBuildSha, appVersionString } from './appVersion.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -157,6 +159,8 @@ import {
   lookupBrokerSession,
   lookupVerifiedBrokerSession,
   listSessions,
+  listSessionChapters,
+  sessionContextEvents,
   latestSessionId,
   latestActivityByWorkspace,
   renameSession,
@@ -1594,6 +1598,31 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       ];
     });
   });
+
+  // Local sessions only; the session's workspace must still have a manifest.
+  const localSessionWorkspace = async (sessionId: unknown): Promise<string | null> => {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    const row = await getSession(sessionId);
+    if (!row || remoteBackend.isRemote(row.workspaceId)) return null;
+    return (await listAllWorkspaces()).some((w) => w.id === row.workspaceId) ? row.workspaceId : null;
+  };
+
+  ipcMain.handle('sessions:chapters', async (_e, sessionId: unknown): Promise<Chapter[]> => {
+    if (!(await localSessionWorkspace(sessionId))) return [];
+    return listSessionChapters(sessionId as string);
+  });
+
+  ipcMain.handle(
+    'history:context',
+    async (_e, sessionId: unknown, ts: unknown, opts: unknown): Promise<ContextMessage[]> => {
+      if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return [];
+      if (!(await localSessionWorkspace(sessionId))) return [];
+      const found = await sessionContextEvents(sessionId as string, ts);
+      if (!found) return [];
+      const o = (opts ?? {}) as { before?: unknown; after?: unknown };
+      return pickContext(found.events, found.matchId, o.before, o.after);
+    }
+  );
 
   ipcMain.handle('sessions:rename', async (_e, sessionId: string, name: string) => {
     await renameSession(sessionId, name);

@@ -47,13 +47,14 @@ import {
 import { CloudGlyph } from './CloudGlyph';
 import { OwnerBadge } from './OwnerBadge';
 import type { Me } from '../../../preload/sessionOwner';
+import { TagPopover } from './TagPopover';
+import { lastSummaryLabel } from '../drawerView';
 import { sessionDisplayTitle } from '../../../preload/sessionTitle';
-import { TranscriptSearch } from './TranscriptSearch';
 import { useBlinkSync } from '../blinkSync';
 import type { OpenTabRef } from '../busySessions';
 import { usePortalMenu } from './portalMenu';
 import { unpublishConfirmText, unpublishNote } from './publishTargets';
-import { IconPencil, IconRefresh, IconTrash } from './menuIcons';
+import { IconChapters, IconPencil, IconRefresh, IconTrash } from './menuIcons';
 
 type Scope = 'workspace' | 'all';
 
@@ -98,6 +99,35 @@ interface Props {
   /** When true, render without the outer `.pane` wrapper / title — the
    *  caller (LeftRail accordion) provides the section header. (#16-followup) */
   embedded?: boolean;
+  /** Open the summary drawer on this session (toggles when it is already shown). */
+  onOpenSummary?: (item: SessionListItem) => void;
+  /** Open the drawer in transcript-search mode, optionally pre-filled. */
+  onOpenSearch?: (query: string) => void;
+  /** Session the drawer currently shows; its chapter icon reads as pressed. */
+  drawerSessionId?: string | null;
+  /** True while the drawer is in search mode. */
+  drawerSearchOpen?: boolean;
+  /** Scroll this session's row into view (nonce re-triggers the same id). */
+  revealSession?: { id: string; nonce: number } | null;
+  /** The rail scope the drawer's search follows. */
+  onSearchTargetChange?: (target: { scope: 'all' | string; label: string } | null) => void;
+}
+
+/** The drawer hooks LeftRail passes through from App. */
+export type SessionsDrawerProps = Pick<
+  Props,
+  'onOpenSummary' | 'onOpenSearch' | 'drawerSessionId' | 'drawerSearchOpen' | 'revealSession' | 'onSearchTargetChange'
+>;
+
+const REMOTE_SUMMARY_TITLE = "Summaries for remote sessions aren't available yet";
+
+function IconTranscripts(): JSX.Element {
+  return (
+    <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <circle cx="5" cy="5" r="3.2" />
+      <path d="M7.4 7.4 10.5 10.5" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 const blockedTitle = (s: SessionListItem, remote: Record<string, RemoteResumeInfo> | undefined): string =>
@@ -122,7 +152,13 @@ export function SessionsPane({
   showSessionCost = true,
   maxSessions = 0,
   maxSessionAgeDays = 0,
-  embedded = false
+  embedded = false,
+  onOpenSummary,
+  onOpenSearch,
+  drawerSessionId = null,
+  drawerSearchOpen = false,
+  revealSession = null,
+  onSearchTargetChange
 }: Props) {
   const [scope, setScope] = useState<Scope>('workspace');
   const [query, setQuery] = useState('');
@@ -140,8 +176,8 @@ export function SessionsPane({
   const [confirmAction, setConfirmAction] = useState<{ id: string; action: 'delete' | 'unpublish' } | null>(null);
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [tagMenu, setTagMenu] = useState(false);
-  const [transcripts, setTranscripts] = useState(false);
-  const [pickedId, setPickedId] = useState<string | null>(null);
+  const [tipId, setTipId] = useState<string | null>(null);
+  const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [publishNote, setPublishNote] = useState<string | null>(null);
   const [ownerFilter, setOwnerFilter] = useState<OwnerFilter>('everyone');
   const [me, setMe] = useState<Me | null>(null);
@@ -323,12 +359,29 @@ export function SessionsPane({
   const names = remoteNames ?? {};
   const searchTarget = searchTargets(scope, selectedWorkspaceId, names, (id) => !(id in names) && !(id in (remoteResume ?? {})));
 
-  // A picked hit filters the list to its session; scroll once the row renders.
   useEffect(() => {
-    if (!pickedId) return;
-    document.querySelector<HTMLElement>(`li[data-sid="${CSS.escape(pickedId)}"]`)?.scrollIntoView({ block: 'nearest' });
-    setPickedId(null);
-  }, [pickedId]);
+    if (!revealSession) return;
+    document.querySelector<HTMLElement>(`li[data-sid="${CSS.escape(revealSession.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [revealSession]);
+
+  const targetScope = searchTarget?.scope ?? null;
+  const targetLabel = searchTarget?.label ?? null;
+  useEffect(() => {
+    onSearchTargetChange?.(targetScope && targetLabel !== null ? { scope: targetScope, label: targetLabel } : null);
+  }, [targetScope, targetLabel, onSearchTargetChange]);
+
+  useEffect(() => () => {
+    if (tipTimer.current) clearTimeout(tipTimer.current);
+  }, []);
+  const showTipSoon = (id: string): void => {
+    if (tipTimer.current) clearTimeout(tipTimer.current);
+    tipTimer.current = setTimeout(() => setTipId(id), 350);
+  };
+  const hideTip = (): void => {
+    if (tipTimer.current) clearTimeout(tipTimer.current);
+    tipTimer.current = null;
+    setTipId(null);
+  };
 
   // FLIP: rows animate to their new slot when they move between the Open and
   // Recent groups, or cross a recency bucket (see orderByRecencyBucket). Positions are captured after every render;
@@ -371,13 +424,19 @@ export function SessionsPane({
     const isCurrent = isOpen && s.id === currentSessionId;
     const remoteRow = isRemoteRow(s);
     const resumable = isOpen || canResumeHere(s, remoteResume);
+    const hasChapters = !remoteRow && (s.chapterCount ?? 0) > 0;
+    const tip = hasChapters && tipId === s.id && !confirming && rowMenu?.id !== s.id
+      ? lastSummaryLabel(s.lastSummaryAt, s.chapterCount)
+      : null;
     return (
       <li
         key={`${s.origin ?? 'local'}:${s.id}`}
         ref={rowRef(s.id)}
         data-sid={s.id}
         aria-current={isCurrent ? 'true' : undefined}
-        className={`session-row${waiting ? ' waiting' : busy ? ' busy' : ''}${isOpen ? ' open' : ''}${isCurrent ? ' current' : ''}`}
+        className={`session-row${waiting ? ' waiting' : busy ? ' busy' : ''}${isOpen ? ' open' : ''}${isCurrent ? ' current' : ''}${confirming ? ' confirming' : ''}${drawerSessionId === s.id ? ' drawer-target' : ''}`}
+        onMouseEnter={hasChapters ? () => showTipSoon(s.id) : undefined}
+        onMouseLeave={hasChapters ? hideTip : undefined}
       >
         {(busy || waiting) && <SessionBusyDot waiting={waiting} />}
         <div className="session-row-main">
@@ -468,6 +527,21 @@ export function SessionsPane({
         ) : (
           !editing && (
             <div className="session-row-actions">
+              {hasChapters && onOpenSummary && (
+                <button
+                  className="session-row-action session-row-chapters"
+                  title="Summary"
+                  aria-label={`Summary of ${displayTitle(s)}`}
+                  aria-pressed={drawerSessionId === s.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    hideTip();
+                    onOpenSummary(s);
+                  }}
+                >
+                  <IconChapters />
+                </button>
+              )}
               <button
                 className="session-row-action"
                 title="Session actions"
@@ -484,6 +558,11 @@ export function SessionsPane({
             </div>
           )
         )}
+        {tip && (
+          <span className="session-row-tip" role="tooltip">
+            {tip}
+          </span>
+        )}
       </li>
     );
   };
@@ -491,25 +570,28 @@ export function SessionsPane({
   const body = (
     <>
       <div className={`pane-header sessions-header${embedded ? ' embedded' : ''}`}>
-        {!embedded && <span>Sessions</span>}
-        <div className="obs-scope-toggle" role="tablist" aria-label="Sessions scope">
-          <button
-            role="tab"
-            aria-selected={scope === 'workspace'}
-            className={`obs-scope-btn ${scope === 'workspace' ? 'active' : ''}`}
-            onClick={() => setScope('workspace')}
-            title="Sessions in the selected workspace"
-          >
-            This workspace
-          </button>
-          <button
-            role="tab"
-            aria-selected={scope === 'all'}
-            className={`obs-scope-btn ${scope === 'all' ? 'active' : ''}`}
-            onClick={() => setScope('all')}
-          >
-            All · {allSessionsCount}
-          </button>
+        <div className="sessions-heading">
+          {!embedded && <span>Sessions</span>}
+          <span className="sessions-spacer" />
+          <div className="obs-scope-toggle sessions-scope" role="tablist" aria-label="Sessions scope">
+            <button
+              role="tab"
+              aria-selected={scope === 'workspace'}
+              className={`obs-scope-btn ${scope === 'workspace' ? 'active' : ''}`}
+              onClick={() => setScope('workspace')}
+              title="Sessions in the selected workspace"
+            >
+              This ws
+            </button>
+            <button
+              role="tab"
+              aria-selected={scope === 'all'}
+              className={`obs-scope-btn ${scope === 'all' ? 'active' : ''}`}
+              onClick={() => setScope('all')}
+            >
+              All · {allSessionsCount}
+            </button>
+          </div>
         </div>
         {showOwnerFilter && (
           <div className="obs-scope-toggle sessions-owner-toggle" role="tablist" aria-label="Session owners">
@@ -537,78 +619,60 @@ export function SessionsPane({
             </button>
           </div>
         )}
-        <input
-          type="search"
-          className="sessions-search"
-          placeholder="Search sessions…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="Search sessions"
-        />
-        <button
-          className={`btn-mini sessions-transcripts-toggle${transcripts ? ' on' : ''}`}
-          aria-pressed={transcripts}
-          title="Search inside transcripts"
-          onClick={() => setTranscripts((v) => !v)}
-        >
-          Transcripts
-        </button>
-        <button
-          className="btn-mini"
-          aria-label="Refresh sessions"
-          title="Refresh sessions"
-          onClick={() => {
-            void load();
-            void loadRemote();
-          }}
-        >
-          <IconRefresh />
-        </button>
-        {allTags.length > 0 && (
-          <div className="library-filter sessions-tagfilter">
+        <div className="sessions-controls">
+          <input
+            type="search"
+            className="sessions-search"
+            placeholder="Search sessions…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search sessions"
+          />
+          <button
+            type="button"
+            className={`btn-mini sessions-tag-btn${activeTags.length > 0 ? ' on' : ''}`}
+            aria-expanded={tagMenu}
+            aria-haspopup="dialog"
+            aria-label={activeTags.length > 0 ? `Tags (${activeTags.length} selected)` : 'Tags'}
+            title="Filter by tag"
+            disabled={allTags.length === 0 && activeTags.length === 0}
+            onClick={() => setTagMenu((o) => !o)}
+          >
+            #{activeTags.length > 0 && <span className="sessions-tag-count">{activeTags.length}</span>}
+          </button>
+          {onOpenSearch && (
             <button
-              className="tag-dd"
-              onClick={() => setTagMenu((o) => !o)}
-              aria-expanded={tagMenu}
+              type="button"
+              className={`btn-mini sessions-transcripts-btn${drawerSearchOpen ? ' on' : ''}`}
+              aria-pressed={drawerSearchOpen}
+              aria-label="Search transcripts"
+              title="Search inside transcripts"
+              onClick={() => onOpenSearch('')}
             >
-              Tags ▾
+              <IconTranscripts />
             </button>
+          )}
+          {tagMenu && (
+            <TagPopover
+              counts={allTags}
+              selected={activeTags}
+              onToggle={toggleTag}
+              onClear={() => setActiveTags([])}
+              onClose={() => setTagMenu(false)}
+            />
+          )}
+        </div>
+        {activeTags.length > 0 && (
+          <div className="sessions-tag-chips">
             {activeTags.map((t) => (
               <button key={t} className="pill" onClick={() => toggleTag(t)} title="Remove filter">
                 {t} ✕
               </button>
             ))}
-            <span className="nofm">
-              {filtered.length} of {scoped.length}
-            </span>
-            {tagMenu && (
-              <div className="tag-menu" onMouseLeave={() => setTagMenu(false)}>
-                {allTags.map(([t, n]) => (
-                  <label key={t} className="tag-menu-item">
-                    <input
-                      type="checkbox"
-                      checked={activeTags.includes(t)}
-                      onChange={() => toggleTag(t)}
-                    />
-                    <span>{t}</span>
-                    <span className="tm-count">{n}</span>
-                  </label>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>
       <div className="pane-body sessions-body">
-        {transcripts && (
-          <TranscriptSearch
-            target={searchTarget}
-            onPick={(hit) => {
-              setQuery(hit.sessionId);
-              setPickedId(hit.sessionId);
-            }}
-          />
-        )}
         {!loaded ? null : scope === 'workspace' && !selectedWorkspaceId ? (
           <div className="pane-placeholder subdued">
             <strong>No workspace selected</strong>
@@ -623,7 +687,11 @@ export function SessionsPane({
                   ? 'All sessions hidden by display filters'
                   : 'No sessions yet'}
             </strong>
-            {q || activeTags.length > 0
+            {q && onOpenSearch && searchTarget ? (
+              <button type="button" className="btn-mini sessions-search-transcripts" onClick={() => onOpenSearch(query.trim())}>
+                Search transcripts for “{query.trim()}”
+              </button>
+            ) : q || activeTags.length > 0
               ? 'Try a different search.'
               : filtered.length > 0
                 ? 'Raise Max sessions / Max session age in Settings → Display, or search.'
@@ -638,9 +706,10 @@ export function SessionsPane({
               </li>
             )}
             {openRows.map(renderRow)}
-            {openRows.length > 0 && recentShown.length > 0 && (
+            {recentShown.length > 0 && (openRows.length > 0 || bypassLimits) && (
               <li className="session-group-label recent" aria-hidden="true">
-                Recent<span className="session-group-line" />
+                Recent{bypassLimits && ` · ${filtered.length} of ${scoped.length}`}
+                <span className="session-group-line" />
               </li>
             )}
             {recentShown.map(renderRow)}
@@ -711,6 +780,21 @@ export function SessionsPane({
                 <IconRefresh />
                 <span>{isOpen ? 'Go to tab' : 'Resume'}</span>
               </button>
+              {onOpenSummary && (
+                <button
+                  role="menuitem"
+                  disabled={isRemoteRow(s) || !(s.chapterCount ?? 0)}
+                  title={isRemoteRow(s) ? REMOTE_SUMMARY_TITLE : (s.chapterCount ?? 0) ? 'Read this session\'s summary chapters' : 'No summary chapters yet'}
+                  onClick={() => {
+                    closeRowMenu();
+                    onOpenSummary(s);
+                  }}
+                >
+                  <IconChapters />
+                  <span>Summary</span>
+                  <span className="ws-chip-menu-hint">{isRemoteRow(s) ? '' : (s.chapterCount ?? 0) ? `${s.chapterCount} ch` : 'none yet'}</span>
+                </button>
+              )}
               {!isRemoteRow(s) && (
                 <>
                   <button

@@ -3,7 +3,7 @@
 // SessionsPane in the left grid column; open/closed state persists.
 
 import { useMemo, useState } from 'react';
-import { SessionsPane } from './SessionsPane';
+import { SessionsPane, type SessionsDrawerProps } from './SessionsPane';
 import { LibraryPane } from './LibraryPane';
 import { CommitteePane } from './CommitteePane';
 import type { WorkspaceSummary } from '../App';
@@ -30,6 +30,8 @@ interface Props {
   maxSessions?: number;
   /** Display prefs: hide Recent sessions idle > N days (0 = unlimited). */
   maxSessionAgeDays?: number;
+  /** Summary drawer hooks for the Sessions pane. */
+  sessionsDrawer?: SessionsDrawerProps;
   onResume: (item: SessionListItem) => void;
   /** Refresh workspaces (installed-loadout state). */
   onChanged: () => void;
@@ -73,6 +75,7 @@ export function LeftRail({
   showSessionCost,
   maxSessions,
   maxSessionAgeDays,
+  sessionsDrawer,
   onResume,
   onChanged,
   onLoadoutInstalled,
@@ -143,6 +146,7 @@ export function LeftRail({
             showSessionCost={showSessionCost}
             maxSessions={maxSessions}
             maxSessionAgeDays={maxSessionAgeDays}
+            {...sessionsDrawer}
             onResume={onResume}
             remoteResume={remoteResume}
             remoteNames={remoteNames}

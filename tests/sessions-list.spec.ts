@@ -140,6 +140,7 @@ test('Sessions table: list reflects the seeded transcript; rename + delete round
     // Tags from the summary chapter ride the sessions:list payload (#spec:
     // sessions-open-group-and-tags). Order preserved from the summarizer.
     expect(rows[0].tags).toEqual(['e2e-tag', 'seeded']);
+    expect(rows[0].chapterCount).toBe(1);
 
     // The embedded SessionsPane defaults to "This workspace" scope, but no
     // workspace is selected in this harness, so switch it to fleet-wide ("All")
@@ -154,6 +155,26 @@ test('Sessions table: list reflects the seeded transcript; rename + delete round
     await expect(window.locator('.session-row')).toHaveCount(1);
     await expect(window.locator('.session-group-label')).toHaveCount(0);
     await expect(window.locator('.session-row.open')).toHaveCount(0);
+
+    // The rail header is one control row: filter box, # tags, transcript search.
+    await expect(window.locator('.sessions-controls')).toHaveCount(1);
+    await expect(window.getByRole('button', { name: 'Refresh sessions' })).toHaveCount(0);
+
+    // The # popover lists the session's tags and adds a chip.
+    await window.getByRole('button', { name: 'Tags', exact: true }).click();
+    await window.locator('.tag-popover').getByText('e2e-tag').click();
+    await expect(window.locator('.sessions-tag-chips')).toContainText('e2e-tag');
+    await window.keyboard.press('Escape');
+    await window.locator('.sessions-tag-chips .pill').click();
+
+    // The row's chapter icon opens the drawer on its summary; Esc closes it.
+    await window.locator('.session-row').hover();
+    await window.getByRole('button', { name: /^Summary of/ }).click();
+    const drawer = window.locator('.session-drawer');
+    await expect(drawer).toContainText('Seeded for the tags e2e.');
+    await expect(drawer).toContainText('1 chapter');
+    await window.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
 
     // The global list (no workspace filter) also surfaces it.
     expect((await listSessions(window)).some((r) => r.id === sessionId)).toBe(true);

@@ -76,3 +76,10 @@ export function IconAuto(): JSX.Element {
     </svg>
   );
 }
+export function IconChapters(): JSX.Element {
+  return (
+    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <path d="M2 2.5h8M2 5h8M2 7.5h5M2 10h6" strokeLinecap="round" />
+    </svg>
+  );
+}
