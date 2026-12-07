@@ -1,13 +1,9 @@
 // The conversation around a transcript-search turn result: nearby user and
 // assistant text messages, tool calls, tool results, thinking and meta lines skipped.
+import type { ContextEvent } from './db.js';
 import { extractText } from './transcriptIndexCore.js';
 
-export interface ContextEvent {
-  id: number;
-  ts: number;
-  type: string;
-  raw: string;
-}
+export type { ContextEvent };
 
 export interface ContextMessage {
   role: 'user' | 'assistant';

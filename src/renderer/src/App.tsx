@@ -11,6 +11,7 @@ import { toastReducer, makeToast, type Toast, type ToastKind } from './toasts';
 import { LeftRail } from './components/LeftRail';
 import { ObservabilityPane } from './components/ObservabilityPane';
 import { TerminalPane } from './components/TerminalPane';
+import { SessionDrawer, type DrawerRequest, type DrawerView } from './components/SessionDrawer';
 import { BottomBar } from './components/BottomBar';
 import { WorkspaceModal, suggestCloneName } from './components/WorkspaceModal';
 import type { WorkspaceFormSubmit } from './components/WorkspaceForm';
@@ -433,6 +434,35 @@ export function App() {
   const openSessionsRef = useRef(openSessions);
   useEffect(() => { openSessionsRef.current = openSessions; }, [openSessions]);
   const [busySessionIds, setBusySessionIds] = useState<Set<string>>(new Set());
+  // Session summary drawer (#647). `drawerView` is what it shows now, which can
+  // differ from the request after navigating from search into a session.
+  const [drawer, setDrawer] = useState<DrawerRequest | null>(null);
+  const [drawerView, setDrawerView] = useState<DrawerView | null>(null);
+  const [drawerSearchTarget, setDrawerSearchTarget] = useState<{ scope: 'all' | string; label: string } | null>(null);
+  const [revealSession, setRevealSession] = useState<{ id: string; nonce: number } | null>(null);
+  const drawerNonce = useRef(0);
+  const closeDrawer = useCallback((): void => {
+    setDrawer(null);
+    setDrawerView(null);
+  }, []);
+  const handleDrawerView = useCallback((v: DrawerView): void => {
+    setDrawerView(v);
+    if (v.mode === 'session') setRevealSession({ id: v.sessionId, nonce: ++drawerNonce.current });
+  }, []);
+  const openSummary = useCallback(
+    (item: SessionListItem): void => {
+      if (drawer && drawerView?.mode === 'session' && drawerView.sessionId === item.id) closeDrawer();
+      else setDrawer({ kind: 'session', item, nonce: ++drawerNonce.current });
+    },
+    [drawer, drawerView, closeDrawer]
+  );
+  const openDrawerSearch = useCallback(
+    (query: string): void => {
+      if (!query && drawer && drawerView?.mode === 'search') closeDrawer();
+      else setDrawer({ kind: 'search', query, nonce: ++drawerNonce.current });
+    },
+    [drawer, drawerView, closeDrawer]
+  );
   // workspaceId -> set of claude session UUIDs blocked on AskUserQuestion.
   const [waitingByWorkspace, setWaitingByWorkspace] = useState<Map<string, Set<string>>>(new Map());
   // Authoritative claude-session status from peer-status files (#286): claude
@@ -549,6 +579,16 @@ export function App() {
       }),
     [openNotificationTarget]
   );
+
+  const showTabSummary = async (workspaceId: string, brokerSessionId: string): Promise<void> => {
+    const claudeId = [...openSessionsRef.current].find(
+      ([, r]) => r.workspaceId === workspaceId && r.brokerSessionId === brokerSessionId
+    )?.[0];
+    if (!claudeId) return;
+    const item = (await window.api.sessions.list(workspaceId)).find((r) => r.id === claudeId);
+    if (item) openSummary(item);
+    else pushToast('No transcript for this tab yet.', 'Summary', 4000, 'info');
+  };
 
   const handleResumeSession = useCallback(
     async (item: SessionListItem): Promise<void> => {
@@ -1579,6 +1619,14 @@ export function App() {
           showSessionCost={uiPrefs?.showSessionCost !== false}
           maxSessions={uiPrefs?.maxSessions ?? 0}
           maxSessionAgeDays={uiPrefs?.maxSessionAgeDays ?? 0}
+          sessionsDrawer={{
+            onOpenSummary: openSummary,
+            onOpenSearch: openDrawerSearch,
+            drawerSessionId: drawer && drawerView?.mode === 'session' ? drawerView.sessionId : null,
+            drawerSearchOpen: !!drawer && drawerView?.mode === 'search',
+            revealSession,
+            onSearchTargetChange: setDrawerSearchTarget
+          }}
         />
 
         <main
@@ -1589,6 +1637,19 @@ export function App() {
           // invalid color there, which silently blanked the context bar.
           style={selected ? { ['--hue' as never]: colorFor(selected) } : undefined}
         >
+          {drawer && (
+            <SessionDrawer
+              request={drawer}
+              searchTarget={drawerSearchTarget}
+              isOpenTab={(id) => openSessions.has(id)}
+              onResume={(item) => void handleResumeSession(item)}
+              onClose={closeDrawer}
+              onViewChange={handleDrawerView}
+              colorOf={(item) =>
+                colorFor({ name: item.workspaceName, color: item.workspaceColorHue != null ? { hue: item.workspaceColorHue } : undefined })
+              }
+            />
+          )}
           <div className={`main-body${inboxOpen && inboxSection === 'sessions' ? ' inbox-sessions' : ''}`}>
             {inboxOpen ? (
               <InboxView
@@ -1647,6 +1708,8 @@ export function App() {
               .map((w) => (
                 <TerminalPane
                   key={w.id}
+                  tabHasSession={(bid) => [...openSessions.values()].some((r) => r.workspaceId === w.id && r.brokerSessionId === bid)}
+                  onShowSummary={(bid) => void showTabSummary(w.id, bid)}
                   remoteTier={w.kind === 'remote' ? w.remote?.tier ?? null : undefined}
                   drain={w.kind === 'remote' ? drains[w.id] ?? null : null}
                   remoteBlock={w.kind === 'remote' ? blockFor(remoteAuth, w.id) : null}

@@ -29,7 +29,6 @@ import type { StateDb, UsageAnchorsTable } from './store/stateSchema.js';
 import { parseIngestLine, foldSessionTouch, type ParsedLine } from './state/ingestParse.js';
 import { rawLine } from './state/rawCodec.js';
 import { dedupeChapters, type Chapter } from './chapters.js';
-import type { ContextEvent } from './sessionContext.js';
 import { ATTACHMENT_MIN_BYTES, dedupeAttachment, deflatePayload, expandLine } from './state/attachmentCodec.js';
 import { PARTITION_PREFIX, SESSION_UUID_RE } from './publish/protocol.js';
 
@@ -3512,6 +3511,13 @@ export async function listSessionChapters(sessionId: string): Promise<Chapter[]>
     model: r.model,
     generated_at: num(r.generated_at),
   })));
+}
+
+export interface ContextEvent {
+  id: number;
+  ts: number;
+  type: string;
+  raw: string;
 }
 
 /** The user/assistant event at `ts` (lowest id) plus up to `window` user/assistant

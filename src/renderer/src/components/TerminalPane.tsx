@@ -28,7 +28,7 @@ import { reorderDragHandlers } from '../dropIngestion';
 import { resolveTabBusy } from '../sessionStatusMerge';
 import { useBlinkSync } from '../blinkSync';
 import { usePortalMenu } from './portalMenu';
-import { IconAuto, IconEject, IconPencil, IconRefresh, IconTrash } from './menuIcons';
+import { IconAuto, IconChapters, IconEject, IconPencil, IconRefresh, IconTrash } from './menuIcons';
 
 /** How long a remote tab menu waits for the host's session list. */
 const TAB_MENU_WAIT_MS = 1_000;
@@ -99,6 +99,10 @@ interface Props {
   restartBanner?: boolean;
   onRestartFromBanner?: () => void;
   onDismissBanner?: () => void;
+  /** Open the summary drawer for a tab's claude session. */
+  onShowSummary?: (brokerSessionId: string) => void;
+  /** Whether a tab maps to a known claude session (Summary is disabled otherwise). */
+  tabHasSession?: (brokerSessionId: string) => boolean;
   /** Latest committee message injected into this workspace (#123); the `nonce`
    *  re-triggers the transient `[committee]` toast on each new inbound. */
   inbound?: { message: string; nonce: number } | null;
@@ -234,6 +238,8 @@ export function TerminalPane({
   restartBanner,
   onRestartFromBanner,
   onDismissBanner,
+  onShowSummary,
+  tabHasSession,
   inbound,
   onResume,
   onActiveTabChange,
@@ -1030,6 +1036,26 @@ export function TerminalPane({
                   </span>
                 )}
               </button>
+              )}
+              {onShowSummary && (
+                <button
+                  role="menuitem"
+                  disabled={rules.remote || !tabHasSession?.(s.id)}
+                  title={
+                    rules.remote
+                      ? "Summaries for remote sessions aren't available yet"
+                      : tabHasSession?.(s.id)
+                        ? "Read this session's summary chapters"
+                        : 'No transcript for this tab yet'
+                  }
+                  onClick={() => {
+                    closeTabMenu();
+                    onShowSummary(s.id);
+                  }}
+                >
+                  <IconChapters />
+                  <span>Summary</span>
+                </button>
               )}
               <div className="ws-chip-menu-divider" />
               {canEndSession(remoteTier, mine, s.id) && (

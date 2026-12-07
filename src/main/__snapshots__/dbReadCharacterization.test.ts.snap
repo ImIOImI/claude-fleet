@@ -335,11 +335,13 @@ exports[`every state.db read returns the recorded value 1`] = `
   "listSessions": [
     {
       "aiTitle": null,
+      "chapterCount": 1,
       "eventCount": 5,
       "firstUserMessage": "second workspace prompt",
       "headless": true,
       "id": "sess-reads-2",
       "lastActiveAt": 1782867608000,
+      "lastSummaryAt": 1782867608000,
       "startedAt": 1782867600000,
       "tags": [
         "new",
@@ -351,11 +353,13 @@ exports[`every state.db read returns the recorded value 1`] = `
     },
     {
       "aiTitle": "Reconnect bug, fixed",
+      "chapterCount": 1,
       "eventCount": 15,
       "firstUserMessage": "fix the reconnect bug",
       "headless": false,
       "id": "sess-ingest",
       "lastActiveAt": 1782864012000,
+      "lastSummaryAt": 1782864010000,
       "startedAt": 1782864000000,
       "tags": [
         "Broker",
@@ -369,11 +373,13 @@ exports[`every state.db read returns the recorded value 1`] = `
   "listSessionsWs2": [
     {
       "aiTitle": null,
+      "chapterCount": 1,
       "eventCount": 5,
       "firstUserMessage": "second workspace prompt",
       "headless": true,
       "id": "sess-reads-2",
       "lastActiveAt": 1782867608000,
+      "lastSummaryAt": 1782867608000,
       "startedAt": 1782867600000,
       "tags": [
         "new",

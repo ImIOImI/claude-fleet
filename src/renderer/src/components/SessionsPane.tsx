@@ -53,7 +53,7 @@ import { useBlinkSync } from '../blinkSync';
 import type { OpenTabRef } from '../busySessions';
 import { usePortalMenu } from './portalMenu';
 import { unpublishConfirmText, unpublishNote } from './publishTargets';
-import { IconPencil, IconRefresh, IconTrash } from './menuIcons';
+import { IconChapters, IconPencil, IconRefresh, IconTrash } from './menuIcons';
 
 type Scope = 'workspace' | 'all';
 
@@ -112,15 +112,13 @@ interface Props {
   onSearchTargetChange?: (target: { scope: 'all' | string; label: string } | null) => void;
 }
 
-const REMOTE_SUMMARY_TITLE = "Summaries for remote sessions aren't available yet";
+/** The drawer hooks LeftRail passes through from App. */
+export type SessionsDrawerProps = Pick<
+  Props,
+  'onOpenSummary' | 'onOpenSearch' | 'drawerSessionId' | 'drawerSearchOpen' | 'revealSession' | 'onSearchTargetChange'
+>;
 
-function IconChapters(): JSX.Element {
-  return (
-    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <path d="M2 2.5h8M2 5h8M2 7.5h5M2 10h6" strokeLinecap="round" />
-    </svg>
-  );
-}
+const REMOTE_SUMMARY_TITLE = "Summaries for remote sessions aren't available yet";
 
 function IconTranscripts(): JSX.Element {
   return (

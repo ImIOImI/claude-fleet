@@ -87,6 +87,7 @@
 !src/main/remoteUrl.ts
 !src/main/embedderClient.ts
 !src/main/transcriptIndexCore.ts
+!src/main/chapters.ts
 !src/main/publish/protocol.ts
 !src/main/publish/scrub.ts
 !src/main/loadoutCore.ts
