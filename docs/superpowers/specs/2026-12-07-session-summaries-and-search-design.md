@@ -1,6 +1,6 @@
 # Session summary drawer, compact rail filters, and hybrid transcript search
 
-**Date:** 2026-12-07 · **Status:** design approved, not implemented
+**Date:** 2026-12-07 · **Status:** design approved, not implemented · **Issue:** #647
 **Mockups:** https://claude.ai/code/artifact/b74f1ca3-82d8-40b1-8c48-af7601ad959e (sections "Live" and "F1"; the earlier rounds on that page were rejected)
 
 ## Problem
@@ -124,7 +124,7 @@ The summarizer re-writes windows it has already summarized. In one real session,
 - Rows with a NULL `from_ts` (migrated v6 rows) are keyed by `(session_id, summary)` instead.
 - `chapterCount` is the number of distinct keys, and `lastSummaryAt` is the newest `generated_at`.
 
-The summarizer bug itself is a separate issue. This design only makes readers tolerate it.
+The summarizer bug itself is tracked in #648. This design only makes readers tolerate it.
 
 ## IPC changes (SPEC §6)
 
@@ -207,7 +207,7 @@ The summarizer bug itself is a separate issue. This design only makes readers to
 
 ## Out of scope
 
-- Fixing the summarizer re-writing windows it has already summarized (separate issue).
+- Fixing the summarizer re-writing windows it has already summarized (#648).
 - Chapters and turn context for remote sessions. This needs host RPCs: a follow-up issue.
 - Sending query text to hosts for remote keyword search (option B, a security-model change).
 - Merging near-duplicate tags.
