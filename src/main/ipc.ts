@@ -87,6 +87,7 @@ import {
   setConfigResolver,
   currentMcpStatus,
   setPlanUsageHandler,
+  setTabsHandler,
   setSkillHandlers,
   setPortExposureHandlers,
 } from './mcpServer.js';
@@ -94,7 +95,8 @@ import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
-import { isEnvPending, readEnvApplied } from './envApplied.js';
+import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
+import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
 import { readGithubClientId, registerGithubClientIdIpc, type GithubClientIdDeps } from './githubClientIdIpc.js';
@@ -163,7 +165,6 @@ import {
   latestActivityByWorkspace,
   renameSession,
   deleteSession,
-  getSession,
   purgeWorkspace,
   tokensSpentSince,
   recordUsageEvent,
@@ -182,7 +183,9 @@ import {
   backfillSessionCount,
   workspaceMaxEventId,
   withholdSession,
+  getSession,
 } from './db.js';
+import { sanitizeTabReport, setTabReport, getTabReport, listTabs } from './tabSnapshot.js';
 import { publishOnWrite } from '../preload/publish.js';
 import { startPublisher, type Publisher } from './publish/publisher.js';
 import { registerPublishIpc } from './publish/publishIpc.js';
@@ -706,6 +709,13 @@ async function listAllWorkspaces(): Promise<Workspace[]> {
 export function invalidateWorkspaceList(): void {
   workspaceListCache.invalidate();
 }
+
+const envStaleDeps = {
+  applied: readEnvApplied,
+  localHashes: liveEnvHashes,
+  current: vault.resolveWorkspaceEnvQuiet,
+  degraded: vault.isDegraded
+};
 
 // Workspace skills for automations (list_workspace_skills / get_workspace_skill).
 // Manifests are re-read per call so scope + exposure are live; scans are cached.
@@ -1398,7 +1408,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       all.filter((w) => w.state === 'running' && w.kind === 'container').map((w) => w.id)
     );
     mockPorts?.reconcile(all.filter((w) => w.state === 'running').map((w) => w.id));
-    return all;
+    return withEnvStale(all, envStaleDeps);
   });
 
   ipcMain.handle(
@@ -2161,6 +2171,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
 
   // One-way renderer→main latency sample batches (perf Phase 2). Not an
   // invoke: no response, no span (instrumentIpcHandle wraps handle() only).
+  // One-way renderer→main snapshot of the side rail's open tabs, served by list_tabs.
+  ipcMain.on('tabs:report', (_e, payload: unknown) => {
+    const report = sanitizeTabReport(payload);
+    if (report) setTabReport(report);
+  });
+
   ipcMain.on('perf:samples', (_e, payload: unknown) => {
     if (!getEffectivePerf()?.recording) return; // belt and braces — renderer also gates
     const batch = sanitizePerfSamples(payload);
@@ -2304,13 +2320,15 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     copyWorkspace: vault.copyWorkspace,
     applyWorkspaceEdits: vault.applyWorkspaceEdits,
     deleteAllForWorkspace: vault.deleteAllForWorkspace,
-    pendingFor: (ws: string) => isEnvPending(ws, {
-      kind: vaultWorkspaceKind,
-      localLive: async (id) => (await localBackend.listLiveWorkspaces()).some((w) => w.id === id && w.state !== 'stopped'),
-      applied: readEnvApplied,
-      current: vault.resolveWorkspaceEnv
-    }),
-    workspaceKind: vaultWorkspaceKind
+    pendingFor: (ws: string) => isEnvPending(ws, { ...envStaleDeps, kind: vaultWorkspaceKind }),
+    workspaceKind: vaultWorkspaceKind,
+    changed: () => {
+      invalidateWorkspaceList();
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isDestroyed() || w.webContents.isDestroyed()) continue;
+        try { w.webContents.send('vault:changed'); } catch { /* mid-teardown */ }
+      }
+    }
   }, (write) => patChanged(write));
   registerVaultIpc(ipcMain, vaultIpcDeps);
 
@@ -2787,6 +2805,14 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   // fields escape the fold (privacy contract lives in planUsage.ts).
   ipcMain.handle('observability:planUsage', (_e, opts?: { windowS?: number; at?: number }) => computePlanUsage(opts));
   setPlanUsageHandler((opts) => computePlanUsage(opts));
+  setTabsHandler(async (allowed, workspaceId) => {
+    const all = await listAllWorkspaces();
+    return listTabs(getTabReport(), allowed, workspaceId, {
+      workspaceName: async (id) => all.find((w) => w.id === id)?.name,
+      tabNames: async (id) => new Map((await sessions.readInventory(id)).sessions.map((s) => [s.id, s.name])),
+      session: (id) => getSession(id).catch(() => null)
+    });
+  });
 
   // Observability — minimal step-1 surface. Renderer polls
   // eventsForSession with the latest id it has; the DB returns rows

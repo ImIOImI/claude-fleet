@@ -49,6 +49,7 @@ import { OwnerBadge } from './OwnerBadge';
 import type { Me } from '../../../preload/sessionOwner';
 import { TagPopover } from './TagPopover';
 import { lastSummaryLabel } from '../drawerView';
+import { sessionDisplayTitle } from '../../../preload/sessionTitle';
 import { useBlinkSync } from '../blinkSync';
 import type { OpenTabRef } from '../busySessions';
 import { usePortalMenu } from './portalMenu';
@@ -135,7 +136,7 @@ const blockedTitle = (s: SessionListItem, remote: Record<string, RemoteResumeInf
     : 'Resuming here needs the session tier on this host';
 
 function displayTitle(s: SessionListItem): string {
-  return s.userSetName || s.aiTitle || s.firstUserMessage || '(untitled session)';
+  return sessionDisplayTitle(s) ?? '(untitled session)';
 }
 
 export function SessionsPane({

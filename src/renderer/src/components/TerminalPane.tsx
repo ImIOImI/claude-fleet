@@ -24,6 +24,7 @@ import { ToastView } from './Toast';
 import { ModalBackdrop } from './ModalBackdrop';
 import { makeToast } from '../toasts';
 import { readyToRefresh } from './refreshQueue';
+import type { RecreateBanner } from '../envStale';
 import { reorderDragHandlers } from '../dropIngestion';
 import { resolveTabBusy } from '../sessionStatusMerge';
 import { useBlinkSync } from '../blinkSync';
@@ -89,20 +90,17 @@ interface Props {
    * still reads visually correct.
    */
   summary: WorkspaceObservabilitySummary | null;
-  /**
-   * When true, render the restart-to-apply banner above the session-tab
-   * strip. Set by App.tsx after an EditWorkspaceModal save changes any
-   * container-level field (env, image, authMode, resources) on a running
-   * workspace. Render-only edits (name, description, labels, color)
-   * never trigger the banner.
-   */
-  restartBanner?: boolean;
+  /** Recreate/restart banner above the session-tab strip (`recreateBanner`). */
+  restartBanner?: RecreateBanner | null;
   onRestartFromBanner?: () => void;
   onDismissBanner?: () => void;
   /** Open the summary drawer for a tab's claude session. */
   onShowSummary?: (brokerSessionId: string) => void;
   /** Whether a tab maps to a known claude session (Summary is disabled otherwise). */
   tabHasSession?: (brokerSessionId: string) => boolean;
+  /** Each new token respawns every open tab with resume (tab-menu Refresh on all). */
+  restartSessionsToken?: number | null;
+  onRestartSessionsConsumed?: () => void;
   /** Latest committee message injected into this workspace (#123); the `nonce`
    *  re-triggers the transient `[committee]` toast on each new inbound. */
   inbound?: { message: string; nonce: number } | null;
@@ -240,6 +238,8 @@ export function TerminalPane({
   onDismissBanner,
   onShowSummary,
   tabHasSession,
+  restartSessionsToken,
+  onRestartSessionsConsumed,
   inbound,
   onResume,
   onActiveTabChange,
@@ -706,6 +706,17 @@ export function TerminalPane({
     onRefreshRequested?.(s.name, busyIds.has(s.id));
   }
 
+  function restartAllSessions(): void {
+    for (const s of sessions) requestRefresh(s);
+  }
+  const lastRestartToken = useRef<number | null>(null);
+  useEffect(() => {
+    if (!loaded || restartSessionsToken == null || lastRestartToken.current === restartSessionsToken) return;
+    lastRestartToken.current = restartSessionsToken;
+    restartAllSessions();
+    onRestartSessionsConsumed?.();
+  }, [loaded, restartSessionsToken]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function closeSession(id: string): Promise<void> {
     if (!loaded) return;
     // Reap the underlying claude BEFORE dropping the tab (#287). Closing a tab
@@ -822,14 +833,23 @@ export function TerminalPane({
       {restartBanner && (
         <div className="restart-banner" role="status" aria-live="polite">
           <span className="restart-banner-text">
-            Changes apply on next start.
+            {restartBanner === 'edit' ? (
+              'Recreate to apply these changes.'
+            ) : (
+              <>
+                <strong>Vault env changed</strong>
+                {restartBanner === 'env-container' && (
+                  <span className="restart-banner-note">Rebuilds the container; /workspace, /shared and .claude are kept.</span>
+                )}
+              </>
+            )}
           </span>
           <button
             type="button"
             className="btn primary restart-banner-btn"
-            onClick={onRestartFromBanner}
+            onClick={restartBanner === 'env-local' ? restartAllSessions : onRestartFromBanner}
           >
-            Restart now
+            {restartBanner === 'env-local' ? 'Restart sessions' : 'Recreate now'}
           </button>
           <button
             type="button"

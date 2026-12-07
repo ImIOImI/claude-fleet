@@ -38,7 +38,7 @@ export interface WorkspaceLifecycleApi {
 
 /**
  * Apply a container-level edit (image/env/resources/authMode/mounts) to a live
- * workspace after the restart-to-apply banner's "Restart now".
+ * workspace after the recreate banner's "Recreate now".
  *
  * These fields are fixed at container-**create** time, so a stop→start would
  * silently reuse the old spec (the bug this replaces). We instead **recreate**

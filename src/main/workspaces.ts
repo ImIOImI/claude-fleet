@@ -327,6 +327,8 @@ export interface Workspace extends WorkspaceSpec {
   /** Docker daemon down (#380): the state this workspace last had while the
    *  daemon was reachable. Present only on state:'unreachable' rows. */
   lastKnownState?: 'running' | 'paused' | 'stopped' | 'deleted';
+  /** Set by `workspace:list` only: env applied at create/spawn differs from the vault's current resolution. */
+  envStale?: boolean;
 }
 
 /**

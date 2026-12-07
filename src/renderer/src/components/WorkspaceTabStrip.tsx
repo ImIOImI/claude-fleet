@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteDrain, WorkspaceObservabilitySummary } from '../../../preload';
 import { colorFor, type WorkspaceState, type WorkspaceSummary } from '../App';
@@ -7,7 +7,7 @@ import { useBlinkSync } from '../blinkSync';
 import { reorderDragHandlers } from '../dropIngestion';
 import { dotClass } from './chipState';
 import { usePortalMenu } from './portalMenu';
-import { IconCopy, IconEject, IconPause, IconPencil, IconPlay, IconStop, IconTrash } from './menuIcons';
+import { IconCopy, IconEject, IconPause, IconPencil, IconPlay, IconRefresh, IconStop, IconTrash } from './menuIcons';
 import { isWarm } from '../fleetTemperature';
 import { forgetText, remoteChip, tierTitle } from '../remoteView';
 import { blockFor } from '../signedOutView';
@@ -72,6 +72,10 @@ interface Props {
   onDeleteWorkspace: (workspace: WorkspaceSummary) => void;
   /** Re-pull workspace:list — called after a chip-menu action mutates state. */
   onRefresh: () => void;
+  /** Start/Resume; App prompts first when a stopped container's env is stale. */
+  onStart: (workspace: WorkspaceSummary) => Promise<void>;
+  /** Recreate a container workspace from its manifest and the current vault env. */
+  onRecreate: (workspace: WorkspaceSummary) => Promise<void>;
   /** Drag-reorder: move `draggedId` to sit before `targetId` in the strip (#1). */
   onReorderWorkspace: (draggedId: string, targetId: string) => void;
   /** Per-workspace waiting flag: true when the workspace has a session blocked on AskUserQuestion. */
@@ -136,6 +140,8 @@ export function WorkspaceTabStrip({
   onCloneWorkspace,
   onDeleteWorkspace,
   onRefresh,
+  onStart,
+  onRecreate,
   onReorderWorkspace,
   onRenameRemote,
   inboxChip
@@ -145,6 +151,8 @@ export function WorkspaceTabStrip({
   // Id of the chip currently being dragged (for reorder), null when idle.
   const [dragId, setDragId] = useState<string | null>(null);
   const [forgetTarget, setForgetTarget] = useState<WorkspaceSummary | null>(null);
+  const [confirmRecreate, setConfirmRecreate] = useState<string | null>(null);
+  useEffect(() => setConfirmRecreate(null), [menu?.id]);
 
   // Top strip = the "warm" fleet: running + paused, and unreachable-was-warm
   // (#380). A daemon flap must not make chips vanish mid-session.
@@ -158,7 +166,7 @@ export function WorkspaceTabStrip({
     closeMenu();
     try {
       if (action === 'start') {
-        await window.api.workspace.start(w.id);
+        await onStart(w);
       } else if (w.containerId) {
         if (action === 'pause') await window.api.workspace.pause(w.containerId);
         else if (action === 'stop') await window.api.workspace.stop(w.containerId);
@@ -386,6 +394,40 @@ export function WorkspaceTabStrip({
                 <IconPlay />
                 <span>Start</span>
               </button>
+            )}
+            {menuWorkspace.kind === 'container' && menuWorkspace.containerId && (
+              confirmRecreate === menuWorkspace.id ? (
+                <div className="ws-chip-menu-confirm" role="group" aria-label={`Confirm recreating ${menuWorkspace.name}`}>
+                  <span>Rebuild the container? /workspace, /shared and .claude are kept.</span>
+                  <div className="ws-chip-menu-confirm-actions">
+                    <button type="button" onClick={() => setConfirmRecreate(null)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="go"
+                      autoFocus
+                      onClick={() => {
+                        const w = menuWorkspace;
+                        setConfirmRecreate(null);
+                        closeMenu();
+                        void onRecreate(w).finally(onRefresh);
+                      }}
+                    >
+                      Recreate
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  role="menuitem"
+                  title="Rebuild the container from its saved settings and the current vault env"
+                  onClick={() => setConfirmRecreate(menuWorkspace.id)}
+                >
+                  <IconRefresh />
+                  <span>Recreate…</span>
+                </button>
+              )
             )}
             <div className="ws-chip-menu-divider" />
             <button

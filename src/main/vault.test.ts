@@ -139,6 +139,14 @@ describe('undecryptable vault file', () => {
     await expect(vault.putKey({ key: 'A', secret: true, tags: [], rootValue: 'r' })).rejects.toThrow(/can't be decrypted/);
   });
 
+  it('isDegraded: true for an undecryptable file, false for a fresh or readable one', async () => {
+    await corrupt();
+    expect(await vault.isDegraded()).toBe(true);
+    await writeFile(join(userDataDir, 'secrets.enc'), '  ', 'utf8');
+    vault._resetVaultCacheForTests();
+    expect(await vault.isDegraded()).toBe(false);
+  });
+
   it('reads still answer (empty) while writes are refused', async () => {
     await corrupt();
     expect(await vault.isMigrated()).toBe(false);

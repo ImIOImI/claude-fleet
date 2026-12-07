@@ -259,6 +259,18 @@
         }
       },
       {
+        "name": "list_tabs",
+        "description": "Open terminal tabs per workspace, as the user sees them in the side rail's Open group: { workspaceId, workspaceName, selected, tabs: [{ position, tabId, claudeSessionId, title, tabName, status (waiting|busy|idle), active, current, lastActiveAt, lastActiveAt_iso }] } in tab-strip order. Your own workspace plus any you hold read on; optional workspace_id narrows to one. When telling the user about a tab, call it by `title` (add \"tab <position>\" only if titles collide), never by id unless asked. Your own tab is the one whose tabId equals $CLAUDE_FLEET_BROKER_SESSION_ID.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "workspace_id": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
         "name": "committee_pause",
         "description": "Pause a reachable expert workspace you hold a \"pause\" grant for. Freezes its container; the conversation is preserved. Arg: id (the target workspace id).",
         "inputSchema": {

@@ -8,10 +8,12 @@ import { VaultKeyRow } from './VaultKeyRow';
 type Kind = 'container' | 'local' | 'remote';
 
 interface Props {
-  workspaces: { id: string; name: string; kind: Kind }[];
+  workspaces: { id: string; name: string; kind: Kind; envStale?: boolean }[];
   /** Fallback names for workspaces not in `workspaces` (e.g. the automations workspace). */
   names?: Record<string, string>;
   focusKey?: string;
+  /** Recreate a container / restart a local workspace's sessions for a pending line. */
+  onApplyEnv?: (workspaceId: string) => Promise<void>;
 }
 
 function errorText(err: unknown): string {
@@ -19,7 +21,7 @@ function errorText(err: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
-export function VaultSettings({ workspaces, names: fallbackNames, focusKey }: Props) {
+export function VaultSettings({ workspaces, names: fallbackNames, focusKey, onApplyEnv }: Props) {
   const vault = window.api.vault;
   const [entries, setEntries] = useState<VaultEntry[] | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
@@ -48,6 +50,17 @@ export function VaultSettings({ workspaces, names: fallbackNames, focusKey }: Pr
     vault.available().then(setAvailable, () => setAvailable(false));
     void reload();
   }, [vault, reload]);
+
+  // Pending flags follow workspace:list's envStale (a recreate or respawn clears it).
+  const staleSig = workspaces.filter((w) => w.envStale).map((w) => w.id).join(',');
+  const firstSig = useRef(true);
+  useEffect(() => {
+    if (firstSig.current) {
+      firstSig.current = false;
+      return;
+    }
+    void reload();
+  }, [staleSig, reload]);
 
   useEffect(() => {
     if (!entries || !focusKey || focused.current) return;
@@ -113,6 +126,7 @@ export function VaultSettings({ workspaces, names: fallbackNames, focusKey }: Pr
       onDeleteKey={readOnly || (e.fleet && !e.root.set && !e.lines.length) ? undefined : () => mutate(() => vault.deleteKey(e.key))}
       onSetLine={(ws, line) => mutate(() => vault.setLine(e.key, ws, line))}
       onRemoveLine={(ws) => mutate(() => vault.removeLine(e.key, ws))}
+      onApplyEnv={onApplyEnv}
     />
   );
 

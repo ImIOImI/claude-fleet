@@ -81,12 +81,14 @@ interface Props {
   /** Workspace names for the Notifications tab's rule labels. */
   names?: Record<string, string>;
   /** Workspaces for the Vault tab's lines and publish picker. */
-  workspaces?: { id: string; name: string; kind: 'container' | 'local' | 'remote' }[];
+  workspaces?: { id: string; name: string; kind: 'container' | 'local' | 'remote'; envStale?: boolean }[];
+  /** Vault tab: apply a pending line's env (recreate / restart sessions). */
+  onApplyEnv?: (workspaceId: string) => Promise<void>;
   /** Vault tab: expand and scroll to this key on open. */
   focusKey?: string;
 }
 
-export function SettingsModal({ onClose, onSaved, initialTab, names = {}, workspaces = [], focusKey: initialFocusKey }: Props) {
+export function SettingsModal({ onClose, onSaved, initialTab, names = {}, workspaces = [], focusKey: initialFocusKey, onApplyEnv }: Props) {
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab ?? 'settings');
   const [focusKey, setFocusKey] = useState(initialFocusKey);
 
@@ -420,7 +422,7 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
 
         {activeTab === 'vault' && (
           <>
-            <VaultSettings workspaces={workspaces} names={names} focusKey={focusKey} />
+            <VaultSettings workspaces={workspaces} names={names} focusKey={focusKey} onApplyEnv={onApplyEnv} />
             <div className="modal-footer notif-footer">
               <span className="modal-footer-spacer" />
               <button type="button" className="btn" onClick={onClose}>Close</button>
