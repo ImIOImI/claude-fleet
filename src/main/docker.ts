@@ -46,6 +46,7 @@ import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
 import { BrokerClient, brokerPtyStream } from './broker.js';
 import { randomUUID } from 'node:crypto';
 import { recordBrokerSessionMapping, recordUsageEvent } from './db.js';
+import { autoResumeOf } from './autoResume.js';
 import { logError } from './errorLog.js';
 import { learnMapping as learnMirrorMapping } from './mirrorPolicy.js';
 import { resolveWorkspaceEnv } from './vault.js';
@@ -1101,6 +1102,9 @@ async function attachPtyInner(
     // wrong row makes a later tab Refresh silently resume a different
     // conversation). Learning is deliberately NOT done on the plain-ATTACH
     // path above: an already-live claude keeps whatever id it already has.
+    // The broker lost the session (container restart): resume the tab's last
+    // conversation rather than starting a blank claude.
+    resumeOf = await autoResumeOf(workspaceId, sessionId, resumeOf, false);
     const claudeSessionId = resumeOf ?? randomUUID();
     const { mode, previous } = await recordBrokerSessionMapping(workspaceId, sessionId, claudeSessionId);
     if (mode === 'deferred') {
