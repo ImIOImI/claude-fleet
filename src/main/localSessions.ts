@@ -57,6 +57,8 @@ interface Session {
   ringTrimmed: boolean;
   sub: Duplex | null;
   exited: boolean;
+  /** Hash of the vault env this process was spawned with. */
+  envHash?: string;
 }
 
 const sessions = new Map<string, Session>();
@@ -136,6 +138,8 @@ export interface AttachOpts {
    *  learns the tab→claude mapping here — never on a re-attach, where the
    *  live process's id is whatever it already was. */
   onFreshSpawn?: (claudeSessionId: string) => void;
+  /** Recorded only when this attach spawns; a re-attach keeps the live process's. */
+  envHash?: string;
   /** Path to a `--mcp-config` file wiring the fleet MCP server (#16, optional). */
   mcpConfigPath?: string;
   /** Path to a `--settings` file (#483 §5a: carries cleanupPeriodDays). */
@@ -176,7 +180,7 @@ export function attachLocalSession(opts: AttachOpts): PtyHandle {
       rows: opts.rows,
       env: { ...opts.env, CLAUDE_FLEET_BROKER_SESSION_ID: opts.sessionId }
     });
-    const s: Session = { proc, ring: [], ringBytes: 0, ringTrimmed: false, sub: null, exited: false };
+    const s: Session = { proc, ring: [], ringBytes: 0, ringTrimmed: false, sub: null, exited: false, envHash: opts.envHash };
     sessions.set(key, s);
     proc.onData((data) => {
       const buf = Buffer.from(data, 'utf8');
@@ -299,6 +303,15 @@ export function hasLiveSessions(workspaceId: string): boolean {
     if (key.startsWith(prefix) && !s.exited) return true;
   }
   return false;
+}
+
+export function liveEnvHashes(workspaceId: string): string[] {
+  const prefix = `${workspaceId}${SEP}`;
+  const out: string[] = [];
+  for (const [key, s] of sessions) {
+    if (key.startsWith(prefix) && !s.exited && s.envHash !== undefined) out.push(s.envHash);
+  }
+  return out;
 }
 
 /** Test-only: clear all sessions between cases. */

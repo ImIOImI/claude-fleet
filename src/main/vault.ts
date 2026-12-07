@@ -264,6 +264,17 @@ export async function resolveWorkspaceEnv(ws: string): Promise<Record<string, st
   return perfSpanAsync('claude_fleet.vault.resolve_env', async () => model.resolveWorkspaceEnv(await load(), ws), { workspace_id: ws });
 }
 
+/** Unspanned: staleness checks run per workspace on every `workspace:list` poll. */
+export async function resolveWorkspaceEnvQuiet(ws: string): Promise<Record<string, string>> {
+  return model.resolveWorkspaceEnv(await load(), ws);
+}
+
+/** The vault file exists but couldn't be decrypted; reads resolve empty. */
+export async function isDegraded(): Promise<boolean> {
+  await load();
+  return loadFailed;
+}
+
 export async function workspaceKeys(ws: string): Promise<{ key: string; secret: boolean }[]> {
   return model.workspaceKeys(await load(), ws);
 }

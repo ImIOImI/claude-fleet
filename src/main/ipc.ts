@@ -93,6 +93,7 @@ import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
+import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
 import { readGithubClientId, registerGithubClientIdIpc, type GithubClientIdDeps } from './githubClientIdIpc.js';
@@ -701,6 +702,13 @@ async function listAllWorkspaces(): Promise<Workspace[]> {
 export function invalidateWorkspaceList(): void {
   workspaceListCache.invalidate();
 }
+
+const envStaleDeps = {
+  applied: readEnvApplied,
+  localHashes: liveEnvHashes,
+  current: vault.resolveWorkspaceEnvQuiet,
+  degraded: vault.isDegraded
+};
 
 // Workspace skills for automations (list_workspace_skills / get_workspace_skill).
 // Manifests are re-read per call so scope + exposure are live; scans are cached.
@@ -1393,7 +1401,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       all.filter((w) => w.state === 'running' && w.kind === 'container').map((w) => w.id)
     );
     mockPorts?.reconcile(all.filter((w) => w.state === 'running').map((w) => w.id));
-    return withEnvStale(all, { applied: readEnvApplied, current: vault.resolveWorkspaceEnv });
+    return withEnvStale(all, envStaleDeps);
   });
 
   ipcMain.handle(
@@ -2274,12 +2282,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     copyWorkspace: vault.copyWorkspace,
     applyWorkspaceEdits: vault.applyWorkspaceEdits,
     deleteAllForWorkspace: vault.deleteAllForWorkspace,
-    pendingFor: (ws: string) => isEnvPending(ws, {
-      kind: vaultWorkspaceKind,
-      localLive: async (id) => (await localBackend.listLiveWorkspaces()).some((w) => w.id === id && w.state !== 'stopped'),
-      applied: readEnvApplied,
-      current: vault.resolveWorkspaceEnv
-    }),
+    pendingFor: (ws: string) => isEnvPending(ws, { ...envStaleDeps, kind: vaultWorkspaceKind }),
     workspaceKind: vaultWorkspaceKind,
     changed: () => {
       invalidateWorkspaceList();
