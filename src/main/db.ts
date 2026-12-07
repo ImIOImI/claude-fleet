@@ -28,6 +28,8 @@ import { pgSearchEmbeddings, pgVectorLiteral } from './store/pgVectorSearch.js';
 import type { StateDb, UsageAnchorsTable } from './store/stateSchema.js';
 import { parseIngestLine, foldSessionTouch, type ParsedLine } from './state/ingestParse.js';
 import { rawLine } from './state/rawCodec.js';
+import { dedupeChapters, type Chapter } from './chapters.js';
+import type { ContextEvent } from './sessionContext.js';
 import { ATTACHMENT_MIN_BYTES, dedupeAttachment, deflatePayload, expandLine } from './state/attachmentCodec.js';
 import { PARTITION_PREFIX, SESSION_UUID_RE } from './publish/protocol.js';
 
@@ -2468,6 +2470,10 @@ export interface SessionListRow {
   /** Started by an automation fresh step (broker id `auto-*`), not a tab. The
    *  Sessions list files these under their own collapsed group. */
   headless: boolean;
+  /** Distinct summary chapters (see chapters.ts de-duplication). */
+  chapterCount: number;
+  /** Newest chapter's generated_at; null when unsummarized. */
+  lastSummaryAt: number | null;
 }
 
 /** Prefix of the broker session ids automation fresh steps spawn under
@@ -2609,6 +2615,19 @@ export async function listSessions(workspaceId?: string): Promise<SessionListRow
       )
       .execute();
 
+    // Same key as chapters.ts:dedupeChapters, counted in SQL so no summary text is read.
+    const chapterRows = await trx
+      .selectFrom('session_summaries')
+      .select((e) => [
+        'session_id',
+        sql<number>`COUNT(DISTINCT COALESCE(CAST(from_ts AS TEXT), 's:' || summary))`.as('chapters'),
+        e.fn.max('generated_at').as('last'),
+      ])
+      .$if(scoped, (qb) => qb.where('workspace_id', '=', workspaceId as string))
+      .groupBy('session_id')
+      .execute();
+    const chaptersById = new Map(chapterRows.map((r) => [r.session_id, { count: num(r.chapters), last: r.last == null ? null : num(r.last) }]));
+
     const tagsById = new Map<string, string[]>();
     for (const r of tagRows) {
       try {
@@ -2635,6 +2654,8 @@ export async function listSessions(workspaceId?: string): Promise<SessionListRow
         usd: agg.usd,
         tags: tagsById.get(s.id) ?? [],
         headless: Boolean(s.headless),
+        chapterCount: chaptersById.get(s.id)?.count ?? 0,
+        lastSummaryAt: chaptersById.get(s.id)?.last ?? null,
       };
     });
   });
@@ -3473,6 +3494,48 @@ export async function searchEmbeddings(
       .map(({ index, score }) => { const { vec: _vec, ...hit } = rows[index]; return { ...hit, score }; });
   }
   return pgSearchEmbeddings(k, qvec, scope, opts);
+}
+
+/** A session's summary chapters, de-duplicated by window, oldest first. */
+export async function listSessionChapters(sessionId: string): Promise<Chapter[]> {
+  const rows = await kyselyOrThrow()
+    .selectFrom('session_summaries')
+    .select(['id', 'from_ts', 'to_ts', 'summary', 'tags', 'model', 'generated_at'])
+    .where('session_id', '=', sessionId)
+    .execute();
+  return dedupeChapters(rows.map((r) => ({
+    id: num(r.id),
+    from_ts: r.from_ts == null ? null : num(r.from_ts),
+    to_ts: r.to_ts == null ? null : num(r.to_ts),
+    summary: r.summary,
+    tags: r.tags,
+    model: r.model,
+    generated_at: num(r.generated_at),
+  })));
+}
+
+/** The user/assistant event at `ts` (lowest id) plus up to `window` user/assistant
+ *  events on each side, in (ts, id) order; null when no turn has that ts. */
+export async function sessionContextEvents(
+  sessionId: string, ts: number, window = 60,
+): Promise<{ matchId: number; events: ContextEvent[] } | null> {
+  const k = kyselyOrThrow();
+  const base = () => k.selectFrom('events')
+    .select(['id', 'ts', 'type', 'raw_jsonl', 'raw_z'])
+    .where('session_id', '=', sessionId)
+    .where('type', 'in', ['user', 'assistant']);
+  const [earlier, later] = await Promise.all([
+    base().where('ts', '<=', ts).orderBy('ts', 'desc').orderBy('id', 'desc').limit(window + 1).execute(),
+    base().where('ts', '>=', ts).orderBy('ts', 'asc').orderBy('id', 'asc').limit(window + 1).execute(),
+  ]);
+  const byId = new Map<number, ContextEvent>();
+  for (const r of [...earlier, ...later]) {
+    const id = num(r.id);
+    byId.set(id, { id, ts: num(r.ts), type: r.type, raw: rawLine(r) });
+  }
+  const events = [...byId.values()].sort((a, b) => a.ts - b.ts || a.id - b.id);
+  const match = events.find((e) => e.ts === ts);
+  return match ? { matchId: match.id, events } : null;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
