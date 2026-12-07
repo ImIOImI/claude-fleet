@@ -2536,6 +2536,12 @@ Per-session cost and token counts derived from Claude transcript JSONL events. *
 - **Auto-title (`ai_title`) — shipped, not a standalone LLM build.** This was once an open question ("which model / when / how much transcript"); it's moot. Two sources feed `ai_title` (§7 *Title derivation*): Claude Code's native one-shot `ai-title` line, and — for freshness on long sessions — a **rolling** `ai-title` line piggybacked on the `summarize.sh` chapter call (#170), so no dedicated titler is needed and there is no extra LLM cost. Residual **fragility** is only on the native line: it depends on an undocumented transcript line type, so a `claude` pin bump should re-verify it still appears (`tests/ai-title.spec.ts` is the guard). If Claude Code stops emitting it, the summarizer's rolling title still keeps sessions titled.
 - **In-progress sessions.** The list shows active sessions too (they refresh on every ingest push). No distinct "live row" affordance vs. ended sessions yet — tab-state richness is tracked under *Observability layer*.
 - **Deleting a live session's transcript.** `sessions:delete` unlinks the JSONL even if claude is still appending to it (rare — you'd be deleting the session you're in). On Linux the open fd keeps the inode alive, so claude keeps writing to the now-unlinked file until it reopens; the row reappears on the next new transcript. Acceptable for v1; revisit if it bites.
+- **Summary drawer, one-row rail header, hybrid transcript search (approved 2026-12-07, not built).**
+  - A drawer beside the left rail shows a session's de-duplicated chapters. It opens from a hover chapter icon (shown only when chapters exist) and from a new **Summary** item in both the rail-row ⋮ and the session-tab ⋮.
+  - The rail header collapses to one row: filter box, `#` tag popover with search, and a transcript-search icon. ↻ and the inline hit list are removed.
+  - Transcript search moves into the drawer, with results grouped by session and turn context for local sessions.
+  - Search becomes vector plus keyword (FTS5 / `tsvector`) fused by reciprocal rank. Remote hosts still receive only the query vector.
+  - Design: `superpowers/specs/2026-12-07-session-summaries-and-search-design.md`. Still open: chapters and turn context for remote sessions (needs host RPCs), and keyword search on hosts (sending query text, a security-model change).
 
 ### Resumable sessions on workspace pause/resume — "expert workspaces"
 
