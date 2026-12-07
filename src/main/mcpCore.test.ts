@@ -5,7 +5,7 @@ import type { Socket } from 'node:net';
 import type { OwnedReadSource } from './store/readSource.js';
 import {
   callTool, currentReadSource, handleMcpRequestForTests, initReadSource, releaseReadSource, serveMcpConnection, SERVER_INSTRUCTIONS, setExposedTools,
-  setMcpLogSink, setReadScopeResolver, MCP_CONN_LOG_AFTER_MS, STANDING_RULE, TOOLS, type McpLogEntry
+  setMcpLogSink, setReadScopeResolver, setTabsHandler, MCP_CONN_LOG_AFTER_MS, STANDING_RULE, TOOLS, type McpLogEntry
 } from './mcpCore.js';
 
 afterEach(() => {
@@ -15,6 +15,17 @@ afterEach(() => {
 });
 
 describe('mcpCore', () => {
+  it('list_tabs hands the caller scope and workspace_id to the handler', async () => {
+    initReadSource(null);
+    setReadScopeResolver(async (id) => [id]);
+    const seen: Array<[string[], string | undefined]> = [];
+    setTabsHandler(async (allowed, ws) => { seen.push([[...allowed], ws]); return [{ workspaceId: 'W1' }]; });
+    const out = (await callTool({ name: 'list_tabs', arguments: { workspace_id: 'W1' } }, 'W1')) as { content: Array<{ text: string }> };
+    setTabsHandler(null);
+    expect(seen).toEqual([[['W1'], 'W1']]);
+    expect(JSON.parse(out.content[0].text)).toEqual([{ workspaceId: 'W1' }]);
+  });
+
   it('serves no perf tools without the desktop shell', () => {
     expect(TOOLS.some((t) => t.name.startsWith('perf_'))).toBe(false);
   });

@@ -260,6 +260,13 @@ export function setPlanUsageHandler(fn: PlanUsageHandler): void {
   planUsageHandler = fn;
 }
 
+/** Injected by ipc.ts: open tabs from the renderer's latest report, scoped to `allowed`. */
+export type TabsHandler = (allowed: Set<string>, workspaceId: string | undefined) => Promise<unknown>;
+let tabsHandler: TabsHandler | null = null;
+export function setTabsHandler(fn: TabsHandler | null): void {
+  tabsHandler = fn;
+}
+
 // ── Implicit value telemetry (#207) ─────────────────────────────────────────
 // Per-caller ring of recently-returned search result session ids. A read of
 // one of those sessions within CLICKTHROUGH_WINDOW_MS is engagement — the
@@ -995,6 +1002,21 @@ export const TOOLS: Tool[] = [
       }
       emitSearchHits(ctx, 'query', a.sql, sessionIdsFromQueryRows(rows));
       return rows;
+    }
+  },
+  {
+    name: 'list_tabs',
+    description:
+      "Open terminal tabs per workspace, as the user sees them in the side rail's Open group: " +
+      '{ workspaceId, workspaceName, selected, tabs: [{ position, tabId, claudeSessionId, title, tabName, ' +
+      'status (waiting|busy|idle), active, current, lastActiveAt, lastActiveAt_iso }] } in tab-strip order. ' +
+      'Your own workspace plus any you hold read on; optional workspace_id narrows to one. ' +
+      'When telling the user about a tab, call it by `title` (add "tab <position>" only if titles collide), ' +
+      'never by id unless asked. Your own tab is the one whose tabId equals $CLAUDE_FLEET_BROKER_SESSION_ID.',
+    inputSchema: { type: 'object', properties: { workspace_id: { type: 'string' } } },
+    run: async (_rs, a, ctx) => {
+      if (!tabsHandler) throw new Error('list_tabs is unavailable (no handler wired)');
+      return tabsHandler(ctx.allowedWorkspaces, typeof a.workspace_id === 'string' ? a.workspace_id : undefined);
     }
   },
   // Cross-workspace committee control (#119). These do NOT touch the read-only

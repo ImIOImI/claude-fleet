@@ -35,6 +35,7 @@ import {
   resolveWaitingByWorkspace,
   type PeerKind
 } from './sessionStatusMerge';
+import { buildTabReport } from './tabReport';
 import type {
   WorkspaceObservabilitySummary,
   SessionListItem,
@@ -1493,6 +1494,24 @@ export function App() {
     () => resolveBusyByWorkspace(busyBrokerByWorkspace, claudeMappings, peerStatus),
     [busyBrokerByWorkspace, claudeMappings, peerStatus]
   );
+  // Feed list_tabs (fleet-state MCP) the same open-tab view the side rail draws.
+  const tabReportKey = useRef('');
+  useEffect(() => {
+    if (!apiReady) return;
+    const report = buildTabReport({
+      liveBrokerByWorkspace,
+      claudeMappings,
+      busyClaudeIds: effectiveBusySessionIds,
+      waitingClaudeIds: waitingSessionIds,
+      busyBrokerByWorkspace,
+      activeTabByWorkspace,
+      selectedWorkspaceId
+    });
+    const key = JSON.stringify(report);
+    if (key === tabReportKey.current) return;
+    tabReportKey.current = key;
+    window.api.tabs.report(report);
+  }, [apiReady, liveBrokerByWorkspace, claudeMappings, effectiveBusySessionIds, waitingSessionIds, busyBrokerByWorkspace, activeTabByWorkspace, selectedWorkspaceId]);
 
   const remoteBanner = unreachableBanner(unreachableRemoteNames(workspaces));
   const storeBanner = storeBannerText(storeStatus);
