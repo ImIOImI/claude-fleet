@@ -26,6 +26,8 @@ import {
   type WorkspaceManifest
 } from './workspaceLifecycle';
 import { contextBarSummary } from './contextBarSource';
+import { clearOnVaultChange, dismissEnv, recreateBanner, startAction } from './envStale';
+import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
 import {
@@ -129,6 +131,8 @@ export interface WorkspaceSummary {
   state: WorkspaceState;
   /** Present on state:'unreachable' rows — the state before the daemon died. */
   lastKnownState?: 'running' | 'paused' | 'stopped' | 'deleted';
+  /** Vault env changed since the container was created / local sessions spawned. */
+  envStale?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;
@@ -327,7 +331,10 @@ export function App() {
     }),
     [workspaces, automationList]
   );
-  const vaultWorkspaces = useMemo(() => workspaces.map(({ id, name, kind }) => ({ id, name, kind })), [workspaces]);
+  const vaultWorkspaces = useMemo(
+    () => workspaces.map(({ id, name, kind, envStale }) => ({ id, name, kind, envStale: !!envStale })),
+    [workspaces]
+  );
   const [createOpen, setCreateOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<null | 'settings' | 'endpoints' | 'notifications'>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
@@ -385,6 +392,9 @@ export function App() {
   // running. TerminalPane reads this map to render the
   // restart-to-apply banner; clearing happens on Restart or Dismiss.
   const [restartBannerIds, setRestartBannerIds] = useState<Set<string>>(new Set());
+  const [envDismissed, setEnvDismissed] = useState<Set<string>>(new Set());
+  const [restartSessionsReq, setRestartSessionsReq] = useState<{ workspaceId: string; token: number } | null>(null);
+  const [startPrompt, setStartPrompt] = useState<{ name: string; resolve: (c: StartChoice) => void } | null>(null);
   const [summaries, setSummaries] = useState<
     Record<string, WorkspaceObservabilitySummary | null>
   >({});
@@ -883,7 +893,14 @@ export function App() {
       setUiPrefs(cfg.uiPrefs);
     });
     const t = setInterval(refresh, 5000);
-    return () => clearInterval(t);
+    const offVault = window.api.vault.onChanged(() => {
+      setEnvDismissed(clearOnVaultChange);
+      refresh();
+    });
+    return () => {
+      clearInterval(t);
+      offVault();
+    };
   }, [apiReady]);
 
   // Poll fleet-wide rolling-window token spend for the plan-usage bar. Separate
@@ -1293,7 +1310,23 @@ export function App() {
     // verdict pulls the image and only returns true for a stopped container —
     // running/paused ones refresh via the explicit restart-to-apply banner.
     if (submit.kind === 'container') {
-      const current = workspaces.find((w) => w.id === id);
+      // Re-listed: the vault edits above may have changed envStale.
+      const current = ((await window.api.workspace.list()) as WorkspaceSummary[]).find((w) => w.id === id);
+      if (current?.containerId && startAction(current) === 'prompt') {
+        const choice = await askStart(submit.name);
+        if (choice === null) {
+          setStatus(null);
+          return;
+        }
+        if (choice === 'recreate') {
+          setStatus('Recreating with the current vault env…');
+          await applyContainerEdit(makeLifecycleApi(), { id, containerId: current.containerId }, (m) => setStatus(m));
+          pushToast('Workspace recreated with the current vault env.', 'Recreated', 4000, 'ok');
+          focusWorkspaceWhenWarm(id);
+          refresh();
+          return;
+        }
+      }
       setStatus(`Checking ${submit.name} image…`);
       const stale = await window.api.workspace.resumeImageStale(id, ({ message }) =>
         setStatus(message)
@@ -1469,6 +1502,31 @@ export function App() {
     });
   };
 
+  const askStart = (name: string): Promise<StartChoice> =>
+    new Promise((resolve) => setStartPrompt({ name, resolve }));
+
+  const restartSessions = (workspaceId: string): void => {
+    setRestartSessionsReq((prev) => ({ workspaceId, token: (prev?.token ?? 0) + 1 }));
+  };
+
+  /** Recreate a container workspace (or respawn a live local one's sessions). */
+  const applyEnv = async (workspaceId: string): Promise<void> => {
+    const w = workspacesRef.current.find((x) => x.id === workspaceId);
+    if (!w) return;
+    if (w.kind === 'local') restartSessions(w.id);
+    else if (w.kind === 'container' && w.containerId) await restartFromBanner(w.id, w.containerId);
+  };
+
+  /** Chip Start/Resume: a stale stopped container asks before starting. */
+  const startWorkspace = async (w: WorkspaceSummary): Promise<void> => {
+    if (startAction(w) === 'prompt' && w.containerId) {
+      const choice = await askStart(w.name);
+      if (choice === 'recreate') return restartFromBanner(w.id, w.containerId);
+      if (choice === null) return;
+    }
+    await window.api.workspace.start(w.id);
+  };
+
   // Union of waiting claude UUIDs across all workspaces — for the Sessions list.
   // Peer-status (#286) is authoritative: it extends waiting to all prompt kinds
   // and backends (the hook set was container/AskUserQuestion-only) and clears a
@@ -1527,6 +1585,8 @@ export function App() {
         onCloneWorkspace={(w) => openCloneFrom(w)}
         onDeleteWorkspace={(w) => setDeleteTargetId(w.id)}
         onRefresh={refresh}
+        onStart={startWorkspace}
+        onRecreate={(w) => (w.containerId ? restartFromBanner(w.id, w.containerId) : Promise.resolve())}
         onReorderWorkspace={handleReorderWorkspaces}
         onRenameRemote={(w) => setRenameRemoteId(w.id)}
         waitingByWorkspace={waitingByWorkspaceFlag}
@@ -1666,9 +1726,13 @@ export function App() {
                     activeTabFreshByWorkspace[w.id] ?? false
                   )}
                   inbound={inboundByWorkspace[w.id] ?? null}
-                  restartBanner={restartBannerIds.has(w.id)}
+                  restartBanner={recreateBanner(w, restartBannerIds, envDismissed)}
                   onRestartFromBanner={() => restartFromBanner(w.id, w.containerId!)}
-                  onDismissBanner={() => dismissBanner(w.id)}
+                  onDismissBanner={() => {
+                    if (restartBannerIds.has(w.id)) dismissBanner(w.id);
+                    else setEnvDismissed((prev) => dismissEnv(prev, w.id));
+                  }}
+                  restartSessionsToken={restartSessionsReq?.workspaceId === w.id ? restartSessionsReq.token : null}
                   onResume={async () => {
                     await window.api.workspace.start(w.id);
                     refresh();
@@ -1829,6 +1893,7 @@ export function App() {
           initialTab={settingsTab}
           names={workspaceNames}
           workspaces={vaultWorkspaces}
+          onApplyEnv={applyEnv}
           onClose={() => setSettingsTab(null)}
           onSaved={(cfg) => {
             setSharedDir(cfg.sharedDir);
@@ -1838,6 +1903,15 @@ export function App() {
               setUiPrefs(c.uiPrefs);
             });
             refresh();
+          }}
+        />
+      )}
+      {startPrompt && (
+        <EnvStaleStartDialog
+          name={startPrompt.name}
+          onChoose={(c) => {
+            startPrompt.resolve(c);
+            setStartPrompt(null);
           }}
         />
       )}

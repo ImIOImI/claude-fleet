@@ -2249,6 +2249,19 @@ label.setting-title { display: block; cursor: pointer; }
 .ws-chip-menu button.danger { color: var(--danger); }
 .ws-chip-menu button.danger svg { color: var(--danger); }
 .ws-chip-menu button.danger:hover { background: rgba(239, 77, 77, 0.12); }
+.ws-chip-menu-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 240px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  white-space: normal;
+}
+.ws-chip-menu-confirm-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.ws-chip-menu .ws-chip-menu-confirm-actions button { padding: 4px 10px; }
+.ws-chip-menu .ws-chip-menu-confirm-actions button.go { color: var(--ok); border: 1px solid var(--c2-soft); background: var(--c2-tint); }
 .ws-chip-menu-divider {
   height: 1px;
   background: var(--rule);
@@ -3020,7 +3033,8 @@ label.setting-title { display: block; cursor: pointer; }
   color: var(--ink);
   font-size: 12px;
 }
-.restart-banner-text { flex: 1; }
+.restart-banner-text { flex: 1; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.restart-banner-note { color: var(--ink-2); }
 .restart-banner-btn { padding: 4px 12px; font-size: 12px; }
 .restart-banner-dismiss {
   background: none;
@@ -3876,6 +3890,7 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
 .vault-spacer { flex: 1; }
 .vault-publish { align-self: flex-start; margin-top: 4px; background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 3px 6px; font: inherit; font-size: 12px; }
 .vault-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 8px 8px; padding: 6px 10px; border: 1px solid color-mix(in oklch, var(--danger) 40%, var(--rule)); border-radius: var(--r-md); font-size: 12px; color: var(--ink); }
+.vault-line-confirm { flex-basis: 100%; margin: 4px 0 4px 128px; }
 .vault-confirm > span { flex: 1; }
 .vault-form .vault-confirm { margin: 0; }
 .vault-form { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--bg-1); margin: 0 8px 8px; }

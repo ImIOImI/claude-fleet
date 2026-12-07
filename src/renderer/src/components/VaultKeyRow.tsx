@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FLEET_KEYS } from '../../../preload/fleetKeys';
 import type { VaultEntry, VaultLine } from '../../../preload/vaultTypes';
-import { pendingLabel, publishableWorkspaces } from '../vaultView';
+import { applyEnvLabel, pendingLabel, publishableWorkspaces, removeLineWarning } from '../vaultView';
 import { IconEye, IconEyeOff, RevealRing } from './RevealIcons';
 import { createSecretRevealer, REVEAL_SECONDS, type RevealState } from './secretReveal';
 import { VaultKeyForm, type VaultKeySubmit } from './VaultKeyForm';
@@ -27,6 +27,8 @@ export interface VaultKeyRowProps {
   onDeleteKey?: () => Promise<void>;
   onSetLine: (workspaceId: string, line: LineEdit) => Promise<void>;
   onRemoveLine: (workspaceId: string) => Promise<void>;
+  /** Present: a pending line offers Recreate now / Restart instead of a badge. */
+  onApplyEnv?: (workspaceId: string) => Promise<void>;
 }
 
 const ROOT_SLOT = '';
@@ -110,6 +112,7 @@ export function VaultKeyRow(p: VaultKeyRowProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [overriding, setOverriding] = useState<string | null>(null);
   const [overrideValue, setOverrideValue] = useState('');
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { reveals, toggle, hideAll } = useReveals(entry, p.reveal);
 
@@ -157,6 +160,9 @@ export function VaultKeyRow(p: VaultKeyRowProps) {
   const renderLine = (line: VaultLine) => {
     const ws = line.workspaceId;
     const pending = line.pending ? pendingLabel(p.kinds[ws]) : null;
+    const applyLabel = line.pending && p.onApplyEnv ? applyEnvLabel(p.kinds[ws]) : null;
+    const wsName = p.names[ws] ?? ws;
+    const removeWarning = removeLineWarning(entry, wsName);
     return (
       <div className="vault-line" key={ws}>
         <span className="vault-line-ws" title={ws}>{p.names[ws] ?? ws}</span>
@@ -201,17 +207,45 @@ export function VaultKeyRow(p: VaultKeyRowProps) {
             </button>
           </>
         )}
-        {pending && <span className="vault-pending">{pending}</span>}
+        {applyLabel ? (
+          <button
+            type="button"
+            className="btn-mini primary"
+            title={p.kinds[ws] === 'container' ? 'Rebuild the container with the current vault env; /workspace, /shared and .claude are kept' : 'Respawn every open session with resume'}
+            onClick={() => void run(() => p.onApplyEnv!(ws))}
+            disabled={busy}
+          >
+            {applyLabel}
+          </button>
+        ) : (
+          pending && <span className="vault-pending">{pending}</span>
+        )}
         <button
           type="button"
           className="vault-icon-btn"
-          aria-label={`Unpublish ${entry.key} from ${p.names[ws] ?? ws}`}
+          aria-label={`Unpublish ${entry.key} from ${wsName}`}
           title="Unpublish from this workspace"
-          onClick={() => void run(() => p.onRemoveLine(ws))}
+          onClick={() => (removeWarning ? setConfirmRemove(ws) : void run(() => p.onRemoveLine(ws)))}
           disabled={locked}
         >
           ✕
         </button>
+        {confirmRemove === ws && removeWarning && (
+          <div className="vault-confirm vault-line-confirm" role="group" aria-label={`Confirm unpublishing ${entry.key} from ${wsName}`}>
+            <span>{removeWarning}</span>
+            <button
+              type="button"
+              className="btn-mini danger"
+              onClick={() => void run(() => p.onRemoveLine(ws)).then((ok) => ok && setConfirmRemove(null))}
+              disabled={locked}
+            >
+              Unpublish
+            </button>
+            <button type="button" className="btn-mini" onClick={() => setConfirmRemove(null)} disabled={busy}>
+              Cancel
+            </button>
+          </div>
+        )}
         {overriding === ws && (
           <form
             className="vault-line-form"

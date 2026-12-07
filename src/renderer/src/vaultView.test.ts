@@ -87,5 +87,16 @@ describe('vaultView', () => {
     expect(v.pendingLabel('container')).toBe('recreate to apply');
     expect(v.pendingLabel('local')).toBe('restart to apply');
     expect(v.pendingLabel('remote')).toBeNull();
+    expect(v.applyEnvLabel('container')).toBe('Recreate now');
+    expect(v.applyEnvLabel('local')).toBe('Restart');
+    expect(v.applyEnvLabel('remote')).toBeNull();
+    expect(v.applyEnvLabel(undefined)).toBeNull();
+  });
+
+  it('removeLineWarning only when the key has a root value to not fall back to', () => {
+    expect(v.removeLineWarning(e('GH_TOKEN', { root: { set: true } }), 'dev')).toBe(
+      "dev loses GH_TOKEN; it won't fall back to the root value."
+    );
+    expect(v.removeLineWarning(e('GH_TOKEN', { root: { set: false } }), 'dev')).toBeNull();
   });
 });
