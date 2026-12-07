@@ -11,6 +11,7 @@ function setup() {
   const pending = new Set<string>();
   const pendingCalls: string[] = [];
   const putKeyCalls: { key: string; secret: boolean }[] = [];
+  let changed = 0;
   const kinds: Record<string, VaultWorkspaceKind> = {};
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const ipc = { handle: (ch: string, fn: (...args: unknown[]) => unknown) => void handlers.set(ch, fn) };
@@ -53,12 +54,13 @@ function setup() {
       return pending.has(ws);
     },
     // default: an ordinary known workspace; tests pin 'remote' or null (no manifest yet) explicitly.
-    workspaceKind: async (ws) => (ws in kinds ? kinds[ws] : 'container')
+    workspaceKind: async (ws) => (ws in kinds ? kinds[ws] : 'container'),
+    changed: () => void changed++
   };
 
   registerVaultIpc(ipc, deps);
   const call = (ch: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(ch)!({}, ...args));
-  return { handlers, call, pending, pendingCalls, kinds, putKeyCalls, setStore: (next: Store) => { store = next; } };
+  return { handlers, call, pending, pendingCalls, kinds, putKeyCalls, changes: () => changed, setStore: (next: Store) => { store = next; } };
 }
 
 const CHANNELS = [
@@ -128,6 +130,29 @@ describe('vault:* IPC', () => {
     await call('vault:putKey', { key: 'A', secret: false, tags: [], rootValue: 'root-val' });
     await expect(call('vault:applyWorkspaceEdits', '01HNEW', [{ key: 'A', op: 'inherit' }])).resolves.toBeUndefined();
     await expect(call('vault:copyWorkspace', '01HNEW', '01HNEW2')).resolves.toBeUndefined();
+  });
+
+  it('signals a change after every successful mutation, never after a read or a refused write', async () => {
+    const { call, changes, kinds } = setup();
+    kinds['01HREMOTE'] = 'remote';
+    const mutations: [string, ...unknown[]][] = [
+      ['vault:putKey', { key: 'A', secret: false, tags: [], rootValue: 'r' }],
+      ['vault:setLine', 'A', '01HW1', { mode: 'override', value: 'v' }],
+      ['vault:removeLine', 'A', '01HW1'],
+      ['vault:copyWorkspace', '01HW1', '01HW2'],
+      ['vault:applyWorkspaceEdits', '01HW1', [{ key: 'A', op: 'inherit' }]],
+      ['vault:deleteAllForWorkspace', '01HW1'],
+      ['vault:renameKey', 'A', 'B'],
+      ['vault:deleteKey', 'B']
+    ];
+    for (const [i, [ch, ...args]] of mutations.entries()) {
+      await call(ch, ...args);
+      expect(changes(), ch).toBe(i + 1);
+    }
+    await call('vault:list');
+    await call('vault:available');
+    await expect(call('vault:setLine', 'A', '01HREMOTE', { mode: 'inherit' })).rejects.toThrow();
+    expect(changes()).toBe(mutations.length);
   });
 
   it('reports pending lines', async () => {

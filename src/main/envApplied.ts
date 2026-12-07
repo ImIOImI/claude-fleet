@@ -44,3 +44,30 @@ export async function isEnvPending(
   if ((await d.kind(ws)) === 'local' && !(await d.localLive(ws))) return false;
   return h !== envHash(await d.current(ws));
 }
+
+type StaleCandidate = {
+  id: string;
+  kind?: 'container' | 'local' | 'remote';
+  state: 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
+};
+
+/** Copies of `list` with `envStale`. A deleted container is recreated on resume
+ *  anyway, and an unreachable one can't be acted on, so neither is stale. */
+export async function withEnvStale<W extends StaleCandidate>(
+  list: W[],
+  d: { applied: (ws: string) => Promise<string | null>; current: (ws: string) => Promise<Record<string, string>> }
+): Promise<(W & { envStale: boolean })[]> {
+  return Promise.all(
+    list.map(async (w) => {
+      const kind = w.kind ?? 'container';
+      const eligible = kind !== 'remote' && (w.state === 'running' || w.state === 'paused' || (w.state === 'stopped' && kind === 'container'));
+      const envStale = eligible && (await isEnvPending(w.id, {
+        kind: async () => kind,
+        localLive: async () => true,
+        applied: d.applied,
+        current: d.current
+      }));
+      return { ...w, envStale };
+    })
+  );
+}

@@ -92,7 +92,7 @@ import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
-import { isEnvPending, readEnvApplied } from './envApplied.js';
+import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
 import { readGithubClientId, registerGithubClientIdIpc, type GithubClientIdDeps } from './githubClientIdIpc.js';
@@ -1393,7 +1393,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       all.filter((w) => w.state === 'running' && w.kind === 'container').map((w) => w.id)
     );
     mockPorts?.reconcile(all.filter((w) => w.state === 'running').map((w) => w.id));
-    return all;
+    return withEnvStale(all, { applied: readEnvApplied, current: vault.resolveWorkspaceEnv });
   });
 
   ipcMain.handle(
@@ -2280,7 +2280,14 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       applied: readEnvApplied,
       current: vault.resolveWorkspaceEnv
     }),
-    workspaceKind: vaultWorkspaceKind
+    workspaceKind: vaultWorkspaceKind,
+    changed: () => {
+      invalidateWorkspaceList();
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isDestroyed() || w.webContents.isDestroyed()) continue;
+        try { w.webContents.send('vault:changed'); } catch { /* mid-teardown */ }
+      }
+    }
   }, (write) => patChanged(write));
   registerVaultIpc(ipcMain, vaultIpcDeps);
 

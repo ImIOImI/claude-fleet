@@ -24,6 +24,8 @@ export interface VaultIpcDeps {
   pendingFor(ws: string): Promise<boolean>;
   /** Manifest `kind`, or null when no manifest exists yet (mid-`workspace:create`). */
   workspaceKind(ws: string): Promise<VaultWorkspaceKind>;
+  /** After a successful write: any workspace's `envStale` may have flipped. */
+  changed(): void;
 }
 
 /** Manifest kind, else (mock mode, where seeded workspaces have no manifest)
@@ -122,6 +124,11 @@ async function toVaultEntry(deps: ToEntryDeps, e: ModelEntry): Promise<VaultEntr
 }
 
 export function registerVaultIpc(ipc: IpcHandleLike, deps: VaultIpcDeps): void {
+  const mutated = async (write: Promise<void>): Promise<void> => {
+    await write;
+    deps.changed();
+  };
+
   ipc.handle('vault:available', () => deps.isVaultAvailable());
 
   ipc.handle('vault:list', async () => {
@@ -160,18 +167,18 @@ export function registerVaultIpc(ipc: IpcHandleLike, deps: VaultIpcDeps): void {
       throw new Error('vault root value must be a string or null');
     }
     const secret = FLEET_KEYS.find((k) => k.key === a.key)?.secret ?? a.secret;
-    return deps.putKey({ key: a.key, secret, tags: a.tags as string[], rootValue: a.rootValue as string | null | undefined });
+    return mutated(deps.putKey({ key: a.key, secret, tags: a.tags as string[], rootValue: a.rootValue as string | null | undefined }));
   });
 
   ipc.handle('vault:renameKey', (_e, key: unknown, next: unknown) => {
     assertKey(key);
     assertKey(next);
-    return deps.renameKey(key, next);
+    return mutated(deps.renameKey(key, next));
   });
 
   ipc.handle('vault:deleteKey', (_e, key: unknown) => {
     assertKey(key);
-    return deps.deleteKey(key);
+    return mutated(deps.deleteKey(key));
   });
 
   ipc.handle('vault:setLine', async (_e, key: unknown, ws: unknown, line: unknown) => {
@@ -179,31 +186,31 @@ export function registerVaultIpc(ipc: IpcHandleLike, deps: VaultIpcDeps): void {
     assertRendererWorkspaceId(ws);
     assertLineShape(line);
     assertWritableKind(await deps.workspaceKind(ws), false);
-    return deps.setLine(key, ws, line);
+    return mutated(deps.setLine(key, ws, line));
   });
 
   ipc.handle('vault:removeLine', (_e, key: unknown, ws: unknown) => {
     assertKey(key);
     assertRendererWorkspaceId(ws);
-    return deps.removeLine(key, ws);
+    return mutated(deps.removeLine(key, ws));
   });
 
   ipc.handle('vault:copyWorkspace', async (_e, from: unknown, to: unknown) => {
     assertRendererWorkspaceId(from);
     assertRendererWorkspaceId(to);
     assertWritableKind(await deps.workspaceKind(to), true);
-    return deps.copyWorkspace(from, to);
+    return mutated(deps.copyWorkspace(from, to));
   });
 
   ipc.handle('vault:applyWorkspaceEdits', async (_e, ws: unknown, edits: unknown) => {
     assertRendererWorkspaceId(ws);
     assertEdits(edits);
     assertWritableKind(await deps.workspaceKind(ws), true);
-    return deps.applyWorkspaceEdits(ws, edits);
+    return mutated(deps.applyWorkspaceEdits(ws, edits));
   });
 
   ipc.handle('vault:deleteAllForWorkspace', (_e, ws: unknown) => {
     assertRendererWorkspaceId(ws);
-    return deps.deleteAllForWorkspace(ws);
+    return mutated(deps.deleteAllForWorkspace(ws));
   });
 }
