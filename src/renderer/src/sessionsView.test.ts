@@ -4,6 +4,9 @@ import type { SessionListItem } from '../../preload';
 import {
   sessionsForScope,
   filterSessions,
+  fuzzyIncludes,
+  tagPopoverRows,
+  withinOneEdit,
   partitionByOpen,
   orderByRecencyBucket,
   splitHeadless,
@@ -460,5 +463,43 @@ describe('filterByOwner / hasRemoteRows', () => {
     expect(hasRemoteRows([])).toBe(false);
     expect(hasRemoteRows([{ origin: 'local' } as never, { origin: undefined } as never])).toBe(false);
     expect(hasRemoteRows([{ origin: R } as never])).toBe(true);
+  });
+});
+
+describe('fuzzyIncludes', () => {
+  it('matches substrings first, then tokens within one edit', () => {
+    expect(fuzzyIncludes(['Fix the broker hang'], 'broker h')).toBe(true);
+    expect(fuzzyIncludes(['Fix the broker hang'], 'borker')).toBe(true);
+    expect(fuzzyIncludes(['Fix the broker hang'], 'brokr hang')).toBe(true);
+    expect(fuzzyIncludes(['Fix the broker hang'], 'brakes')).toBe(false);
+    expect(fuzzyIncludes(['transcript-search'], 'trnascirpt')).toBe(false);
+    expect(fuzzyIncludes(['transcript-search'], 'transcirpt')).toBe(true);
+  });
+
+  it('requires short tokens as substrings and every token to match', () => {
+    expect(fuzzyIncludes(['pty gate'], 'ptx')).toBe(false);
+    expect(fuzzyIncludes(['pty gate', 'ws-a'], 'pty gtae')).toBe(true);
+    expect(fuzzyIncludes(['pty gate'], 'pty nope')).toBe(false);
+  });
+});
+
+describe('withinOneEdit', () => {
+  it('accepts one insert, delete, substitution or adjacent swap', () => {
+    expect(withinOneEdit('broker', 'brokers')).toBe(true);
+    expect(withinOneEdit('broker', 'broer')).toBe(true);
+    expect(withinOneEdit('broker', 'brokar')).toBe(true);
+    expect(withinOneEdit('broker', 'borker')).toBe(true);
+    expect(withinOneEdit('broker', 'bokrer')).toBe(false);
+  });
+});
+
+describe('tagPopoverRows', () => {
+  const counts: Array<[string, number]> = [['mcp', 9], ['pty', 5], ['docker', 3], ['vault', 1]];
+  it('puts selected tags apart and keeps the rest most-used first', () => {
+    expect(tagPopoverRows(counts, ['vault'], '')).toEqual({ selected: [['vault', 1]], rest: [['mcp', 9], ['pty', 5], ['docker', 3]] });
+  });
+  it('narrows by query and caps the total', () => {
+    expect(tagPopoverRows(counts, [], 'dokcer').rest).toEqual([['docker', 3]]);
+    expect(tagPopoverRows(counts, ['vault'], '', 2).rest).toEqual([['mcp', 9]]);
   });
 });

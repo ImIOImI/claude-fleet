@@ -53,18 +53,43 @@ export function filterSessions<T extends SessionFilterable>(
   query: string,
   activeTags: readonly string[]
 ): T[] {
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   return items.filter((s) => {
     if (activeTags.length > 0 && !activeTags.some((t) => s.tags.includes(t))) return false;
     if (!q) return true;
     const title = s.userSetName || s.aiTitle || s.firstUserMessage || '';
-    return (
-      s.id === query.trim() ||
-      title.toLowerCase().includes(q) ||
-      s.workspaceName.toLowerCase().includes(q) ||
-      s.tags.some((t) => t.toLowerCase().includes(q))
-    );
+    return s.id === q || fuzzyIncludes([title, s.workspaceName, ...s.tags], q);
   });
+}
+
+const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Damerau-Levenshtein distance ≤ 1 (one insert, delete, substitute or adjacent swap). */
+export function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  let i = 0;
+  while (i < la && i < lb && a[i] === b[i]) i++;
+  if (la === lb) {
+    if (a.slice(i + 1) === b.slice(i + 1)) return true;
+    return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+  }
+  return la > lb ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+/** Case-insensitive substring over `fields`, else every query token of 4+ chars
+ *  within one edit of some word (shorter tokens must appear as substrings). */
+export function fuzzyIncludes(fields: readonly string[], query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const lower = fields.map((f) => f.toLowerCase());
+  if (lower.some((f) => f.includes(q))) return true;
+  const pool = lower.flatMap(words);
+  return words(q).every((t) =>
+    t.length < 4 ? lower.some((f) => f.includes(t)) : pool.some((w) => w.includes(t) || withinOneEdit(t, w))
+  );
 }
 
 /** Split into open (id ∈ openIds) and recent, preserving input order —
@@ -125,6 +150,21 @@ export function tagCounts(items: ReadonlyArray<{ tags: string[] }>): Array<[stri
   const c = new Map<string, number>();
   for (const s of items) for (const t of s.tags) c.set(t, (c.get(t) ?? 0) + 1);
   return [...c.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+}
+
+/** Tag popover rows: selected tags (in selection order) apart, then the rest most-used
+ *  first, narrowed by a typo-tolerant query and capped at `cap` rows overall. */
+export function tagPopoverRows(
+  counts: ReadonlyArray<[string, number]>,
+  selected: readonly string[],
+  query: string,
+  cap = 40
+): { selected: Array<[string, number]>; rest: Array<[string, number]> } {
+  const byTag = new Map(counts);
+  const sel = selected.map((t): [string, number] => [t, byTag.get(t) ?? 0]);
+  const chosen = new Set(selected);
+  const rest = counts.filter(([t]) => !chosen.has(t) && fuzzyIncludes([t], query));
+  return { selected: sel, rest: rest.slice(0, Math.max(0, cap - sel.length)) };
 }
 
 /** Display-prefs trim for the Recent group (uiPrefs.maxSessions /
