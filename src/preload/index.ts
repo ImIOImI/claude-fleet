@@ -1107,6 +1107,16 @@ const api = {
       return () => ipcRenderer.removeListener(channel, handler);
     }
   },
+  tabs: {
+    /** Fire-and-forget: the side rail's open tabs + status, for the list_tabs MCP tool. */
+    report: (payload: {
+      selectedWorkspaceId: string | null;
+      workspaces: Array<{
+        workspaceId: string;
+        tabs: Array<{ tabId: string; claudeSessionId: string | null; status: 'waiting' | 'busy' | 'idle'; active: boolean }>;
+      }>;
+    }): void => ipcRenderer.send('tabs:report', payload)
+  },
   perf: {
     status: (): Promise<PerfStatusPayload> => ipcRenderer.invoke('perf:status'),
     /** Fire-and-forget latency sample batch (perf Phase 2). */

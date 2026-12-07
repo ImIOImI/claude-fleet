@@ -115,6 +115,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
         'search_transcripts',
         'list_errors',
         'session_summary',
+        'list_tabs',
         'query',
         'committee_pause',
         'committee_unpause',
