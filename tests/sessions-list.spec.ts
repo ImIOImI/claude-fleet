@@ -161,7 +161,7 @@ test('Sessions table: list reflects the seeded transcript; rename + delete round
     await expect(window.getByRole('button', { name: 'Refresh sessions' })).toHaveCount(0);
 
     // The # popover lists the session's tags and adds a chip.
-    await window.getByRole('button', { name: 'Tags' }).click();
+    await window.getByRole('button', { name: 'Tags', exact: true }).click();
     await window.locator('.tag-popover').getByText('e2e-tag').click();
     await expect(window.locator('.sessions-tag-chips')).toContainText('e2e-tag');
     await window.keyboard.press('Escape');
