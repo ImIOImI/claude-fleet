@@ -27,6 +27,8 @@ const W0S1 = { workspaceArg: 0, sessionArg: 1 } as const;
 const CHANNEL_CONTEXT: Record<string, { workspaceArg?: number; sessionArg?: number }> = {
   'sessions:read': W0,
   'sessions:list': W0,
+  'sessions:chapters': { sessionArg: 0 },
+  'history:context': { sessionArg: 0 },
   'sessions:write': W0,
   'sessions:resume': W0,
   'sessions:delete': W0S1,

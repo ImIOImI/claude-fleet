@@ -86,6 +86,22 @@ export interface SessionInventory {
  * computes the display title as `userSetName ?? aiTitle ?? firstUserMessage
  * ?? '(untitled)'`.
  */
+export interface SessionChapter {
+  fromTs: number | null;
+  toTs: number | null;
+  summary: string;
+  tags: string[];
+  model: string | null;
+  generatedAt: number;
+}
+
+export interface ContextMessage {
+  role: 'user' | 'assistant';
+  ts: number;
+  text: string;
+  isMatch: boolean;
+}
+
 export interface SessionListItem {
   id: string;
   workspaceId: string;
@@ -105,6 +121,10 @@ export interface SessionListItem {
   headless: boolean;
   /** A background knowledge-capture fork (#483), not a terminal tab. */
   capture: boolean;
+  /** Distinct summary chapters; absent on remote rows (none there). */
+  chapterCount?: number;
+  /** Newest chapter's generation time (epoch ms); null/absent when none. */
+  lastSummaryAt?: number | null;
   /** Absent or 'local' for this desktop's rows; a remote workspace id otherwise. */
   origin?: string;
   /** Remote rows: who started the session (remote-workspaces (f)); null when the host has no owner for it. */
@@ -522,6 +542,8 @@ const api = {
     }
   },
   sessions: {
+    /** A local session's summary chapters, de-duplicated by window, oldest first. */
+    chapters: (sessionId: string): Promise<SessionChapter[]> => ipcRenderer.invoke('sessions:chapters', sessionId),
     read: (workspaceId: string): Promise<SessionInventory> =>
       ipcRenderer.invoke('sessions:read', workspaceId),
     write: (workspaceId: string, inventory: SessionInventory): Promise<void> =>
@@ -553,7 +575,10 @@ const api = {
   history: {
     /** Transcript search, local plus the remotes in scope, merged by score. */
     search: (query: string, opts: { scope: 'all' | string; limit?: number }): Promise<FederatedSearchResult> =>
-      ipcRenderer.invoke('history:search', query, opts)
+      ipcRenderer.invoke('history:search', query, opts),
+    /** Text messages around a local turn result at `ts` (before/after default 2, max 5). */
+    context: (sessionId: string, ts: number, opts?: { before?: number; after?: number }): Promise<ContextMessage[]> =>
+      ipcRenderer.invoke('history:context', sessionId, ts, opts)
   },
   fs: {
     isDirectory: (path: string): Promise<boolean> => ipcRenderer.invoke('fs:isDirectory', path),
