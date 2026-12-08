@@ -4,7 +4,7 @@
 # this runs. PATH/GOTOOLCHAIN are set by the Dockerfile ENV.
 set -euo pipefail
 source "$(dirname "$0")/_arch.sh"
-V="${GO_VERSION:-1.23.5}"
+V="${GO_VERSION:-1.27.4}"
 tmp="$(mktemp -d)"
 curl -fsSL "https://go.dev/dl/go${V}.linux-${ARCH_DEB}.tar.gz" | tar -xz -C "$tmp"
 rm -rf /usr/local/go

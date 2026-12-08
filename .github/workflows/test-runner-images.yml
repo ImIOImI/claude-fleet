@@ -147,6 +147,9 @@ jobs:
           tags: claude-fleet/runner-devops:test
           cache-from: type=gha,scope=devops-amd64
 
+      - name: Check Go on devops image
+        run: docker run --rm --entrypoint go claude-fleet/runner-devops:test version
+
       - name: Build dev (amd64) FROM local base
         uses: docker/build-push-action@v5
         with:

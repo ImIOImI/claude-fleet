@@ -18,6 +18,7 @@ doppler: 3.76.0       # Doppler CLI (secrets manager)
 argocd: 3.4.5         # Argo CD CLI
 argo_workflows: 4.0.7 # Argo Workflows CLI (`argo`)
 argo_rollouts: 1.9.0  # Argo Rollouts kubectl plugin
+go: 1.27.4            # Go — official tarball into /usr/local/go (devops + dev)
 
 # These track the tool's own latest-release installer (robust, self-updating).
 # Set a concrete version here + teach the script to honor it if you need to pin.
@@ -29,7 +30,6 @@ kustomize: latest
 helm: latest
 
 # Dev image toolchains (docker/dev/Dockerfile).
-go: 1.23.5            # Go — official tarball into /usr/local/go
 rust: 1.84.0          # Rust — rustup toolchain (cargo/rustc/clippy)
 uv: 0.5.14            # uv — fast Python package/venv manager
 
