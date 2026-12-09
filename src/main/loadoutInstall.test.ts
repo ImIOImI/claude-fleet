@@ -48,6 +48,25 @@ describe('ensureAndInstall', () => {
     expect(installed).toEqual([]);
   });
 
+  it('a forced reinstall with no source re-pulls latest from the recorded provenance source', async () => {
+    await mkdir(loadoutDir('seen'), { recursive: true });
+    await writeFile(join(loadoutDir('seen'), 'loadout.md'), '---\ntitle: x\n---\n');
+    const src = await import('./loadoutSources.js');
+    (src.provenanceFor as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ source: 'ghcr.io/o/r', version: '2.0.0' });
+    const r = await ensureAndInstall('ws1', 'seen', { force: true });
+    expect(r).toEqual({ status: 'installed' });
+    expect(downloads).toEqual([{ source: 'ghcr.io/o/r', id: 'seen', version: undefined }]);
+    expect(installed).toEqual(['seen']);
+  });
+
+  it('a forced reinstall of a locally-authored loadout (no provenance, no source) reinstalls the local copy', async () => {
+    await mkdir(loadoutDir('mine'), { recursive: true });
+    await writeFile(join(loadoutDir('mine'), 'loadout.md'), '---\ntitle: mine\n---\n');
+    await ensureAndInstall('ws1', 'mine', { force: true });
+    expect(downloads).toEqual([]);
+    expect(installed).toEqual(['mine']);
+  });
+
   it('asks for confirmation before overwriting a locally-authored loadout (present, no provenance)', async () => {
     await mkdir(loadoutDir('mine'), { recursive: true });
     await writeFile(join(loadoutDir('mine'), 'loadout.md'), '---\ntitle: mine\n---\n');

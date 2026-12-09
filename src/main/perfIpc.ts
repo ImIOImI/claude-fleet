@@ -47,6 +47,7 @@ const CHANNEL_CONTEXT: Record<string, { workspaceArg?: number; sessionArg?: numb
   'loadouts:install': W0,
   'loadouts:uninstall': W0,
   'loadouts:catalog': W0,
+  'loadouts:fileStatus': W0,
   'files:dropOsFiles': W0,
   'files:dropBytes': W0,
   'files:dropUrl': W0,

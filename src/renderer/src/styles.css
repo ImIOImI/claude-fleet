@@ -3436,6 +3436,13 @@ label.setting-title { display: block; cursor: pointer; }
 .tag-menu-item:hover { background: var(--bg-hover); }
 .tm-count { margin-left: auto; color: var(--ink-3); font-size: 10px; font-family: var(--font-mono); }
 .library-note { font-size: 11px; color: var(--ink-3); line-height: 1.4; padding: 2px; }
+.library-source-error {
+  display: flex; align-items: flex-start; gap: 8px; font-size: 11px; line-height: 1.4; color: var(--warn);
+  padding: 6px 8px; border: 1px solid color-mix(in oklch, var(--warn), var(--rule)); border-radius: var(--r-sm);
+  background: color-mix(in oklch, var(--warn) 8%, transparent);
+}
+.library-source-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.library-source-error code { font-family: var(--font-mono); }
 .library-cards { display: flex; flex-direction: column; gap: 9px; }
 
 .loadout-card {
@@ -3510,6 +3517,8 @@ label.setting-title { display: block; cursor: pointer; }
 .manifest .mf:last-child { border-bottom: none; }
 .manifest .mf .path { flex: 1; word-break: break-all; }
 .manifest .mf .badge-new { color: var(--ok); font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; }
+.manifest .mf .badge-new.same { color: var(--ink-3); }
+.manifest .mf .badge-new.warn { color: var(--warn); }
 .manifest .mf.exec { background: color-mix(in oklch, var(--warn), transparent 92%); }
 .manifest .mf .badge-run { color: var(--warn); font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; }
 .lr-instructions {

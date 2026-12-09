@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { WorkspaceSummary } from '../App';
 import { LoadoutReviewModal } from './LoadoutReviewModal';
 import { Markdown } from './Markdown';
+import { parseSourceError } from '../sourceErrors';
 
 type Entry = Awaited<ReturnType<typeof window.api.loadouts.catalog>>[number];
 
@@ -31,6 +32,8 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
   const [favOnly, setFavOnly] = useState(false);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [sourceErrors, setSourceErrors] = useState<Array<{ source: string; error: string }>>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
   // Per-card collapse — cards default expanded; the set holds collapsed ids,
   // persisted to localStorage (a pure UI preference, like the rail-collapse
   // state) so it survives restarts. The chevron toggles one card; the header
@@ -65,6 +68,8 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
     } catch {
       setEntries([]);
     }
+    // After the catalog: it is what refreshes each source's failure state.
+    setSourceErrors(await window.api.loadouts.sourceErrors().catch(() => []));
   }, [selectedWorkspace?.id]);
 
   useEffect(() => {
@@ -115,18 +120,38 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
       return next;
     });
 
-  const doInstall = async (e: Entry): Promise<void> => {
+  const runInstall = async (
+    e: Entry,
+    opts?: { source?: string; version?: string; force?: boolean }
+  ): Promise<void> => {
     if (!selectedWorkspace || !installable) return;
-    // A remote-only entry has no local copy yet: pass its source so main downloads it first.
-    const source = e.present ? undefined : e.sources[0];
-    await window.api.loadouts.install(selectedWorkspace.id, e.id, source ? { source, version: e.remoteVersion } : undefined);
-    onChanged();
-    onInstalled?.(selectedWorkspace.id);
+    setActionError(null);
+    try {
+      await window.api.loadouts.install(selectedWorkspace.id, e.id, opts);
+      onChanged();
+      onInstalled?.(selectedWorkspace.id);
+    } catch (err) {
+      setActionError(`${e.title}: ${parseSourceError(err).message}`);
+    }
     void reload();
   };
+  // A remote-only entry has no local copy yet: pass its source so main downloads it first.
+  const doInstall = (e: Entry): Promise<void> => {
+    const source = e.present ? undefined : e.sources[0];
+    return runInstall(e, source ? { source, version: e.remoteVersion } : undefined);
+  };
+  const doUpdate = (e: Entry): Promise<void> =>
+    runInstall(e, { source: e.sources[0], version: e.remoteVersion, force: true });
+  // No source: main re-pulls from the loadout's recorded download source, or reapplies a local one.
+  const doReinstall = (e: Entry): Promise<void> => runInstall(e, { force: true });
   const doUninstall = async (id: string): Promise<void> => {
     if (!selectedWorkspace) return;
-    await window.api.loadouts.uninstall(selectedWorkspace.id, id);
+    setActionError(null);
+    try {
+      await window.api.loadouts.uninstall(selectedWorkspace.id, id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
     onChanged();
     void reload();
   };
@@ -199,6 +224,25 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
 
       {note && <div className="library-note">{note}</div>}
 
+      {sourceErrors.map((f) => (
+        <div key={f.source} className="library-source-error" role="alert">
+          <span>
+            Can't read <code>{f.source}</code>: {parseSourceError(f.error).message}. Updates from it aren't shown.
+          </span>
+          <button type="button" className="btn btn-sm" onClick={() => onBrowse?.()}>
+            Fix source
+          </button>
+        </div>
+      ))}
+      {actionError && (
+        <div className="library-source-error" role="alert">
+          <span>{actionError}</span>
+          <button type="button" className="btn btn-sm" aria-label="Dismiss" onClick={() => setActionError(null)}>
+            ✕
+          </button>
+        </div>
+      )}
+
       {filtered.length > 1 && (
         <div className="library-bulk">
           <button
@@ -244,24 +288,14 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
                   {inst ? (
                     <>
                       <button className="btn installed btn-sm" onClick={() => setReviewId(e.id)}>
-                        ✓ Installed
+                        ✓ Installed{e.installedVersion ? ` v${e.installedVersion}` : ''}
                       </button>
-                      {e.updateAvailable && (
+                      {e.updateAvailable && e.sources[0] && (
                         <button
                           className="btn update btn-sm"
                           title={`Update to ${e.remoteVersion}`}
                           disabled={!installable}
-                          onClick={async () => {
-                            const source = e.sources[0];
-                            if (!source) return;
-                            await window.api.loadouts.install(selectedWorkspace!.id, e.id, {
-                              source,
-                              version: e.remoteVersion,
-                              force: true,
-                            });
-                            onChanged();
-                            void reload();
-                          }}
+                          onClick={() => void doUpdate(e)}
                         >
                           Update ↑
                         </button>
@@ -282,6 +316,16 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
                             }}
                           >
                             Review
+                          </button>
+                          <button
+                            disabled={!installable}
+                            title="Download the latest copy (if it came from a source) and reapply it"
+                            onClick={() => {
+                              setMenuId(null);
+                              void doReinstall(e);
+                            }}
+                          >
+                            Reinstall
                           </button>
                           <button
                             className="danger"
@@ -341,6 +385,7 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
           workspaceName={selectedWorkspace?.name ?? null}
           installable={installable}
           installed={installedIds.has(reviewId)}
+          installedVersion={entries.find((x) => x.id === reviewId)?.installedVersion}
           onClose={() => setReviewId(null)}
           onInstalled={() => {
             onChanged();

@@ -30,10 +30,26 @@ interface Props {
   /** Selected workspace is a warm container we can install into. */
   installable: boolean;
   installed: boolean;
+  installedVersion?: string;
   onClose: () => void;
   /** Called after a successful install (refresh + restart nudge upstream). */
   onInstalled: () => void;
   onUninstalled: () => void;
+}
+
+type FileState = 'new' | 'installed' | 'update' | 'conflict' | 'block';
+
+const FILE_BADGE: Record<FileState, { label: string; cls: string; title?: string }> = {
+  new: { label: 'new', cls: '' },
+  installed: { label: 'installed', cls: 'same' },
+  update: { label: 'update', cls: 'warn', title: 'Differs from this version; reinstalling overwrites it' },
+  conflict: { label: 'exists · skipped', cls: 'warn', title: 'A file this loadout did not write is in the way; install leaves it alone' },
+  block: { label: '+ block', cls: '' }
+};
+
+function FileBadge({ state }: { state?: FileState }) {
+  const b = FILE_BADGE[state ?? 'new'];
+  return <span className={`badge-new ${b.cls}`} title={b.title}>{b.label}</span>;
 }
 
 function depList(d: unknown[] | undefined): string[] {
@@ -47,6 +63,7 @@ export function LoadoutReviewModal({
   workspaceName,
   installable,
   installed,
+  installedVersion,
   onClose,
   onInstalled,
   onUninstalled
@@ -58,6 +75,7 @@ export function LoadoutReviewModal({
   const [autos, setAutos] = useState<LoadoutAutomationPreview[]>([]);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [allowHost, setAllowHost] = useState(false);
+  const [fileStates, setFileStates] = useState<Map<string, FileState>>(new Map());
 
   useEffect(() => {
     if (!workspaceId) { setAutos([]); return; }
@@ -71,6 +89,15 @@ export function LoadoutReviewModal({
   }, [workspaceId, loadoutId, allowHost]);
 
   useEffect(() => {
+    if (!workspaceId) { setFileStates(new Map()); return; }
+    let live = true;
+    window.api.loadouts.fileStatus(workspaceId, loadoutId).then((rows) => {
+      if (live) setFileStates(new Map(rows.map((r) => [r.path, r.state])));
+    }).catch(() => live && setFileStates(new Map()));
+    return () => { live = false; };
+  }, [workspaceId, loadoutId, installed]);
+
+  useEffect(() => {
     let live = true;
     window.api.loadouts
       .get(loadoutId)
@@ -81,12 +108,16 @@ export function LoadoutReviewModal({
     };
   }, [loadoutId]);
 
-  const install = async (): Promise<void> => {
+  const install = async (force = false): Promise<void> => {
     if (!workspaceId) return;
     setBusy(true);
     setError(null);
+    const opts = {
+      ...(autos.length ? { automations: [...ticked], allowHost } : {}),
+      ...(force ? { force: true } : {})
+    };
     try {
-      const res = (await window.api.loadouts.install(workspaceId, loadoutId, autos.length ? { automations: [...ticked], allowHost } : undefined)) as {
+      const res = (await window.api.loadouts.install(workspaceId, loadoutId, Object.keys(opts).length ? opts : undefined)) as {
         scripts?: { label: string; status: string }[];
       };
       onInstalled();
@@ -145,6 +176,9 @@ export function LoadoutReviewModal({
               <h2>
                 {detail.title}
                 {detail.version && <span className="lr-ver">v{detail.version}</span>}
+                {installed && installedVersion && installedVersion !== detail.version && (
+                  <span className="lr-ver">· installed v{installedVersion}</span>
+                )}
               </h2>
               {detail.tags.length > 0 && (
                 <div className="tags">
@@ -181,7 +215,7 @@ export function LoadoutReviewModal({
                   {detail.files.map((f) => (
                     <div className="mf" key={f}>
                       <span className="path">{f}</span>
-                      <span className="badge-new">{f === 'CLAUDE.md' ? '+ block' : 'new'}</span>
+                      <FileBadge state={fileStates.get(f)} />
                     </div>
                   ))}
                 </div>
@@ -292,15 +326,25 @@ export function LoadoutReviewModal({
                 Cancel
               </button>
               {installed ? (
-                <button className="btn danger" disabled={busy} onClick={uninstall}>
-                  Uninstall{workspaceName ? ` from ${workspaceName}` : ''}
-                </button>
+                <>
+                  <button className="btn danger" disabled={busy} onClick={uninstall}>
+                    Uninstall{workspaceName ? ` from ${workspaceName}` : ''}
+                  </button>
+                  <button
+                    className="btn primary"
+                    disabled={busy || !installable}
+                    title="Download the latest copy (if it came from a source) and reapply it"
+                    onClick={() => void install(true)}
+                  >
+                    Reinstall
+                  </button>
+                </>
               ) : (
                 <button
                   className="btn primary"
                   disabled={busy || !installable}
                   title={installable ? undefined : 'Select a running container workspace to install'}
-                  onClick={install}
+                  onClick={() => void install()}
                 >
                   {installable ? `Install${workspaceName ? ` into ${workspaceName}` : ''}` : 'Not installable here'}
                 </button>

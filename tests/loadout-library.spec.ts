@@ -42,6 +42,7 @@ test('Library: accordion lists starters, search filters, install + uninstall rou
 
     // Uninstall via the ⋮ menu → back to installable.
     await specCard.getByRole('button', { name: 'Loadout actions' }).click();
+    await expect(specCard.getByRole('button', { name: 'Reinstall' })).toBeVisible();
     await window.getByRole('button', { name: 'Uninstall' }).click();
     await expect(specCard.getByRole('button', { name: '+ Install' })).toBeVisible({ timeout: 5_000 });
   } finally {

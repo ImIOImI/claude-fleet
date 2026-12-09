@@ -170,33 +170,76 @@ export async function loadoutFileList(srcDir: string): Promise<string[]> {
   return out;
 }
 
+export type LoadoutFileState = 'new' | 'installed' | 'update' | 'conflict' | 'block';
+
+/**
+ * Per-file state of a loadout against a workspace, for the review's "Files
+ * written" list: absent → new; same bytes → installed; differs and owned by
+ * this loadout's install → update; differs and not owned → conflict (install
+ * skips it). CLAUDE.md is always a managed block.
+ */
+export async function loadoutFileStatus(
+  srcDir: string,
+  targetDir: string,
+  owned: string[]
+): Promise<{ path: string; state: LoadoutFileState }[]> {
+  const ownedSet = new Set(owned);
+  const out: { path: string; state: LoadoutFileState }[] = [];
+  for (const d of DROP_DIRS) {
+    for (const rel of await listFilesRec(join(srcDir, d))) {
+      const path = join('.claude', d, rel);
+      const have = await readFile(join(targetDir, path)).catch(() => null);
+      if (have === null) {
+        out.push({ path, state: 'new' });
+        continue;
+      }
+      const want = await readFile(join(srcDir, d, rel));
+      out.push({ path, state: have.equals(want) ? 'installed' : ownedSet.has(path) ? 'update' : 'conflict' });
+    }
+  }
+  if ((await readFile(join(srcDir, 'CLAUDE.md'), 'utf8').catch(() => null)) !== null) {
+    out.push({ path: 'CLAUDE.md', state: 'block' });
+  }
+  return out;
+}
+
 /**
  * Apply a loadout's drop files + CLAUDE.md block into `targetDir` (a workspace's
  * project root — i.e. the container's /workspace). Collision-safe: an existing
- * file that we didn't write is skipped and reported, never overwritten. A prior
- * block for the same id in CLAUDE.md is replaced (reinstall-safe).
+ * file that we didn't write is skipped and reported, never overwritten. `owned`
+ * is the prior install's file list for this id: those are overwritten, and any
+ * the new version no longer ships are removed. A prior block for the same id in
+ * CLAUDE.md is replaced (reinstall-safe).
  */
 export async function applyLoadoutFiles(
   srcDir: string,
   targetDir: string,
-  id: string
+  id: string,
+  owned: string[] = []
 ): Promise<AppliedRecord> {
   const files: string[] = [];
   const skipped: string[] = [];
+  const ownedSet = new Set(owned);
 
   for (const d of DROP_DIRS) {
     const rels = await listFilesRec(join(srcDir, d));
     for (const rel of rels) {
       const destRel = join('.claude', d, rel);
       const dest = join(targetDir, destRel);
-      if (await exists(dest)) {
+      if (!ownedSet.has(destRel) && (await exists(dest))) {
         skipped.push(destRel);
         continue;
       }
       await mkdir(dirname(dest), { recursive: true });
+      // The folder is container-writable: unlink first so an owned path swapped for a symlink isn't written through.
+      if (ownedSet.has(destRel)) await rm(dest, { force: true });
       await copyFile(join(srcDir, d, rel), dest);
       files.push(destRel);
     }
+  }
+  const shipped = new Set(files);
+  for (const rel of owned) {
+    if (!shipped.has(rel)) await rm(join(targetDir, rel), { force: true });
   }
 
   let claudeMd = false;

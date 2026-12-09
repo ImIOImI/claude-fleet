@@ -32,11 +32,13 @@ export async function ensureAndInstall(
     return { status: 'needs-confirm', reason: `"${id}" already exists as a local loadout` };
   }
 
-  // Download when: absent, OR a remote install of a different version than recorded.
+  // A forced reinstall without a source re-pulls from where it was downloaded.
+  const source = opts.source ?? (opts.force ? prov?.source : undefined);
+  // Download when: absent, forced, OR a remote install of a different version than recorded.
   const needsPull =
-    !!opts.source && (!present || opts.force || (prov?.version !== undefined && opts.version !== undefined && prov.version !== opts.version));
-  if (needsPull && opts.source) {
-    await download(opts.source, id, opts.version);
+    !!source && (!present || opts.force || (prov?.version !== undefined && opts.version !== undefined && prov.version !== opts.version));
+  if (needsPull && source) {
+    await download(source, id, opts.version);
   } else if (!present) {
     throw new Error(`"${id}" isn't in the local library yet; install it from one of its sources`);
   }

@@ -134,6 +134,47 @@ describe('install / uninstall with the full apply model (files + merges)', () =>
   });
 });
 
+describe('reinstall (update) over a prior install', () => {
+  it('rewrites owned files, keeps ownership of files and merges, and a later uninstall removes everything', async () => {
+    process.env.CLAUDE_FLEET_ROOT = join(userDataDir, 'fleet');
+    const ld = loadoutDir('test-update');
+    await mkdir(join(ld, 'skills', 'demo'), { recursive: true });
+    await writeFile(join(ld, 'loadout.md'), '---\ntitle: Test Update\nversion: 2.0.0\n---\nbody', 'utf8');
+    await writeFile(join(ld, 'skills', 'demo', 'SKILL.md'), 'v2.0.0', 'utf8');
+    await writeFile(join(ld, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'x' } }), 'utf8');
+    await writeFile(join(ld, '.mcp.json'), JSON.stringify({ mcpServers: { demo: { command: 'y' } } }), 'utf8');
+
+    const wsId = '01WSUPDATE000000000000000A';
+    await writeWorkspaceManifest({
+      id: wsId, name: 'ws', labels: [], workspaceRoot: '', workspaceSubdir: '',
+      kind: 'container', authMode: 'oauth', env: { plain: {}, secretKeys: [] },
+      mirror: { default: 'on', cleanup: 'delete' }, createdAt: 1, lastUsedAt: 1
+    });
+    await installLoadout(wsId, 'test-update');
+
+    await writeFile(join(ld, 'loadout.md'), '---\ntitle: Test Update\nversion: 2.5.0\n---\nbody', 'utf8');
+    await writeFile(join(ld, 'skills', 'demo', 'SKILL.md'), 'v2.5.0', 'utf8');
+    await mkdir(join(ld, 'skills', 'followup'), { recursive: true });
+    await writeFile(join(ld, 'skills', 'followup', 'SKILL.md'), 'new in 2.3.0', 'utf8');
+    const res = await installLoadout(wsId, 'test-update');
+
+    const priv = join(userDataDir, 'fleet', wsId);
+    expect(await readFile(join(priv, '.claude/skills/demo/SKILL.md'), 'utf8')).toBe('v2.5.0');
+    expect(await present(join(priv, '.claude/skills/followup/SKILL.md'))).toBe(true);
+    expect(res.installed).toMatchObject({ version: '2.5.0' });
+    expect(res.installed.files.sort()).toEqual(['.claude/skills/demo/SKILL.md', '.claude/skills/followup/SKILL.md']);
+    expect(res.installed.merges?.settingsKeys).toEqual(['statusLine']);
+    expect(res.installed.merges?.mcpServers).toEqual(['demo']);
+    expect((await readWorkspaceManifest(wsId))?.installedLoadouts).toHaveLength(1);
+
+    await uninstallLoadout(wsId, 'test-update');
+    expect(await present(join(priv, '.claude/skills/demo/SKILL.md'))).toBe(false);
+    expect(await present(join(priv, '.claude/skills/followup/SKILL.md'))).toBe(false);
+    expect(await present(join(priv, '.claude/settings.json'))).toBe(false);
+    expect(await present(join(priv, '.mcp.json'))).toBe(false);
+  });
+});
+
 describe('install target kinds', () => {
   it('installs only into container workspaces, never a local or remote one', async () => {
     process.env.CLAUDE_FLEET_ROOT = join(userDataDir, 'fleet');
