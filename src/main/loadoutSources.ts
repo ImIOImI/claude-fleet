@@ -337,6 +337,7 @@ export async function addSource(base: string, cred?: SourceCredentialInput): Pro
     if (!cur.sources.includes(b)) await write({ ...cur, sources: [...cur.sources, b] });
   });
   indexCache.set(b, index);
+  failures.delete(b);
   return index;
 }
 
@@ -381,6 +382,7 @@ export async function removeSource(base: string): Promise<void> {
     await write({ ...cur, sources: cur.sources.filter((s) => s !== b), credentials });
   });
   indexCache.delete(b);
+  failures.delete(b);
 }
 
 export async function browseSource(base: string, opts: { refresh?: boolean } = {}): Promise<RemoteLoadout[]> {
@@ -388,7 +390,15 @@ export async function browseSource(base: string, opts: { refresh?: boolean } = {
   if (!opts.refresh && indexCache.has(b)) return indexCache.get(b)!;
   const index = await pullIndex(b);
   indexCache.set(b, index);
+  failures.delete(b);
   return index;
+}
+
+const failures = new Map<string, string>();
+
+/** Sources whose last index pull failed, with the error-contract message (see sourceErrors.ts). */
+export function sourceFailures(): { source: string; error: string }[] {
+  return [...failures].map(([source, error]) => ({ source, error }));
 }
 
 /**
@@ -417,6 +427,7 @@ export async function allRemote(): Promise<{ source: string; loadouts: RemoteLoa
       // Force refresh so allRemote always reflects current remote state.
       out.push({ source, loadouts: await browseSource(source, { refresh: true }) });
     } catch (err) {
+      failures.set(source, (err as Error).message);
       logError({
         source: 'main',
         type: 'loadoutSources.allRemote',

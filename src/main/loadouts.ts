@@ -21,8 +21,10 @@ import {
   revertLoadoutFiles,
   revertLoadoutMerges,
   loadoutFileList,
+  loadoutFileStatus,
   loadoutMergePreview,
   runLoadoutScripts,
+  type LoadoutFileState,
   type LoadoutMeta,
   type ScriptResult
 } from './loadoutCore.js';
@@ -61,6 +63,16 @@ export async function getLoadout(id: string): Promise<LoadoutDetail> {
   const dir = loadoutDir(id);
   const meta = await parseLoadout(dir);
   return { ...meta, files: await loadoutFileList(dir), merges: await loadoutMergePreview(dir) };
+}
+
+/** The review's per-file state of a loadout against one workspace's private folder. */
+export async function loadoutFileStatusFor(
+  workspaceId: string,
+  loadoutId: string
+): Promise<{ path: string; state: LoadoutFileState }[]> {
+  const ws = await readWorkspaceManifest(workspaceId);
+  const owned = ws?.installedLoadouts?.find((l) => l.id === loadoutId)?.files ?? [];
+  return loadoutFileStatus(loadoutDir(loadoutId), await fleetPrivateDir(workspaceId), owned);
 }
 
 // Automations shipped in the loadout (#407 Phase 8). The automations engine
@@ -113,7 +125,16 @@ export async function installLoadout(
   const meta = await getLoadout(loadoutId);
   const target = await fleetPrivateDir(workspaceId);
   const src = loadoutDir(loadoutId);
-  const applied = await applyLoadoutFiles(src, target, loadoutId);
+  const prior = (ws.installedLoadouts ?? []).find((l) => l.id === loadoutId);
+  // Drop the prior install's merges so this one re-adds (and re-owns) them instead of skipping them as collisions.
+  if (prior) {
+    await revertLoadoutMerges(target, {
+      settingsKeys: prior.merges?.settingsKeys,
+      mcpServers: prior.merges?.mcpServers,
+      hooks: prior.merges?.hooks
+    });
+  }
+  const applied = await applyLoadoutFiles(src, target, loadoutId, prior?.files ?? []);
   const merged = await applyLoadoutMerges(src, target);
   const autos = automationHooks
     ? await automationHooks.install(src, loadoutId, workspaceId, { enable: opts.automations, allowHost: opts.allowHost })

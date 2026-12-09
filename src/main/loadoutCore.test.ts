@@ -2,12 +2,13 @@
 // and apply/revert it to a workspace dir. Temp dirs only — no electron.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   parseLoadout,
   applyLoadoutFiles,
+  loadoutFileStatus,
   revertLoadoutFiles,
   applyLoadoutMerges,
   revertLoadoutMerges,
@@ -135,6 +136,63 @@ describe('applyLoadoutFiles / revertLoadoutFiles', () => {
     await applyLoadoutFiles(src, target, 'rust-pro');
     const cm = await readFile(join(target, 'CLAUDE.md'), 'utf8');
     expect(cm.match(/loadout:rust-pro start/g)).toHaveLength(1);
+  });
+});
+
+describe('reinstall over a prior install (owned files)', () => {
+  it('overwrites files the prior install owned, records them again, and removes ones no longer shipped', async () => {
+    const first = await applyLoadoutFiles(src, target, 'rust-pro');
+    await writeFile(join(src, 'skills/idiomatic-rust/SKILL.md'), 'v2 skill', 'utf8');
+    await rm(join(src, 'commands/clippy.md'));
+    await write(join(src, 'skills/new-one/SKILL.md'), 'added in v2');
+
+    const second = await applyLoadoutFiles(src, target, 'rust-pro', first.files);
+    expect(second.skipped).toEqual([]);
+    expect(second.files.sort()).toEqual(['.claude/skills/idiomatic-rust/SKILL.md', '.claude/skills/new-one/SKILL.md']);
+    expect(await readFile(join(target, '.claude/skills/idiomatic-rust/SKILL.md'), 'utf8')).toBe('v2 skill');
+    expect(await present(join(target, '.claude/commands/clippy.md'))).toBe(false);
+  });
+
+  it('replaces an owned file that was swapped for a symlink instead of writing through it', async () => {
+    const first = await applyLoadoutFiles(src, target, 'rust-pro');
+    const outside = join(root, 'outside.txt');
+    await writeFile(outside, 'HOST', 'utf8');
+    const dest = join(target, '.claude/commands/clippy.md');
+    await rm(dest);
+    await symlink(outside, dest);
+    await applyLoadoutFiles(src, target, 'rust-pro', first.files);
+    expect(await readFile(outside, 'utf8')).toBe('HOST');
+    expect((await lstat(dest)).isSymbolicLink()).toBe(false);
+  });
+
+  it('still skips a colliding file the prior install did not own', async () => {
+    await mkdir(join(target, '.claude/commands'), { recursive: true });
+    await writeFile(join(target, '.claude/commands/clippy.md'), 'MINE', 'utf8');
+    const rec = await applyLoadoutFiles(src, target, 'rust-pro', ['.claude/skills/idiomatic-rust/SKILL.md']);
+    expect(rec.skipped).toEqual(['.claude/commands/clippy.md']);
+    expect(await readFile(join(target, '.claude/commands/clippy.md'), 'utf8')).toBe('MINE');
+  });
+});
+
+describe('loadoutFileStatus', () => {
+  it('classifies new / installed / update / conflict / block against the workspace', async () => {
+    expect(await loadoutFileStatus(src, target, [])).toEqual(
+      expect.arrayContaining([
+        { path: '.claude/skills/idiomatic-rust/SKILL.md', state: 'new' },
+        { path: '.claude/commands/clippy.md', state: 'new' },
+        { path: 'CLAUDE.md', state: 'block' }
+      ])
+    );
+
+    const rec = await applyLoadoutFiles(src, target, 'rust-pro');
+    await writeFile(join(src, 'skills/idiomatic-rust/SKILL.md'), 'v2 skill', 'utf8');
+    const owned = rec.files.filter((f) => f.includes('skills'));
+    const status = await loadoutFileStatus(src, target, owned);
+    expect(status).toContainEqual({ path: '.claude/skills/idiomatic-rust/SKILL.md', state: 'update' });
+    expect(status).toContainEqual({ path: '.claude/commands/clippy.md', state: 'installed' });
+
+    await writeFile(join(target, '.claude/commands/clippy.md'), 'MINE', 'utf8');
+    expect(await loadoutFileStatus(src, target, owned)).toContainEqual({ path: '.claude/commands/clippy.md', state: 'conflict' });
   });
 });
 

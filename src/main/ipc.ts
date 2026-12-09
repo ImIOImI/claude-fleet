@@ -2050,6 +2050,9 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     return openHostPath(dir);
   });
   ipcMain.handle('loadouts:catalog', (_e, workspaceId?: string) => buildLoadoutCatalog(workspaceId));
+  ipcMain.handle('loadouts:sourceErrors', () => loadoutSources.sourceFailures());
+  ipcMain.handle('loadouts:fileStatus', (_e, workspaceId: string, loadoutId: string) =>
+    loadouts.loadoutFileStatusFor(workspaceId, loadoutId));
   ipcMain.handle('loadouts:setFavorite', (_e, id: string, on: boolean) => setFavorite(id, on));
   ipcMain.handle('loadouts:listSources', () => loadoutSources.listSourceInfo());
   ipcMain.handle('loadouts:addSource', (_e, base: string, cred?: loadoutSources.SourceCredentialInput) =>

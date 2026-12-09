@@ -654,6 +654,14 @@ const api = {
         sources: string[];
       }>
     > => ipcRenderer.invoke('loadouts:catalog', workspaceId),
+    /** Sources whose last catalog refresh failed; `error` follows the sourceErrors.ts contract. */
+    sourceErrors: (): Promise<Array<{ source: string; error: string }>> => ipcRenderer.invoke('loadouts:sourceErrors'),
+    /** Per-file state of a loadout against a workspace (review "Files written"). */
+    fileStatus: (
+      workspaceId: string,
+      loadoutId: string
+    ): Promise<Array<{ path: string; state: 'new' | 'installed' | 'update' | 'conflict' | 'block' }>> =>
+      ipcRenderer.invoke('loadouts:fileStatus', workspaceId, loadoutId),
     setFavorite: (id: string, on: boolean): Promise<string[]> =>
       ipcRenderer.invoke('loadouts:setFavorite', id, on),
     /** Configured sources; `hasCredential` says a vault token exists — the token itself never crosses IPC (#444). */
