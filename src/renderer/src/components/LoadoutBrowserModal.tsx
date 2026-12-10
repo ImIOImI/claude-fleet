@@ -29,7 +29,7 @@ export default function LoadoutBrowserModal({ workspace, onClose, onChanged }: P
   const [addingSource, setAddingSource] = useState('');
   const [sourceError, setSourceError] = useState<string | null>(null);
   // Token prompt (#444): 'add' after a needs-credential add, 'change' from a row.
-  const [credPrompt, setCredPrompt] = useState<{ base: string; mode: 'add' | 'change' } | null>(null);
+  const [credPrompt, setCredPrompt] = useState<{ base: string; mode: 'add' | 'set' | 'change' } | null>(null);
   const [credToken, setCredToken] = useState('');
   const [credUser, setCredUser] = useState('');
   const [credError, setCredError] = useState<string | null>(null);
@@ -202,23 +202,23 @@ export default function LoadoutBrowserModal({ workspace, onClose, onChanged }: P
                       ×
                     </button>
                   </label>
-                  {s.hasCredential && (
-                    <div className="lb-source-cred-actions">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeCred();
-                          setCredUser(s.username ?? '');
-                          setCredPrompt({ base: s.base, mode: 'change' });
-                        }}
-                      >
-                        Change token…
-                      </button>
+                  <div className="lb-source-cred-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeCred();
+                        setCredUser(s.username ?? '');
+                        setCredPrompt({ base: s.base, mode: s.hasCredential ? 'change' : 'set' });
+                      }}
+                    >
+                      {s.hasCredential ? 'Change token…' : 'Add token…'}
+                    </button>
+                    {s.hasCredential && (
                       <button type="button" onClick={() => void removeToken(s.base)}>
                         Remove token
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               ))}
               <div className="lb-add-source">
@@ -239,7 +239,9 @@ export default function LoadoutBrowserModal({ workspace, onClose, onChanged }: P
                   }}
                 >
                   <div className="lb-cred-head">
-                    {credPrompt.mode === 'add' ? SOURCE_PRIVATE_PROMPT : `Change token for ${shortBase(credPrompt.base)}:`}
+                    {credPrompt.mode === 'add'
+                      ? SOURCE_PRIVATE_PROMPT
+                      : `${credPrompt.mode === 'set' ? 'Add a token for' : 'Change token for'} ${shortBase(credPrompt.base)}:`}
                   </div>
                   <input
                     type="password"
