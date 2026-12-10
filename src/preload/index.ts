@@ -628,8 +628,11 @@ const api = {
     install: (
       workspaceId: string,
       loadoutId: string,
-      opts?: { source?: string; version?: string; force?: boolean; automations?: string[]; allowHost?: boolean }
-    ): Promise<{ status: 'installed' } | { status: 'needs-confirm'; reason: string }> =>
+      opts?: { source?: string; version?: string; force?: boolean; automations?: string[]; allowHost?: boolean; adopt?: string[] }
+    ): Promise<
+      | { status: 'installed'; conflicts: string[]; scripts: Array<{ label: string; status: 'ran' | 'skipped' | 'failed' }> }
+      | { status: 'needs-confirm'; reason: string }
+    > =>
       ipcRenderer.invoke('loadouts:install', workspaceId, loadoutId, opts),
     /** The automations a loadout ships, as they'd install into this workspace (#407 Phase 8). */
     automations: (workspaceId: string, loadoutId: string, allowHost?: boolean): Promise<LoadoutAutomationPreview[]> =>
@@ -649,6 +652,7 @@ const api = {
         present: boolean;
         installed: boolean;
         installedVersion?: string;
+        conflicts: number;
         updateAvailable: boolean;
         favorited: boolean;
         sources: string[];
@@ -662,6 +666,13 @@ const api = {
       loadoutId: string
     ): Promise<Array<{ path: string; state: 'new' | 'installed' | 'update' | 'conflict' | 'block' }>> =>
       ipcRenderer.invoke('loadouts:fileStatus', workspaceId, loadoutId),
+    /** Workspace vs incoming text of one loadout file (conflict diff); null = absent or too large. */
+    fileDiff: (
+      workspaceId: string,
+      loadoutId: string,
+      path: string
+    ): Promise<{ current: string | null; incoming: string | null }> =>
+      ipcRenderer.invoke('loadouts:fileDiff', workspaceId, loadoutId, path),
     setFavorite: (id: string, on: boolean): Promise<string[]> =>
       ipcRenderer.invoke('loadouts:setFavorite', id, on),
     /** Configured sources; `hasCredential` says a vault token exists — the token itself never crosses IPC (#444). */

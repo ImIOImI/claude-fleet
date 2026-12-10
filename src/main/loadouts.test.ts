@@ -17,7 +17,7 @@ vi.mock('electron', () => ({
   }
 }));
 
-const { ensureBuiltinLoadouts, listLoadouts, getLoadout, installLoadout, uninstallLoadout, previewLoadoutAutomations } =
+const { ensureBuiltinLoadouts, listLoadouts, getLoadout, installLoadout, uninstallLoadout, previewLoadoutAutomations, loadoutFileDiff } =
   await import('./loadouts.js');
 const { loadoutDir } = await import('./paths.js');
 const { writeWorkspaceManifest, readWorkspaceManifest } = await import('./workspaces.js');
@@ -172,6 +172,38 @@ describe('reinstall (update) over a prior install', () => {
     expect(await present(join(priv, '.claude/skills/followup/SKILL.md'))).toBe(false);
     expect(await present(join(priv, '.claude/settings.json'))).toBe(false);
     expect(await present(join(priv, '.mcp.json'))).toBe(false);
+  });
+});
+
+describe('conflicts and adopt', () => {
+  it('records unowned conflicts, overwrites them when adopted, and limits diffs to the loadout\'s own files', async () => {
+    process.env.CLAUDE_FLEET_ROOT = join(userDataDir, 'fleet');
+    const ld = loadoutDir('test-adopt');
+    await mkdir(join(ld, 'skills', 'demo'), { recursive: true });
+    await writeFile(join(ld, 'loadout.md'), '---\ntitle: Test Adopt\nversion: 2.5.0\n---\nbody', 'utf8');
+    await writeFile(join(ld, 'skills', 'demo', 'SKILL.md'), 'v2.5.0', 'utf8');
+    const wsId = '01WSADOPT0000000000000000A';
+    await writeWorkspaceManifest({
+      id: wsId, name: 'ws', labels: [], workspaceRoot: '', workspaceSubdir: '',
+      kind: 'container', authMode: 'oauth', env: { plain: {}, secretKeys: [] },
+      mirror: { default: 'on', cleanup: 'delete' }, createdAt: 1, lastUsedAt: 1
+    });
+    const priv = join(userDataDir, 'fleet', wsId);
+    await mkdir(join(priv, '.claude/skills/demo'), { recursive: true });
+    await writeFile(join(priv, '.claude/skills/demo/SKILL.md'), 'v2.0.0', 'utf8');
+
+    const first = await installLoadout(wsId, 'test-adopt');
+    expect(first.installed.conflicts).toEqual(['.claude/skills/demo/SKILL.md']);
+    expect(await readFile(join(priv, '.claude/skills/demo/SKILL.md'), 'utf8')).toBe('v2.0.0');
+
+    const d = await loadoutFileDiff(wsId, 'test-adopt', '.claude/skills/demo/SKILL.md');
+    expect(d).toEqual({ current: 'v2.0.0', incoming: 'v2.5.0' });
+    await expect(loadoutFileDiff(wsId, 'test-adopt', '.claude/settings.json')).rejects.toThrow(/not a file of loadout/);
+
+    const second = await installLoadout(wsId, 'test-adopt', { adopt: ['.claude/skills/demo/SKILL.md'] });
+    expect(second.installed.conflicts).toBeUndefined();
+    expect(second.installed.files).toEqual(['.claude/skills/demo/SKILL.md']);
+    expect(await readFile(join(priv, '.claude/skills/demo/SKILL.md'), 'utf8')).toBe('v2.5.0');
   });
 });
 

@@ -213,8 +213,10 @@ jobs:
       - name: Install Linux build/runtime deps
         if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt-get install -y --no-install-recommends libsecret-1-0 ||
-            { sudo apt-get update && sudo apt-get install -y --no-install-recommends libsecret-1-0; }
+          # The runtime package name varies by Ubuntu release (libsecret-1-0 → libsecret-1-0t64); take it from -dev's Depends.
+          lib() { apt-cache depends libsecret-1-dev 2>/dev/null | awk '/Depends: libsecret-1-0/ {print $2; exit}'; }
+          p=$(lib); { [ -n "$p" ] && sudo apt-get install -y --no-install-recommends "$p"; } ||
+            { sudo apt-get update && p=$(lib) && sudo apt-get install -y --no-install-recommends "${p:-libsecret-1-0}"; }
 
       # macOS/Linux: install without scripts, drop the optional cpu-features
       # dep, then rebuild the required natives for the Electron ABI. We must
@@ -346,8 +348,10 @@ jobs:
       # Runtime lib only, index refresh only on a stale list (see build job).
       - name: Install Linux runtime deps
         run: |
-          sudo apt-get install -y --no-install-recommends libsecret-1-0 ||
-            { sudo apt-get update && sudo apt-get install -y --no-install-recommends libsecret-1-0; }
+          # The runtime package name varies by Ubuntu release (libsecret-1-0 → libsecret-1-0t64); take it from -dev's Depends.
+          lib() { apt-cache depends libsecret-1-dev 2>/dev/null | awk '/Depends: libsecret-1-0/ {print $2; exit}'; }
+          p=$(lib); { [ -n "$p" ] && sudo apt-get install -y --no-install-recommends "$p"; } ||
+            { sudo apt-get update && p=$(lib) && sudo apt-get install -y --no-install-recommends "${p:-libsecret-1-0}"; }
 
       # Install without scripts, drop the optional cpu-features dep (its old
       # `nan` build fails against Electron 43's V8), then rebuild the required

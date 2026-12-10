@@ -22,7 +22,7 @@ export async function buildLoadoutCatalog(workspaceId?: string): Promise<Catalog
   let installed: InstalledRef[] = [];
   if (workspaceId) {
     const ws = await readWorkspaceManifest(workspaceId);
-    installed = (ws?.installedLoadouts ?? []).map((l) => ({ id: l.id, version: l.version }));
+    installed = (ws?.installedLoadouts ?? []).map((l) => ({ id: l.id, version: l.version, conflicts: l.conflicts?.length ?? 0 }));
   }
   const remote = await allRemote();
   return assembleCatalog({ local, installed, favorites, remote });

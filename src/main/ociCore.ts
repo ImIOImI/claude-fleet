@@ -237,6 +237,7 @@ export interface LocalLoadout {
 export interface InstalledRef {
   id: string;
   version?: string;
+  conflicts?: number;
 }
 export interface CatalogEntry {
   id: string;
@@ -248,6 +249,8 @@ export interface CatalogEntry {
   present: boolean; // exists in the local library (pulled/authored/builtin)
   installed: boolean; // installed in the target workspace
   installedVersion?: string;
+  /** Files the install left alone because a different file was already there. */
+  conflicts: number;
   updateAvailable: boolean;
   favorited: boolean;
   sources: string[]; // remote source bases that offer this id
@@ -268,6 +271,7 @@ export function assembleCatalog(args: {
   const { local, remote = [], installed = [], favorites = [] } = args;
   const favSet = new Set(favorites);
   const instMap = new Map(installed.map((i) => [i.id, i.version]));
+  const conflictMap = new Map(installed.map((i) => [i.id, i.conflicts ?? 0]));
   const map = new Map<string, CatalogEntry>();
 
   for (const l of local) {
@@ -280,6 +284,7 @@ export function assembleCatalog(args: {
       present: true,
       installed: instMap.has(l.id),
       installedVersion: instMap.get(l.id),
+      conflicts: conflictMap.get(l.id) ?? 0,
       updateAvailable: false,
       favorited: favSet.has(l.id),
       sources: []
@@ -308,6 +313,7 @@ export function assembleCatalog(args: {
           present: false,
           installed: instMap.has(r.id),
           installedVersion: instMap.get(r.id),
+          conflicts: conflictMap.get(r.id) ?? 0,
           updateAvailable: false,
           favorited: favSet.has(r.id),
           sources: [source]
