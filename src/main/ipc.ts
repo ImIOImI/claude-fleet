@@ -2032,7 +2032,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   // merged workspace list carries — invalidate so the Library reflects it.
   ipcMain.handle('loadouts:automations', (_e, workspaceId: string, loadoutId: string, allowHost?: boolean) =>
     loadouts.previewLoadoutAutomations(workspaceId, loadoutId, allowHost === true));
-  ipcMain.handle('loadouts:install', async (_e, workspaceId: string, loadoutId: string, opts?: { source?: string; version?: string; force?: boolean; automations?: string[]; allowHost?: boolean }) => {
+  ipcMain.handle('loadouts:install', async (_e, workspaceId: string, loadoutId: string, opts?: { source?: string; version?: string; force?: boolean; automations?: string[]; allowHost?: boolean; adopt?: string[] }) => {
     const result = await ensureAndInstall(workspaceId, loadoutId, opts ?? {});
     invalidateWorkspaceList();
     workspaceSkills.invalidate(workspaceId);
@@ -2053,6 +2053,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   ipcMain.handle('loadouts:sourceErrors', () => loadoutSources.sourceFailures());
   ipcMain.handle('loadouts:fileStatus', (_e, workspaceId: string, loadoutId: string) =>
     loadouts.loadoutFileStatusFor(workspaceId, loadoutId));
+  ipcMain.handle('loadouts:fileDiff', (_e, workspaceId: string, loadoutId: string, path: string) =>
+    loadouts.loadoutFileDiff(workspaceId, loadoutId, path));
   ipcMain.handle('loadouts:setFavorite', (_e, id: string, on: boolean) => setFavorite(id, on));
   ipcMain.handle('loadouts:listSources', () => loadoutSources.listSourceInfo());
   ipcMain.handle('loadouts:addSource', (_e, base: string, cred?: loadoutSources.SourceCredentialInput) =>

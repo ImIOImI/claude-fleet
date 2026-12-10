@@ -3519,6 +3519,16 @@ label.setting-title { display: block; cursor: pointer; }
 .manifest .mf .badge-new { color: var(--ok); font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; }
 .manifest .mf .badge-new.same { color: var(--ink-3); }
 .manifest .mf .badge-new.warn { color: var(--warn); }
+.manifest .lr-diff-btn { border: none; background: none; padding: 0; color: var(--ink-2); font: inherit; font-size: 10px; text-decoration: underline; cursor: pointer; }
+.manifest .lr-adopt { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--ink-2); cursor: pointer; }
+.lr-diff { margin: 0; max-height: 280px; overflow: auto; padding: 6px 11px; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.45; white-space: pre; background: var(--bg-2); border-bottom: 1px solid var(--rule-soft); color: var(--ink-2); }
+.lr-diff.subdued { white-space: normal; color: var(--ink-3); }
+.lr-diff .add { color: var(--ok); }
+.lr-diff .del { color: var(--danger); }
+.lr-diff .gap { color: var(--ink-3); }
+.lr-conflicts { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 11px; line-height: 1.4; color: var(--warn); }
+.lr-conflicts span { flex: 1; min-width: 0; }
+.lr-notice { font-size: 12px; line-height: 1.45; color: var(--warn); margin: 6px 0; }
 .manifest .mf.exec { background: color-mix(in oklch, var(--warn), transparent 92%); }
 .manifest .mf .badge-run { color: var(--warn); font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; }
 .lr-instructions {

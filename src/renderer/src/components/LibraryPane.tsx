@@ -127,9 +127,14 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
     if (!selectedWorkspace || !installable) return;
     setActionError(null);
     try {
-      await window.api.loadouts.install(selectedWorkspace.id, e.id, opts);
+      const res = await window.api.loadouts.install(selectedWorkspace.id, e.id, opts);
       onChanged();
       onInstalled?.(selectedWorkspace.id);
+      if ('conflicts' in res && res.conflicts.length > 0) {
+        setActionError(
+          `${e.title}: installed, but ${res.conflicts.length} existing ${res.conflicts.length === 1 ? 'file was' : 'files were'} left as before. Open it to review and overwrite.`
+        );
+      }
     } catch (err) {
       setActionError(`${e.title}: ${parseSourceError(err).message}`);
     }
@@ -290,6 +295,15 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
                       <button className="btn installed btn-sm" onClick={() => setReviewId(e.id)}>
                         ✓ Installed{e.installedVersion ? ` v${e.installedVersion}` : ''}
                       </button>
+                      {e.conflicts > 0 && (
+                        <button
+                          className="btn update btn-sm"
+                          title="Files this loadout ships that differ in the workspace and weren't overwritten"
+                          onClick={() => setReviewId(e.id)}
+                        >
+                          {e.conflicts} not updated
+                        </button>
+                      )}
                       {e.updateAvailable && e.sources[0] && (
                         <button
                           className="btn update btn-sm"

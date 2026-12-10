@@ -8,7 +8,7 @@ vi.mock('electron', () => ({ app: { getPath: () => userDataDir } }));
 
 const installed: string[] = [];
 vi.mock('./loadouts.js', () => ({
-  installLoadout: vi.fn(async (_ws: string, id: string) => { installed.push(id); return { installed: { id } }; }),
+  installLoadout: vi.fn(async (_ws: string, id: string) => { installed.push(id); return { installed: { id }, scripts: [] }; }),
   listLoadouts: vi.fn(async () => [])
 }));
 const downloads: Array<{ source: string; id: string; version?: string }> = [];
@@ -27,7 +27,7 @@ afterEach(async () => { await rm(userDataDir, { recursive: true, force: true });
 describe('ensureAndInstall', () => {
   it('downloads a not-present loadout from its source, then installs', async () => {
     const r = await ensureAndInstall('ws1', 'spec-driven', { source: 'ghcr.io/o/r', version: '1.0.0' });
-    expect(r).toEqual({ status: 'installed' });
+    expect(r).toEqual({ status: 'installed', conflicts: [], scripts: [] });
     expect(downloads).toEqual([{ source: 'ghcr.io/o/r', id: 'spec-driven', version: '1.0.0' }]);
     expect(installed).toEqual(['spec-driven']);
   });
@@ -38,7 +38,7 @@ describe('ensureAndInstall', () => {
     const src = await import('./loadoutSources.js');
     (src.provenanceFor as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ source: 'ghcr.io/o/r', version: '1.0.0' });
     const r = await ensureAndInstall('ws1', 'seen', { source: 'ghcr.io/o/r', version: '1.0.0' });
-    expect(r).toEqual({ status: 'installed' });
+    expect(r).toEqual({ status: 'installed', conflicts: [], scripts: [] });
     expect(downloads).toEqual([]); // present + same version ⇒ no pull
     expect(installed).toEqual(['seen']);
   });
@@ -54,7 +54,7 @@ describe('ensureAndInstall', () => {
     const src = await import('./loadoutSources.js');
     (src.provenanceFor as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ source: 'ghcr.io/o/r', version: '2.0.0' });
     const r = await ensureAndInstall('ws1', 'seen', { force: true });
-    expect(r).toEqual({ status: 'installed' });
+    expect(r).toEqual({ status: 'installed', conflicts: [], scripts: [] });
     expect(downloads).toEqual([{ source: 'ghcr.io/o/r', id: 'seen', version: undefined }]);
     expect(installed).toEqual(['seen']);
   });
@@ -74,7 +74,7 @@ describe('ensureAndInstall', () => {
     expect(r.status).toBe('needs-confirm');
     expect(downloads).toEqual([]); // not overwritten without force
     const forced = await ensureAndInstall('ws1', 'mine', { source: 'ghcr.io/o/r', version: '1.0.0', force: true });
-    expect(forced).toEqual({ status: 'installed' });
+    expect(forced).toEqual({ status: 'installed', conflicts: [], scripts: [] });
     expect(downloads).toEqual([{ source: 'ghcr.io/o/r', id: 'mine', version: '1.0.0' }]);
   });
 });

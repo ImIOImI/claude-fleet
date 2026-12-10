@@ -165,6 +165,32 @@ describe('reinstall over a prior install (owned files)', () => {
     expect((await lstat(dest)).isSymbolicLink()).toBe(false);
   });
 
+  it('overwrites an unowned conflict listed in adopt and records it as owned', async () => {
+    await mkdir(join(target, '.claude/commands'), { recursive: true });
+    await writeFile(join(target, '.claude/commands/clippy.md'), 'STALE', 'utf8');
+    const rec = await applyLoadoutFiles(src, target, 'rust-pro', [], ['.claude/commands/clippy.md']);
+    expect(rec.skipped).toEqual([]);
+    expect(rec.files).toContain('.claude/commands/clippy.md');
+    expect(await readFile(join(target, '.claude/commands/clippy.md'), 'utf8')).not.toBe('STALE');
+  });
+
+  it('claims an unowned file that is already byte-identical', async () => {
+    await mkdir(join(target, '.claude/commands'), { recursive: true });
+    await writeFile(join(target, '.claude/commands/clippy.md'), await readFile(join(src, 'commands/clippy.md')));
+    const rec = await applyLoadoutFiles(src, target, 'rust-pro');
+    expect(rec.skipped).toEqual([]);
+    expect(rec.files).toContain('.claude/commands/clippy.md');
+  });
+
+  it('never writes through a dangling symlink at an unowned path', async () => {
+    const outside = join(root, 'not-yet.txt');
+    await mkdir(join(target, '.claude/commands'), { recursive: true });
+    await symlink(outside, join(target, '.claude/commands/clippy.md'));
+    const rec = await applyLoadoutFiles(src, target, 'rust-pro');
+    expect(rec.skipped).toEqual(['.claude/commands/clippy.md']);
+    expect(await present(outside)).toBe(false);
+  });
+
   it('still skips a colliding file the prior install did not own', async () => {
     await mkdir(join(target, '.claude/commands'), { recursive: true });
     await writeFile(join(target, '.claude/commands/clippy.md'), 'MINE', 'utf8');

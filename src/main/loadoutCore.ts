@@ -10,7 +10,7 @@
 // merge layer — settings.json/.mcp.json/hooks — and the run layer —
 // scripts/prompts — arrive in PR2; their frontmatter is parsed here already.)
 
-import { readFile, writeFile, copyFile, mkdir, readdir, rm } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir, readdir, rm, lstat } from 'node:fs/promises';
 import { join, dirname, relative, basename } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
@@ -84,21 +84,6 @@ function splitFrontmatter(raw: string): { fm: string; body: string } {
   return m ? { fm: m[1], body: m[2] } : { fm: '', body: raw };
 }
 
-async function exists(p: string): Promise<boolean> {
-  try {
-    await readFile(p);
-    return true;
-  } catch {
-    // readFile throws on dirs too; use a cheaper stat-like check via readdir fallback
-    try {
-      await readdir(p);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
 async function listFilesRec(dir: string, base = dir): Promise<string[]> {
   let entries;
   try {
@@ -170,6 +155,11 @@ export async function loadoutFileList(srcDir: string): Promise<string[]> {
   return out;
 }
 
+async function sameBytes(a: string, b: string): Promise<boolean> {
+  const [x, y] = await Promise.all([readFile(a).catch(() => null), readFile(b).catch(() => null)]);
+  return x !== null && y !== null && x.equals(y);
+}
+
 export type LoadoutFileState = 'new' | 'installed' | 'update' | 'conflict' | 'block';
 
 /**
@@ -206,34 +196,40 @@ export async function loadoutFileStatus(
 /**
  * Apply a loadout's drop files + CLAUDE.md block into `targetDir` (a workspace's
  * project root — i.e. the container's /workspace). Collision-safe: an existing
- * file that we didn't write is skipped and reported, never overwritten. `owned`
- * is the prior install's file list for this id: those are overwritten, and any
- * the new version no longer ships are removed. A prior block for the same id in
- * CLAUDE.md is replaced (reinstall-safe).
+ * file that we didn't write is skipped and reported, never overwritten, unless
+ * it is byte-identical to the incoming one (claimed silently) or listed in
+ * `adopt` (the user chose to overwrite it). `owned` is the prior install's file
+ * list for this id: those are overwritten, and any the new version no longer
+ * ships are removed. A prior block for the same id in CLAUDE.md is replaced
+ * (reinstall-safe).
  */
 export async function applyLoadoutFiles(
   srcDir: string,
   targetDir: string,
   id: string,
-  owned: string[] = []
+  owned: string[] = [],
+  adopt: string[] = []
 ): Promise<AppliedRecord> {
   const files: string[] = [];
   const skipped: string[] = [];
-  const ownedSet = new Set(owned);
+  const claimSet = new Set([...owned, ...adopt]);
 
   for (const d of DROP_DIRS) {
     const rels = await listFilesRec(join(srcDir, d));
     for (const rel of rels) {
       const destRel = join('.claude', d, rel);
       const dest = join(targetDir, destRel);
-      if (!ownedSet.has(destRel) && (await exists(dest))) {
+      const srcFile = join(srcDir, d, rel);
+      // lstat: a dangling symlink counts as present and is never written through.
+      const present = await lstat(dest).then(() => true, () => false);
+      if (present && !claimSet.has(destRel) && !(await sameBytes(dest, srcFile))) {
         skipped.push(destRel);
         continue;
       }
       await mkdir(dirname(dest), { recursive: true });
-      // The folder is container-writable: unlink first so an owned path swapped for a symlink isn't written through.
-      if (ownedSet.has(destRel)) await rm(dest, { force: true });
-      await copyFile(join(srcDir, d, rel), dest);
+      // The folder is container-writable: unlink first so a path swapped for a symlink isn't written through.
+      if (present) await rm(dest, { force: true });
+      await copyFile(srcFile, dest);
       files.push(destRel);
     }
   }

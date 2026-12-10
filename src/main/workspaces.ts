@@ -165,6 +165,8 @@ export interface InstalledLoadout {
   version?: string;
   /** Workspace-relative paths this loadout dropped (deleted on uninstall). */
   files: string[];
+  /** Loadout files left untouched because a different file was already there (not owned; adopt to overwrite). */
+  conflicts?: string[];
   merges?: {
     /** Appended a marked block to the workspace CLAUDE.md. */
     claudeMd?: boolean;

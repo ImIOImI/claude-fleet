@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import type { LoadoutAutomationPreview } from '../../../preload';
 import { ModalBackdrop } from './ModalBackdrop';
 import { Markdown } from './Markdown';
+import { compact, diffLines } from '../lineDiff';
 
 interface LoadoutDetail {
   id: string;
@@ -47,6 +48,32 @@ const FILE_BADGE: Record<FileState, { label: string; cls: string; title?: string
   block: { label: '+ block', cls: '' }
 };
 
+const MAX_DIFF_CELLS = 4_000_000;
+
+function FileDiff({ diff }: { diff: { current: string | null; incoming: string | null } | null }) {
+  if (!diff) return <div className="lr-diff subdued">Loading…</div>;
+  if (diff.current === null || diff.incoming === null) {
+    return <div className="lr-diff subdued">Not a text file under 256 KB; no diff shown.</div>;
+  }
+  // diffLines is O(n·m) in time and memory.
+  if (diff.current.split('\n').length * diff.incoming.split('\n').length > MAX_DIFF_CELLS) {
+    return <div className="lr-diff subdued">Too long to diff here.</div>;
+  }
+  return (
+    <pre className="lr-diff" aria-label="Diff: workspace (−) vs this loadout (+)">
+      {compact(diffLines(diff.current, diff.incoming), 3).map((l, k) =>
+        l.type === 'gap' ? (
+          <div key={k} className="gap">…</div>
+        ) : (
+          <div key={k} className={l.type === 'same' ? undefined : l.type}>
+            {l.type === 'del' ? '−' : l.type === 'add' ? '+' : ' '} {l.text}
+          </div>
+        )
+      )}
+    </pre>
+  );
+}
+
 function FileBadge({ state }: { state?: FileState }) {
   const b = FILE_BADGE[state ?? 'new'];
   return <span className={`badge-new ${b.cls}`} title={b.title}>{b.label}</span>;
@@ -76,6 +103,12 @@ export function LoadoutReviewModal({
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [allowHost, setAllowHost] = useState(false);
   const [fileStates, setFileStates] = useState<Map<string, FileState>>(new Map());
+  const [statusTick, setStatusTick] = useState(0);
+  // Conflicting files the user chose to overwrite (they become owned by this install).
+  const [adopt, setAdopt] = useState<Set<string>>(new Set());
+  const [diffPath, setDiffPath] = useState<string | null>(null);
+  const [diff, setDiff] = useState<{ path: string; current: string | null; incoming: string | null } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!workspaceId) { setAutos([]); return; }
@@ -92,10 +125,31 @@ export function LoadoutReviewModal({
     if (!workspaceId) { setFileStates(new Map()); return; }
     let live = true;
     window.api.loadouts.fileStatus(workspaceId, loadoutId).then((rows) => {
-      if (live) setFileStates(new Map(rows.map((r) => [r.path, r.state])));
+      if (!live) return;
+      setFileStates(new Map(rows.map((r) => [r.path, r.state])));
+      const conflicts = new Set(rows.filter((r) => r.state === 'conflict').map((r) => r.path));
+      setAdopt((prev) => new Set([...prev].filter((p) => conflicts.has(p))));
     }).catch(() => live && setFileStates(new Map()));
     return () => { live = false; };
-  }, [workspaceId, loadoutId, installed]);
+  }, [workspaceId, loadoutId, installed, statusTick]);
+
+  useEffect(() => {
+    if (!workspaceId || !diffPath) { setDiff(null); return; }
+    let live = true;
+    window.api.loadouts.fileDiff(workspaceId, loadoutId, diffPath).then((d) => {
+      if (live) setDiff({ path: diffPath, ...d });
+    }).catch(() => live && setDiff({ path: diffPath, current: null, incoming: null }));
+    return () => { live = false; };
+  }, [workspaceId, loadoutId, diffPath]);
+
+  const conflictPaths = [...fileStates].filter(([, st]) => st === 'conflict').map(([p]) => p);
+  const toggleAdopt = (p: string): void =>
+    setAdopt((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
 
   useEffect(() => {
     let live = true;
@@ -112,23 +166,34 @@ export function LoadoutReviewModal({
     if (!workspaceId) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     const opts = {
       ...(autos.length ? { automations: [...ticked], allowHost } : {}),
-      ...(force ? { force: true } : {})
+      ...(force ? { force: true } : {}),
+      ...(adopt.size ? { adopt: [...adopt] } : {})
     };
     try {
-      const res = (await window.api.loadouts.install(workspaceId, loadoutId, Object.keys(opts).length ? opts : undefined)) as {
-        scripts?: { label: string; status: string }[];
-      };
+      const res = await window.api.loadouts.install(workspaceId, loadoutId, Object.keys(opts).length ? opts : undefined);
       onInstalled();
-      const failed = (res.scripts ?? []).filter((s) => s.status === 'failed');
-      if (failed.length > 0) {
-        // Files/merges landed; surface script failures and keep the modal open.
-        setError(`Installed, but ${failed.length} script(s) failed: ${failed.map((f) => f.label).join(', ')}`);
-        setBusy(false);
-      } else {
+      const failed = 'scripts' in res ? res.scripts.filter((s) => s.status === 'failed') : [];
+      const left = 'conflicts' in res ? res.conflicts : [];
+      if (failed.length === 0 && left.length === 0) {
         onClose();
+        return;
       }
+      // Files/merges landed; keep the modal open to show what didn't.
+      if (failed.length > 0) {
+        setError(`Installed, but ${failed.length} script(s) failed: ${failed.map((f) => f.label).join(', ')}`);
+      }
+      if (left.length > 0) {
+        setNotice(
+          `Installed, but ${left.length} existing ${left.length === 1 ? 'file was' : 'files were'} left as ${left.length === 1 ? 'it was' : 'they were'}. ` +
+            'Tick Overwrite on the rows below (or Overwrite all) and Reinstall to replace them.'
+        );
+      }
+      setAdopt(new Set());
+      setStatusTick((t) => t + 1);
+      setBusy(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -211,13 +276,53 @@ export function LoadoutReviewModal({
             {detail.files.length > 0 && (
               <>
                 <span className="lbl">Files written</span>
+                {conflictPaths.length > 0 && (
+                  <div className="lr-conflicts">
+                    <span>
+                      {conflictPaths.length} {conflictPaths.length === 1 ? 'file differs' : 'files differ'} from this loadout
+                      and {conflictPaths.length === 1 ? "wasn't" : "weren't"} written by it, so install leaves{' '}
+                      {conflictPaths.length === 1 ? 'it' : 'them'} alone.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setAdopt(adopt.size === conflictPaths.length ? new Set() : new Set(conflictPaths))
+                      }
+                    >
+                      {adopt.size === conflictPaths.length ? 'Keep all' : 'Overwrite all'}
+                    </button>
+                  </div>
+                )}
                 <div className="manifest">
-                  {detail.files.map((f) => (
-                    <div className="mf" key={f}>
-                      <span className="path">{f}</span>
-                      <FileBadge state={fileStates.get(f)} />
-                    </div>
-                  ))}
+                  {detail.files.map((f) => {
+                    const st = fileStates.get(f);
+                    return (
+                      <div key={f}>
+                        <div className="mf">
+                          <span className="path">{f}</span>
+                          {st === 'conflict' && (
+                            <>
+                              <button
+                                type="button"
+                                className="lr-diff-btn"
+                                aria-expanded={diffPath === f}
+                                onClick={() => setDiffPath(diffPath === f ? null : f)}
+                              >
+                                diff
+                              </button>
+                              <label className="lr-adopt">
+                                <input type="checkbox" checked={adopt.has(f)} onChange={() => toggleAdopt(f)} />
+                                Overwrite
+                              </label>
+                            </>
+                          )}
+                          <FileBadge state={adopt.has(f) ? 'update' : st} />
+                        </div>
+                        {diffPath === f && <FileDiff diff={diff?.path === f ? diff : null} />}
+                      </div>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -319,6 +424,7 @@ export function LoadoutReviewModal({
                 this workspace. (One-click “reload current session” is coming.)
               </p>
             )}
+            {notice && <div className="lr-notice">{notice}</div>}
             {error && <div className="error-text">{error}</div>}
 
             <div className="lr-foot">
@@ -336,7 +442,7 @@ export function LoadoutReviewModal({
                     title="Download the latest copy (if it came from a source) and reapply it"
                     onClick={() => void install(true)}
                   >
-                    Reinstall
+                    {adopt.size ? `Reinstall · overwrite ${adopt.size}` : 'Reinstall'}
                   </button>
                 </>
               ) : (
@@ -346,7 +452,9 @@ export function LoadoutReviewModal({
                   title={installable ? undefined : 'Select a running container workspace to install'}
                   onClick={() => void install()}
                 >
-                  {installable ? `Install${workspaceName ? ` into ${workspaceName}` : ''}` : 'Not installable here'}
+                  {installable
+                    ? `Install${workspaceName ? ` into ${workspaceName}` : ''}${adopt.size ? ` · overwrite ${adopt.size}` : ''}`
+                    : 'Not installable here'}
                 </button>
               )}
             </div>
