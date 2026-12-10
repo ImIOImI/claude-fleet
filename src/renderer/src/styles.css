@@ -3402,6 +3402,7 @@ label.setting-title { display: block; cursor: pointer; }
   letter-spacing: 0.12em; text-transform: uppercase; text-align: left; cursor: pointer;
 }
 .acc-header:hover { color: var(--ink-1); }
+.acc-badge { margin-left: auto; padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 16px; color: var(--warn); border: 1px solid var(--warn); background: color-mix(in oklch, var(--warn) 14%, transparent); }
 .acc:not(.open) .acc-header { border-bottom: none; }
 .acc-chev { font-size: 9px; color: var(--ink-3); display: inline-block; transition: transform 0.15s; }
 .acc-chev:not(.open) { transform: rotate(-90deg); }

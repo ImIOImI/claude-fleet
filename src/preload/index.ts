@@ -673,6 +673,13 @@ const api = {
       path: string
     ): Promise<{ current: string | null; incoming: string | null }> =>
       ipcRenderer.invoke('loadouts:fileDiff', workspaceId, loadoutId, path),
+    /** Installed loadout ids with a newer remote version, per workspace id (background check, every 30 min). */
+    updates: (): Promise<Record<string, string[]>> => ipcRenderer.invoke('loadouts:updates'),
+    onUpdatesChanged: (cb: (updates: Record<string, string[]>) => void): (() => void) => {
+      const h = (_e: unknown, u: Record<string, string[]>): void => cb(u);
+      ipcRenderer.on('loadouts:updatesChanged', h);
+      return () => ipcRenderer.removeListener('loadouts:updatesChanged', h);
+    },
     setFavorite: (id: string, on: boolean): Promise<string[]> =>
       ipcRenderer.invoke('loadouts:setFavorite', id, on),
     /** Configured sources; `hasCredential` says a vault token exists — the token itself never crosses IPC (#444). */

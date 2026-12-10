@@ -1,3 +1,4 @@
+import { startLoadoutUpdateChecks } from './loadoutUpdates.js';
 import { app, BrowserWindow, dialog, shell, ipcMain } from 'electron';
 import { join } from 'node:path';
 import { registerIpc, invalidateWorkspaceList, MOCK_MODE, remoteFederation, replayInputWait, setFederatedEmbedder, setRemoteNoticeSink, setSignedOutNotifier, stopRemoteBackend } from './ipc.js';
@@ -834,6 +835,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
   // With recording off the tracer is a no-op — cost is one async frame/invoke.
   instrumentIpcHandle(ipcMain);
   perfSpan('claude_fleet.boot.register_ipc', () => registerIpc({ jsonlWatcher, peerStatusWatcher }));
+  startLoadoutUpdateChecks();
   registerStoreIpc();
   if (sqlite && inboxStore) startInboxServices(inboxStore);
   registerPresenceIpc(ipcMain, { get: getKeepRunningInTray, set: setKeepRunningInTray });

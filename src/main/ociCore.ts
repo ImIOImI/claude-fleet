@@ -331,6 +331,29 @@ export function assembleCatalog(args: {
   return [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/**
+ * Per workspace, the installed loadout ids whose newest remote version (across
+ * all sources) is newer than the installed one. Workspaces with none are omitted.
+ */
+export function updatesByWorkspace(
+  workspaces: { id: string; installed: InstalledRef[] }[],
+  remote: { source: string; loadouts: RemoteLoadout[] }[]
+): Record<string, string[]> {
+  const newest = new Map<string, string>();
+  for (const { loadouts } of remote) {
+    for (const r of loadouts) {
+      const cur = newest.get(r.id);
+      if (!cur || compareVersions(r.version, cur) > 0) newest.set(r.id, r.version);
+    }
+  }
+  const out: Record<string, string[]> = {};
+  for (const ws of workspaces) {
+    const ids = ws.installed.filter((i) => isUpdateAvailable(i.version, newest.get(i.id))).map((i) => i.id).sort();
+    if (ids.length) out[ws.id] = ids;
+  }
+  return out;
+}
+
 /** Add or remove `id` from a favorites list, returning a new de-duplicated array.
  *  Adding is idempotent; removing an absent id is a no-op. Existing order is
  *  preserved and a newly-added id is appended. */

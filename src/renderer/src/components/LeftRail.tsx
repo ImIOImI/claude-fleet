@@ -2,7 +2,7 @@
 // Loadout Library as independently-collapsible sections. Replaces the bare
 // SessionsPane in the left grid column; open/closed state persists.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { SessionsPane, type SessionsDrawerProps } from './SessionsPane';
 import { LibraryPane } from './LibraryPane';
 import { CommitteePane } from './CommitteePane';
@@ -84,6 +84,12 @@ export function LeftRail({
   onBrowse
 }: Props) {
   const [open, setOpen] = useState<OpenState>(loadOpen);
+  const [updates, setUpdates] = useState<Record<string, string[]>>({});
+  useEffect(() => {
+    void window.api.loadouts.updates().then(setUpdates).catch(() => {});
+    return window.api.loadouts.onUpdatesChanged(setUpdates);
+  }, []);
+  const updateCount = selectedWorkspaceId ? (updates[selectedWorkspaceId]?.length ?? 0) : 0;
   const remoteResume = useMemo(() => remoteResumeMap(workspaces), [workspaces]);
   const remoteNames = useMemo(() => remoteNamesMap(workspaces), [workspaces]);
   const publishTargets = useMemo(() => publishTargetsMap(workspaces), [workspaces]);
@@ -165,6 +171,14 @@ export function LeftRail({
             ▾
           </span>
           <span>Library</span>
+          {updateCount > 0 && (
+            <span
+              className="acc-badge"
+              title={`${updateCount} installed ${updateCount === 1 ? 'loadout has' : 'loadouts have'} an update`}
+            >
+              ↑ {updateCount}
+            </span>
+          )}
         </button>
         {open.library && (
           <LibraryPane
