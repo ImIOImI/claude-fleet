@@ -462,6 +462,10 @@ test('Library: a private source prompts for a token, rejects a bad one, then add
     await item.getByRole('button', { name: 'Remove token' }).click();
     await expect(item.locator('.lb-source-lock')).toHaveCount(0, { timeout: 4_000 });
     expect((await getCalls(app)).setSourceCredential).toEqual([{ base: PRIVATE, cleared: true }]);
+
+    // A source with no token still offers one.
+    await item.getByRole('button', { name: 'Add token…' }).click();
+    await expect(form.getByText(/Add a token for/)).toBeVisible();
   } finally {
     await app.close();
   }

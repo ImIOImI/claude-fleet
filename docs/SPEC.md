@@ -1424,6 +1424,7 @@ The renderer parses them in `sourceErrors.ts`.
 - **Rows with a token:** each `.lb-source-row` sits in a `.lb-source-item`. A source with a token shows a `.lb-source-lock` 🔒 badge and two actions:
   - `Change token…` opens the same form, which calls `loadouts:setSourceCredential`;
   - `Remove token` calls `setSourceCredential(base, null)`.
+- **Rows without a token** show `Add token…`, which opens the same form ("Add a token for <source>:") and calls `loadouts:setSourceCredential`. A saved source token takes precedence over the GitHub sign-in token, so this is how a source whose sign-in token is refused (HTTP 403) gets a working credential.
 
 **Rail `Update ↑` affordance (Phase 2).** When a catalog entry has `installed:true` and `updateAvailable:true`, `LibraryPane.tsx` renders a `.btn.update` button beside the ✓ Installed badge. Clicking it calls `loadouts:install(workspaceId, id, { source, version: remoteVersion, force: true })` to pull the latest version and reinstall. `updateAvailable` compares the newest `remoteVersion` across sources with the workspace's `installedLoadouts[].version` (or, when no workspace is targeted or the record has none, the local library's `loadout.md` version); `buildLoadoutCatalog` passes both. The rail's **+ Install** on a remote-only entry (`present:false`) passes `{ source: sources[0], version: remoteVersion }` so it pulls first; `ensureAndInstall` with neither a local copy nor a source throws "isn't in the local library yet". The button is disabled when the workspace is not in a runnable state.
 
