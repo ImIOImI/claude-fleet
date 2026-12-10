@@ -42,6 +42,7 @@
 !src/main/asyncCache.ts
 !src/main/contextWindow.ts
 !src/main/pricing.ts
+!src/main/tokenMetrics.ts
 !src/main/usageAnchors.ts
 !src/main/userPromptText.ts
 !src/main/vectors.ts

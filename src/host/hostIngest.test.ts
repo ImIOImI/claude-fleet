@@ -59,7 +59,7 @@ describe.skipIf(!isPg)('HostIngest', () => {
     const projects = mkdtempSync(join(tmpdir(), 'proj-'));
     mkdirSync(join(projects, '-workspace'));
     const logs: string[] = [];
-    const make = (o: Partial<Pick<HostIngestOptions, 'ingest' | 'maxReadBytes' | 'maxLineBytes' | 'maxChunkBytes' | 'onIngested'>> = {}) => {
+    const make = (o: Partial<Pick<HostIngestOptions, 'ingest' | 'maxReadBytes' | 'maxLineBytes' | 'maxChunkBytes' | 'onIngested' | 'onUsage'>> = {}) => {
       const h = new HostIngest({ projectsDir: projects, workspaceId: WS, offsetsRead, log: createLogger((l) => logs.push(l)), rescanMs: 3_600_000, ...o });
       running.push(h);
       return h;
@@ -85,6 +85,24 @@ describe.skipIf(!isPg)('HostIngest', () => {
     expect(await events()).toBe(1);
     await h.scan();
     expect(seen).toEqual([S1]);
+  });
+
+  it('passes newly inserted token usage to onUsage once, not on a re-read', async () => {
+    const { make, file, offsetsRead } = await rig();
+    const usage = { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, service_tier: 'standard' };
+    writeFileSync(file, line('u') + JSON.stringify({ type: 'assistant', uuid: 'a1', sessionId: S1, timestamp: '2026-12-10T00:00:00Z',
+      message: { model: 'claude-opus-4-7', usage, content: [{ type: 'text', text: 'hi' }] } }) + '\n');
+    const seen: Array<[string, unknown]> = [];
+    const h = make({ onUsage: (id, u) => seen.push([id, u]) });
+    await h.start();
+    await h.scan();
+    expect(seen).toEqual([[S1, [{ model: 'claude-opus-4-7', serviceTier: 'standard', inputTokens: 7, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }]]]);
+    await h.stop();
+    await sql`DELETE FROM host_ingest_offsets`.execute(offsetsRead);
+    const again = make({ onUsage: (id, u) => seen.push([id, u]) });
+    await again.start();
+    await again.scan();
+    expect(seen).toHaveLength(1);
   });
 
   it('ingests complete lines under the hosted workspace and keeps a partial line for later', async () => {

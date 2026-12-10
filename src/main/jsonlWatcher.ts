@@ -27,6 +27,7 @@ import { join, extname, sep as pathSep } from 'node:path';
 import type { FSWatcher } from 'chokidar';
 import { NATIVE_RECURSIVE_DEFAULT, RecursiveDirWatcher, type DirWatcher, recordScanSpans } from './recursiveDirWatcher.js';
 import { workspaceClaudeDir, workspaceHistoryDir, workspaceHistoryFile, hostLocalProjectsDir } from './paths.js';
+import { recordTokenUsage } from './tokenMetrics.js';
 import { deleteTranscriptOffsets, ingestBatch, loadTranscriptOffsets, saveTranscriptOffsets, type TranscriptOffset, type TranscriptOffsetRow } from './db.js';
 import { effectiveForClaudeSession } from './mirrorPolicy.js';
 import { perfSpan, perfSpanAsync } from './perf.js';
@@ -641,6 +642,7 @@ async function readAndIngest(path: string, state: FileState): Promise<ReadResult
       () => ingestBatch(state.workspaceId, state.sessionId, batch),
       { workspace_id: state.workspaceId, session_id: state.sessionId, lines: batch.length }
     );
+    recordTokenUsage(state.workspaceId, results.flatMap((r) => (r.usage ? [r.usage] : [])), { origin: 'desktop' });
     let insertedCount = 0;
     let mirrorBuf = '';
     results.forEach((result, i) => {

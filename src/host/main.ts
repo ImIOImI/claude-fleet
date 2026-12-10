@@ -18,6 +18,7 @@ import { pgPoolConfig, storeSecretEnvNames } from '../main/store/storeConfig.js'
 import { openHostDbRetrying, startDbHealth, type DbHealth, type HostDbHandle } from './hostDb.js';
 import { resolveHostWorkspaceId, resolveWorkspaceId } from './hostState.js';
 import { startHolder, type Holder } from './holder.js';
+import { startHostMetrics } from './otel.js';
 import { loadoutScriptSettings, loadoutScriptToken, loadoutScripts } from './loadoutScript.js';
 import { historyRpcChannels } from './historyRpc.js';
 import { hostMcpArgs } from './hostMcp.js';
@@ -113,6 +114,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
   );
 
   const env = readHostEnv(opts.env ?? process.env);
+  const otel = startHostMetrics(opts.env ?? process.env, log);
   if ((env.mcpPort !== null) !== (env.mcpAddr !== null)) {
     uninstallGuards();
     throw new HostConfigError('FLEET_HOST_MCP_TCP_PORT and FLEET_HOST_MCP_ADDR are set together');
@@ -326,6 +328,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
       dbHealth?.stop();
       const pool = hostDb;
       if (pool) await closeWithin('host pool', () => pool.end());
+      if (otel) await closeWithin('otlp metrics', () => otel.stop());
       uninstallGuards();
       clearTimeout(deadline);
       if (!fatal) exit(code);

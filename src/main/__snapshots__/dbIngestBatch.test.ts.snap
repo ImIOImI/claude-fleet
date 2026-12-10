@@ -33,6 +33,14 @@ exports[`ingest characterization (recorded on the pre-port code) > line-by-line 
     "inserted": true,
     "sessionId": "sess-ingest",
     "type": "assistant",
+    "usage": {
+      "cacheCreationInputTokens": 5,
+      "cacheReadInputTokens": 1000,
+      "inputTokens": 10,
+      "model": "claude-opus-4-1",
+      "outputTokens": 20,
+      "serviceTier": "standard",
+    },
   },
   {
     "inserted": true,
@@ -43,6 +51,14 @@ exports[`ingest characterization (recorded on the pre-port code) > line-by-line 
     "inserted": true,
     "sessionId": "sess-ingest",
     "type": "assistant",
+    "usage": {
+      "cacheCreationInputTokens": 0,
+      "cacheReadInputTokens": 0,
+      "inputTokens": 3,
+      "model": "claude-sonnet-4-5",
+      "outputTokens": 7,
+      "serviceTier": null,
+    },
   },
   {
     "inserted": true,
@@ -93,6 +109,14 @@ exports[`ingest characterization (recorded on the pre-port code) > line-by-line 
     "inserted": true,
     "sessionId": "sess-ingest",
     "type": "assistant",
+    "usage": {
+      "cacheCreationInputTokens": 0,
+      "cacheReadInputTokens": 2,
+      "inputTokens": 50000,
+      "model": "claude-opus-4-1",
+      "outputTokens": 1,
+      "serviceTier": null,
+    },
   },
 ]
 `;

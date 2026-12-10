@@ -50,6 +50,14 @@ describe('ingestBatch (async store part 2a)', () => {
     ]);
   });
 
+  it('reports token usage only for a newly inserted event, never for its replay', async () => {
+    const first = await db.ingestBatch(WS, S, FIXTURE);
+    const assistant = first.findIndex((r) => r.type === 'assistant');
+    expect(first[assistant].usage).toMatchObject({ inputTokens: expect.any(Number), outputTokens: expect.any(Number) });
+    expect(first.filter((r) => r.type !== 'assistant').every((r) => r.usage === undefined)).toBe(true);
+    expect((await db.ingestBatch(WS, S, FIXTURE)).every((r) => r.usage === undefined)).toBe(true);
+  });
+
   it('splits into INGEST_TX_LINES transactions without changing the outcome', async () => {
     const n = db.INGEST_TX_LINES * 2 + 7;
     const lines = Array.from({ length: n }, (_, i) =>
