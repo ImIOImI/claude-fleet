@@ -572,7 +572,7 @@ describe('final review follow-ups (#444)', () => {
     await mkdir(join(userDataDir, 'loadouts', 'local-only'), { recursive: true });
     await writeFile(join(userDataDir, 'loadouts', 'local-only', 'loadout.md'), '---\ntitle: Local only\n---\n');
     const { ensureAndInstall } = await import('./loadoutInstall.js');
-    await expect(ensureAndInstall('ws1', 'local-only')).resolves.toEqual({ status: 'installed' });
+    await expect(ensureAndInstall('ws1', 'local-only')).resolves.toMatchObject({ status: 'installed' });
     expect(installed).toEqual(['local-only']);
   });
 

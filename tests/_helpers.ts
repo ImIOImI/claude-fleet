@@ -274,6 +274,7 @@ export async function mockMainIpc(app: ElectronApplication, opts: MockOpts = {})
       'loadouts:catalog',
       'loadouts:sourceErrors',
       'loadouts:fileStatus',
+      'loadouts:fileDiff',
       'loadouts:setFavorite',
       'loadouts:listSources',
       'loadouts:addSource',
@@ -520,6 +521,7 @@ export async function mockMainIpc(app: ElectronApplication, opts: MockOpts = {})
     ipcMain.handle('loadouts:catalog', () => catalog);
     ipcMain.handle('loadouts:sourceErrors', () => []);
     ipcMain.handle('loadouts:fileStatus', () => []);
+    ipcMain.handle('loadouts:fileDiff', () => ({ current: null, incoming: null }));
     ipcMain.handle('loadouts:setFavorite', (_e, id: string, on: boolean) => {
       g.__calls.setFavorite.push({ id, on });
       return undefined;

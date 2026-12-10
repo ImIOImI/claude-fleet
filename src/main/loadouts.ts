@@ -4,7 +4,7 @@
 // built-in starters. v1 installs are CONTAINER-ONLY — a local workspace runs in
 // the user's real repo, so we won't write loadout files there.
 
-import { readdir, mkdir, writeFile, stat } from 'node:fs/promises';
+import { readdir, mkdir, writeFile, stat, lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadoutsRoot, loadoutDir } from './paths.js';
 import { fleetPrivateDir } from './config.js';
@@ -65,6 +65,33 @@ export async function getLoadout(id: string): Promise<LoadoutDetail> {
   return { ...meta, files: await loadoutFileList(dir), merges: await loadoutMergePreview(dir) };
 }
 
+const MAX_DIFF_BYTES = 256 * 1024;
+
+/**
+ * Workspace vs incoming text of one of this loadout's files, for the review's
+ * conflict diff. `path` must be one the loadout ships; null = absent or too large.
+ */
+export async function loadoutFileDiff(
+  workspaceId: string,
+  loadoutId: string,
+  path: string
+): Promise<{ current: string | null; incoming: string | null }> {
+  const src = loadoutDir(loadoutId);
+  if (path === 'CLAUDE.md' || !(await loadoutFileList(src)).includes(path)) {
+    throw new Error(`"${path}" is not a file of loadout "${loadoutId}"`);
+  }
+  const text = async (p: string): Promise<string | null> => {
+    const st = await lstat(p).catch(() => null);
+    if (!st?.isFile() || st.size > MAX_DIFF_BYTES) return null;
+    return readFile(p, 'utf8').catch(() => null);
+  };
+  const [, ...rest] = path.split(/[\\/]/);
+  return {
+    current: await text(join(await fleetPrivateDir(workspaceId), path)),
+    incoming: await text(join(src, ...rest))
+  };
+}
+
 /** The review's per-file state of a loadout against one workspace's private folder. */
 export async function loadoutFileStatusFor(
   workspaceId: string,
@@ -119,7 +146,7 @@ export interface InstallResult {
 export async function installLoadout(
   workspaceId: string,
   loadoutId: string,
-  opts: { automations?: string[]; allowHost?: boolean } = {}
+  opts: { automations?: string[]; allowHost?: boolean; adopt?: string[] } = {}
 ): Promise<InstallResult> {
   const ws = await assertContainerTarget(workspaceId);
   const meta = await getLoadout(loadoutId);
@@ -134,7 +161,7 @@ export async function installLoadout(
       hooks: prior.merges?.hooks
     });
   }
-  const applied = await applyLoadoutFiles(src, target, loadoutId, prior?.files ?? []);
+  const applied = await applyLoadoutFiles(src, target, loadoutId, prior?.files ?? [], opts.adopt ?? []);
   const merged = await applyLoadoutMerges(src, target);
   const autos = automationHooks
     ? await automationHooks.install(src, loadoutId, workspaceId, { enable: opts.automations, allowHost: opts.allowHost })
@@ -144,6 +171,7 @@ export async function installLoadout(
     title: meta.title,
     ...(meta.version ? { version: meta.version } : {}),
     files: applied.files,
+    ...(applied.skipped.length ? { conflicts: applied.skipped } : {}),
     ...(autos?.names.length ? { automations: autos.names } : {}),
     merges: {
       claudeMd: applied.claudeMd,
