@@ -30,6 +30,7 @@ import { leaseFence, LeaseLostError } from './pgLease.js';
 import { publishStore, type PublishStore } from './publishStore.js';
 import { startPublishRetention } from './publishRetention.js';
 import { sessionOwnerStore, type SessionOwnerStore } from './sessionOwners.js';
+import { hostTokenSpend } from './tokenSpend.js';
 
 export interface HolderOptions {
   db: PostgresStoreConfig;
@@ -136,9 +137,11 @@ export async function startHolder(o: HolderOptions): Promise<Holder> {
   const hint = trailingHint(() => o.events.publish('observability:summary', { workspaceId: o.workspaceId }), SUMMARY_HINT_MS);
   const publish = publishStore(stateKysely, { onIngested: (id) => indexer?.bump(id) });
   const owners = sessionOwnerStore(stateKysely, o.workspaceId);
+  const spend = hostTokenSpend({ workspaceId: o.workspaceId, workspaceName: () => o.workspace().name, owners, log: o.log });
   const ingest = new HostIngest({
     projectsDir: o.projectsDir, workspaceId: o.workspaceId, offsetsRead, log: o.log, rescanMs: o.rescanMs,
-    onIngested: (id) => { hint.bump(); indexer?.bump(id); }
+    onIngested: (id) => { hint.bump(); indexer?.bump(id); },
+    onUsage: (id, usages) => void spend(id, usages)
   });
   let automations: HostAutomations | null = null;
   let drainHooks: { stop(): Promise<void> } | null = null;

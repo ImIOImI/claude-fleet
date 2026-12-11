@@ -7,6 +7,7 @@ import { dirname, join, sep } from 'node:path';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { ingestBatch, INGEST_TX_LINES } from '../main/db.js';
 import type { StateDb } from '../main/store/stateSchema.js';
+import type { TokenUsage } from '../main/tokenMetrics.js';
 import { keyedSerialQueue, type KeyedSerialQueue } from '../main/state/serialQueue.js';
 import { parseSubagentPath, parseTranscriptFilename } from '../main/state/transcriptPaths.js';
 import type { HostDb } from './hostSchema.js';
@@ -35,6 +36,8 @@ export interface HostIngestOptions {
   maxChunkBytes?: number;
   /** After a chunk's transaction commits. */
   onIngested?: (sessionId: string) => void;
+  /** After a chunk commits, with the token usage of its newly inserted events. */
+  onUsage?: (sessionId: string, usages: TokenUsage[]) => void;
 }
 
 interface FileMark {
@@ -199,11 +202,13 @@ export class HostIngest {
     let bytes = 0;
     const flush = async (end: number) => {
       if (lines.length) {
-        await this.ingest(this.o.workspaceId, sessionId, lines, {
+        const results = await this.ingest(this.o.workspaceId, sessionId, lines, {
           atStart: async (trx) => void (await sql`SET LOCAL statement_timeout = ${sql.lit(INGEST_STATEMENT_TIMEOUT)}`.execute(trx)),
           inTx: (trx) => this.saveOffset(trx, path, ino, end)
         });
         this.o.onIngested?.(sessionId);
+        const usages = results.flatMap((r) => (r.usage ? [r.usage] : []));
+        if (usages.length) this.o.onUsage?.(sessionId, usages);
       }
       this.done.set(path, { offset: end, ino });
       at = end;

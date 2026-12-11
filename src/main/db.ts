@@ -27,6 +27,7 @@ import { EMBED_MODEL_ID, EMBED_DIM, decodeVector, dot, encodeVectorInt8, topK, E
 import { pgSearchEmbeddings, pgVectorLiteral } from './store/pgVectorSearch.js';
 import type { StateDb, UsageAnchorsTable } from './store/stateSchema.js';
 import { parseIngestLine, foldSessionTouch, type ParsedLine } from './state/ingestParse.js';
+import type { TokenUsage } from './tokenMetrics.js';
 import { rawLine } from './state/rawCodec.js';
 import { dedupeChapters, type Chapter } from './chapters.js';
 import { ATTACHMENT_MIN_BYTES, dedupeAttachment, deflatePayload, expandLine } from './state/attachmentCodec.js';
@@ -1042,6 +1043,8 @@ export interface IngestResult {
   inserted: boolean;       // false when the event was a duplicate
   sessionId: string;
   type: string;
+  /** Set only on an inserted event that carries tokens. */
+  usage?: TokenUsage;
 }
 
 /** Lines per ingest transaction. One commit per chunk instead of one per line;
@@ -1147,6 +1150,18 @@ export async function ingestBatch(
 export async function ingestLine(workspaceId: string, sessionId: string, rawLine: string): Promise<IngestResult> {
   const [r] = await ingestBatch(workspaceId, sessionId, [rawLine]);
   return r;
+}
+
+function tokenUsageOf(e: ParsedLine['event']): TokenUsage | undefined {
+  const u: TokenUsage = {
+    model: e.model ?? null,
+    serviceTier: e.service_tier ?? null,
+    inputTokens: e.input_tokens ?? 0,
+    outputTokens: e.output_tokens ?? 0,
+    cacheReadInputTokens: e.cache_read_input_tokens ?? 0,
+    cacheCreationInputTokens: e.cache_creation_input_tokens ?? 0,
+  };
+  return u.inputTokens || u.outputTokens || u.cacheReadInputTokens || u.cacheCreationInputTokens ? u : undefined;
 }
 
 /** One more reference to `ref`'s payload; the blob row on first use. Update
@@ -1311,7 +1326,8 @@ async function ingestOne(
     if (anchor) await insertUsageAnchorQ(q, workspaceId, sessionId, at, anchor);
   }
 
-  return { inserted, sessionId, type: p.type };
+  const usage = inserted ? tokenUsageOf(e) : undefined;
+  return usage ? { inserted, sessionId, type: p.type, usage } : { inserted, sessionId, type: p.type };
 }
 
 /** Apply `foldSessionTouch` over a chunk's timestamps: one read + one write
