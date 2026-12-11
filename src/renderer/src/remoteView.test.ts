@@ -190,7 +190,7 @@ describe('session restart (D187–D193)', () => {
   });
 
   it('a refused Refresh offers a fresh start only when the host has no conversation', () => {
-    expect(refreshNotice(e('no-conversation'))).toEqual({ text: NO_CONVERSATION_TEXT, fresh: true });
+    expect(refreshNotice(e('no-conversation'))).toEqual({ text: "This session's conversation isn't known to the host", fresh: true });
     expect(refreshNotice(e('failed', 'boom'))).toEqual({ text: 'Refresh failed: boom', fresh: false });
   });
 

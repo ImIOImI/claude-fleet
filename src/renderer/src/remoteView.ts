@@ -216,9 +216,9 @@ export function endedCardView(canRestart: boolean, err: RemoteRestartErr | null)
   return { resume: err?.kind !== 'no-conversation', fresh: true, hint: null, error: err ? restartErrorText(err) : null };
 }
 
-/** Inline notice for a refused Refresh on a live remote tab. */
+/** Inline notice for a refused Refresh on a live remote tab; with `fresh`, the text is followed by " — " and the Start new session button. */
 export function refreshNotice(e: RemoteRestartErr): { text: string; fresh: boolean } {
-  return e.kind === 'no-conversation' ? { text: NO_CONVERSATION_TEXT, fresh: true } : { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
+  return e.kind === 'no-conversation' ? { text: NO_CONVERSATION_TEXT.replace(/\.$/, ''), fresh: true } : { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
 }
 
 /** The claude id an attach may CREATE with; after a host restart the session already exists, so none. */
