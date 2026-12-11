@@ -408,6 +408,13 @@ export function sourceFailures(): { source: string; error: string }[] {
  * degrades to "no remote sources" rather than throwing (#444 final review
  * I1: `ensureAndInstall`/`loadouts:catalog` call this before anything local).
  */
+let lastAll: { source: string; loadouts: RemoteLoadout[] }[] = [];
+
+/** The most recent allRemote() result (empty before the first call). */
+export function lastAllRemote(): { source: string; loadouts: RemoteLoadout[] }[] {
+  return lastAll;
+}
+
 export async function allRemote(): Promise<{ source: string; loadouts: RemoteLoadout[] }[]> {
   let srcs: string[];
   try {
@@ -436,6 +443,7 @@ export async function allRemote(): Promise<{ source: string; loadouts: RemoteLoa
       });
     }
   }
+  lastAll = out;
   return out;
 }
 

@@ -119,6 +119,7 @@ import * as files from './files.js';
 import * as loadouts from './loadouts.js';
 import * as loadoutSources from './loadoutSources.js';
 import { ensureAndInstall } from './loadoutInstall.js';
+import { loadoutUpdates, recomputeLoadoutUpdates } from './loadoutUpdates.js';
 import { loadoutDir } from './paths.js';
 import { ttlCache } from './ttlCache.js';
 import * as sessions from './sessions.js';
@@ -2034,12 +2035,14 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     loadouts.previewLoadoutAutomations(workspaceId, loadoutId, allowHost === true));
   ipcMain.handle('loadouts:install', async (_e, workspaceId: string, loadoutId: string, opts?: { source?: string; version?: string; force?: boolean; automations?: string[]; allowHost?: boolean; adopt?: string[] }) => {
     const result = await ensureAndInstall(workspaceId, loadoutId, opts ?? {});
+    void recomputeLoadoutUpdates().catch(() => {});
     invalidateWorkspaceList();
     workspaceSkills.invalidate(workspaceId);
     return result;
   });
   ipcMain.handle('loadouts:uninstall', async (_e, workspaceId: string, loadoutId: string) => {
     const result = await loadouts.uninstallLoadout(workspaceId, loadoutId);
+    void recomputeLoadoutUpdates().catch(() => {});
     invalidateWorkspaceList();
     workspaceSkills.invalidate(workspaceId);
     return result;
@@ -2049,7 +2052,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     const dir = loadoutDir(id);
     return openHostPath(dir);
   });
-  ipcMain.handle('loadouts:catalog', (_e, workspaceId?: string) => buildLoadoutCatalog(workspaceId));
+  ipcMain.handle('loadouts:catalog', async (_e, workspaceId?: string) => {
+    const catalog = await buildLoadoutCatalog(workspaceId);
+    void recomputeLoadoutUpdates().catch(() => {});
+    return catalog;
+  });
+  ipcMain.handle('loadouts:updates', () => loadoutUpdates());
   ipcMain.handle('loadouts:sourceErrors', () => loadoutSources.sourceFailures());
   ipcMain.handle('loadouts:fileStatus', (_e, workspaceId: string, loadoutId: string) =>
     loadouts.loadoutFileStatusFor(workspaceId, loadoutId));

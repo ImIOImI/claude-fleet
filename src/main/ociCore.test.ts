@@ -12,6 +12,7 @@ import {
   compareVersions,
   isUpdateAvailable,
   assembleCatalog,
+  updatesByWorkspace,
   toggleFavorite,
   SUPPORTED_REGISTRY,
   RegistryAuthError,
@@ -109,6 +110,26 @@ describe('compareVersions / isUpdateAvailable', () => {
     expect(isUpdateAvailable('1.1.0', '1.1.0')).toBe(false);
     expect(isUpdateAvailable('1.2.0', '1.1.0')).toBe(false);
     expect(isUpdateAvailable(undefined, '1.0.0')).toBe(false);
+  });
+});
+
+describe('updatesByWorkspace', () => {
+  const r = (id: string, version: string) => ({ id, title: id, description: '', tags: [], version });
+  it('lists installed loadouts whose newest remote version (across sources) is newer, per workspace', () => {
+    const remote = [
+      { source: 'a', loadouts: [r('cpr', '2.4.0'), r('git-sync', '1.0.0')] },
+      { source: 'b', loadouts: [r('cpr', '2.5.0')] }
+    ];
+    expect(
+      updatesByWorkspace(
+        [
+          { id: 'work', installed: [{ id: 'cpr', version: '2.0.0' }, { id: 'git-sync', version: '1.0.0' }] },
+          { id: 'current', installed: [{ id: 'cpr', version: '2.5.0' }] },
+          { id: 'unversioned', installed: [{ id: 'cpr' }, { id: 'local-only', version: '0.1.0' }] }
+        ],
+        remote
+      )
+    ).toEqual({ work: ['cpr'] });
   });
 });
 

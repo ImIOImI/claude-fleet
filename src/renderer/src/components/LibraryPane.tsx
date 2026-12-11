@@ -75,6 +75,7 @@ export function LibraryPane({ selectedWorkspace, onChanged, onInstalled, onBrows
   useEffect(() => {
     void reload();
   }, [reload]);
+  useEffect(() => window.api.loadouts.onUpdatesChanged(() => void reload()), [reload]);
 
   const installedIds = useMemo(
     () => new Set(entries.filter((e) => e.installed).map((e) => e.id)),

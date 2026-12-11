@@ -273,6 +273,7 @@ export async function mockMainIpc(app: ElectronApplication, opts: MockOpts = {})
       'observability:getCostForWorkspace',
       'loadouts:catalog',
       'loadouts:sourceErrors',
+      'loadouts:updates',
       'loadouts:fileStatus',
       'loadouts:fileDiff',
       'loadouts:setFavorite',
@@ -520,6 +521,7 @@ export async function mockMainIpc(app: ElectronApplication, opts: MockOpts = {})
     const catalog = opts.loadoutCatalog ?? [];
     ipcMain.handle('loadouts:catalog', () => catalog);
     ipcMain.handle('loadouts:sourceErrors', () => []);
+    ipcMain.handle('loadouts:updates', () => ({}));
     ipcMain.handle('loadouts:fileStatus', () => []);
     ipcMain.handle('loadouts:fileDiff', () => ({ current: null, incoming: null }));
     ipcMain.handle('loadouts:setFavorite', (_e, id: string, on: boolean) => {
