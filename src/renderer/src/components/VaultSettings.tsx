@@ -131,7 +131,7 @@ export function VaultSettings({ workspaces, names: fallbackNames, focusKey, onAp
   );
 
   return (
-    <div className="new-tab vault-tab" role="tabpanel">
+    <div className="new-tab vault-tab settings-wide" role="tabpanel">
       {error && (
         <div className="vault-error" role="alert">
           {error}

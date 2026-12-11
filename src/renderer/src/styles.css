@@ -2891,6 +2891,10 @@ label.setting-title { display: block; cursor: pointer; }
   flex: 1;
 }
 
+/* Grows with the window; form tabs keep a readable width, list tabs (settings-wide) use all of it. */
+.modal-tabbed.settings-modal { width: min(1280px, 92vw); min-width: min(720px, 92vw); }
+.settings-modal .new-tab:not(.settings-wide) > * { max-width: 760px; }
+
 .saved-empty {
   text-align: center;
   padding: 32px 16px;
@@ -3957,7 +3961,7 @@ button.switch { padding: 0; cursor: pointer; }
 .vault-error .vault-icon-btn { margin-left: auto; }
 .vault-degraded { font-size: 12px; }
 .vault-header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.vault-search { flex: 0 1 200px; min-width: 140px; background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); color: var(--ink); font: inherit; font-size: 12px; padding: 5px 8px; }
+.vault-search { flex: 0 1 260px; min-width: 140px; background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); color: var(--ink); font: inherit; font-size: 12px; padding: 5px 8px; }
 .vault-chips { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .vault-chip { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg-2); color: var(--ink-1); font: 11px var(--font-mono); line-height: 16px; }
 .vault-chip.derived { background: none; border-style: dashed; color: var(--ink-2); }
@@ -3974,7 +3978,7 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
 .vault-chevron:hover { color: var(--ink); }
 .vault-key { font: 12px var(--font-mono); color: var(--ink); min-width: 140px; overflow-wrap: anywhere; }
 .vault-value { display: inline-flex; align-items: center; gap: 6px; font: 12px var(--font-mono); color: var(--ink-1); min-width: 0; }
-.vault-value.plain { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.vault-value.plain { max-width: min(60ch, 40vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
 .vault-value.muted, .vault-line.muted { color: var(--ink-3); font-family: var(--font-sans); font-size: 12px; }
 .vault-mask { letter-spacing: 0.08em; color: var(--ink-2); }
 .vault-mask.revealed { color: var(--warn); letter-spacing: normal; user-select: all; overflow-wrap: anywhere; }
@@ -3992,7 +3996,7 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
 .vault-icon-btn:disabled { opacity: 0.45; cursor: default; }
 .vault-lines { display: flex; flex-direction: column; gap: 2px; padding: 2px 8px 8px 30px; border-top: 1px solid var(--rule-soft); }
 .vault-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px; font-size: 12px; }
-.vault-line-ws { min-width: 120px; color: var(--ink); overflow-wrap: anywhere; }
+.vault-line-ws { flex: 0 0 clamp(120px, 20%, 240px); min-width: 120px; color: var(--ink); overflow-wrap: anywhere; }
 .vault-line-mode { color: var(--ink-2); }
 .vault-line-mode.override { color: var(--info); }
 .vault-line-form { display: flex; gap: 6px; align-items: center; flex-basis: 100%; padding-left: 128px; }
