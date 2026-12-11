@@ -480,3 +480,45 @@ func TestServer_SecondConnAttachToHeldSessionRejected(t *testing.T) {
 		t.Fatal("first connection went blind after the rejected second attach")
 	}
 }
+
+// The wire path of fleet-host's BrokerOps.close: a fresh connection
+// ATTACHes a dead session (ok + ENDED), CLOSEs it, and the id is free.
+func TestServer_CloseDeadSessionFromFreshConnThenCreate(t *testing.T) {
+	conn, sockPath, cleanup := startTestServerWithPath(t)
+	defer cleanup()
+
+	// cat of /dev/null exits at once: a dead session that stays listed.
+	_ = proto.WriteJSONFrame(conn, proto.FrameCreate, proto.CreateRequest{ID: "tab", Cols: 80, Rows: 24, Args: []string{"/dev/null"}})
+	expectFrame(t, conn, proto.FrameCreated)
+	_ = proto.WriteJSONFrame(conn, proto.FrameAttach, proto.AttachRequest{ID: "tab", Channel: 1})
+	expectFrame(t, conn, proto.FrameAttached)
+	readUntilFrame(t, conn, proto.FrameEnded)
+	_ = proto.WriteJSONFrame(conn, proto.FrameDetach, proto.ChannelRequest{Channel: 1})
+	readUntilFrame(t, conn, proto.FrameDetached)
+
+	c2, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c2.Close()
+	_ = proto.WriteJSONFrame(c2, proto.FrameAttach, proto.AttachRequest{ID: "tab", Channel: 1})
+	var att proto.AttachResponse
+	_ = json.Unmarshal(expectFrame(t, c2, proto.FrameAttached), &att)
+	if !att.OK {
+		t.Fatalf("ATTACH of a dead session: %+v", att)
+	}
+	readUntilFrame(t, c2, proto.FrameEnded)
+	_ = proto.WriteJSONFrame(c2, proto.FrameClose, proto.ChannelRequest{Channel: 1})
+	var closed proto.ChannelResponse
+	_ = json.Unmarshal(readUntilFrame(t, c2, proto.FrameClosed), &closed)
+	if !closed.OK {
+		t.Fatalf("CLOSE of a dead session: %+v", closed)
+	}
+
+	_ = proto.WriteJSONFrame(c2, proto.FrameCreate, proto.CreateRequest{ID: "tab", Cols: 80, Rows: 24})
+	var created proto.CreateResponse
+	_ = json.Unmarshal(readUntilFrame(t, c2, proto.FrameCreated), &created)
+	if !created.OK {
+		t.Fatalf("CREATE after CLOSE: %+v", created)
+	}
+}

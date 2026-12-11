@@ -290,3 +290,33 @@ func TestBrokerSessionIDExported(t *testing.T) {
 		t.Fatalf("child env missing broker session id; output=%q", sess.ring.Snapshot())
 	}
 }
+
+// The host's restart (sessions:restart) relies on this: a dead session
+// stays listed until Close, and Close frees its id for a new Create.
+func TestManager_CloseDeadThenRecreateSameID(t *testing.T) {
+	mgr := NewManager(ManagerConfig{ClaudeExec: "/bin/true", RingBufBytes: 1024})
+	defer mgr.CloseAll()
+	dead, err := mgr.Create("tab-1", 80, 24, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	select {
+	case <-dead.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("session never exited")
+	}
+	if mgr.Get("tab-1") == nil {
+		t.Fatal("a dead session should stay listed until Close")
+	}
+	if _, err := mgr.Create("tab-1", 80, 24, nil); err != ErrIDInUse {
+		t.Fatalf("Create over a dead session: got %v, want ErrIDInUse", err)
+	}
+	mgr.Close("tab-1")
+	again, err := mgr.Create("tab-1", 80, 24, []string{"--resume", "x"})
+	if err != nil {
+		t.Fatalf("Create after Close: %v", err)
+	}
+	if again == dead {
+		t.Fatal("Create after Close returned the dead session")
+	}
+}
