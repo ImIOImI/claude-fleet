@@ -166,12 +166,15 @@ class SessionTap {
     if (!this.upstream && !this.ended) {
       this.opening ??= this.open();
       const r = await this.opening;
+      if (this.restarted) return { ok: false, error: 'restarted' };
       if (!r.ok) {
         this.opening = null;
         if (this.viewers.size === 0) this.onRetire(this);
         return r;
       }
     }
+    // retireForRestart's shutdown alone detaches; the caller re-attaches to the new session.
+    if (this.restarted) return { ok: false, error: 'restarted' };
     this.viewers.set(v, channel);
     return { ok: true };
   }
@@ -241,7 +244,7 @@ class SessionTap {
   }
 
   async leave(v: Viewer): Promise<void> {
-    if (!this.viewers.delete(v) || this.viewers.size > 0) return;
+    if (!this.viewers.delete(v) || this.viewers.size > 0 || this.restarted) return;
     const up = this.upstream;
     this.upstream = null;
     this.onRetire(this);

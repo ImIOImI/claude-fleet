@@ -890,6 +890,7 @@ describe('AttachHub.restart (D187–D193)', () => {
       await gate;
       return r;
     };
+    const old = broker.sessions.get('tab')!;
     const rec = sinkRecorder();
     const attached = hub.viewer({ identity: bob, tier: 'read' }, rec.sink).receive(jsonFrame(FrameType.ATTACH, { id: 'tab', channel: 1 }));
     await new Promise((r) => setTimeout(r, 0));
@@ -899,6 +900,7 @@ describe('AttachHub.restart (D187–D193)', () => {
     expect(await p).toMatchObject({ ok: true, replayed: false });
     await attached;
     expect(broker.closes).toEqual(['tab']);
+    expect([old.detached, old.handlers]).toEqual([1, null]);
     expect(rec.frames.filter((f) => f.type === FrameType.ATTACHED).map((f) => f.json)).toEqual([{ channel: 1, ok: true }]);
     expect(endedOf(rec)).toEqual([]);
     expect(broker.sessions.get('tab')!.handlers).not.toBeNull();

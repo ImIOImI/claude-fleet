@@ -55,6 +55,8 @@ export function fakeBroker(initial: string[] = []) {
         },
         async detach() {
           s.detached++;
+          // As the real broker: the detach is a round-trip, not instant.
+          await new Promise((r) => setTimeout(r, 0));
           s.handlers = null;
         }
       };
