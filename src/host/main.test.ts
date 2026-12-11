@@ -308,6 +308,22 @@ describe('runHost', () => {
     await vi.waitFor(() => expect(list).toHaveBeenCalled());
   });
 
+  it('serves sessions:restart on the hub at session tier; without db: only fresh', async () => {
+    const r = await start();
+    const post = (args: unknown[]) =>
+      fetch(`${r.url}/rpc/sessions:restart`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args })
+      });
+    const resume = await post(['s1']);
+    expect([resume.status, await resume.json()]).toEqual([503, { ok: false, error: 'sessions unavailable' }]);
+    const fresh = await post(['s1', { fresh: true }]);
+    expect([fresh.status, await fresh.json()]).toEqual([200, { ok: true, result: { ok: true, replayed: false, fresh: true } }]);
+    expect(r.broker.closes).toEqual(['s1']);
+    expect(r.broker.created.map((c) => c.id)).toEqual(['s1']);
+  });
+
   it('a standby never lists the broker', async () => {
     const taken: LeaseStore = { tryAcquire: async () => null, renew: async () => false, release: async () => undefined };
     const broker = fakeBroker();

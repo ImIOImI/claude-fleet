@@ -26,6 +26,7 @@ import { LEASE_RENEW_MS, LEASE_TTL_MS, LeaseManager, memoryLeaseStore, type Leas
 import { postgresLeaseStore } from './pgLease.js';
 import { createLogger, type LogSink } from './log.js';
 import { brokerRpcChannels } from './rpc.js';
+import { restartRpcChannels } from './restartRpc.js';
 import { MESH_WAIT_MS, waitForMesh, type MeshState } from './mesh.js';
 import { createPublishRoute, hostSecretValues } from './publishRoute.js';
 import { createHostServer, installCrashGuards, type HostServer } from './server.js';
@@ -217,11 +218,13 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
     // Only a known drain refuses; while unknown the broker itself still refuses (D147).
     draining: () => gate.phase() === 'draining',
     createArgs: config.db ? (a) => [...a, ...mcpArgs] : undefined,
+    headless: (id) => gate.last()?.sessions.some((s) => s.id === id && s.headless === true) ?? false,
     ...(config.db
       ? {
           recordOwner: async (c: OwnerClaim) => (await readyHolder()).owners.record(c),
           releaseOwner: async (c: OwnerClaim) => (await readyHolder()).owners.release(c.brokerSessionId, c.sessionId),
-          pinState: async (sessionId: string) => (await readyHolder()).owners.pinState(sessionId)
+          pinState: async (sessionId: string) => (await readyHolder()).owners.pinState(sessionId),
+          latestSessionOf: async (ids: readonly string[]) => (await readyHolder()).owners.latestSessionOf(ids)
         }
       : {})
   });
@@ -245,6 +248,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
     events,
     rpc: new Map([
       ...brokerRpcChannels(ops, hub.owners, env.port),
+      ...restartRpcChannels(hub),
       ...historyRpcChannels(() => holderNow?.history ?? null, { search: () => config.search.embedder }),
       ...drainRpcChannels(() => holderNow?.drains ?? null, { db: !!config.db }),
       ...automationRpcChannels(() => (holderNow ? runtimeOf(holderNow.automations, () => ({ id: workspaceId as string, name: config.workspace.name })) : null))
