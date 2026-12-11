@@ -31,6 +31,7 @@ export const CONTROL_PER_SEC = 10;
 /** One drain NOTICE per viewer channel per interval (D147). */
 export const HUB_NOTICE_MS = 5_000;
 export const DRAINING_CREATE_ERROR = 'draining: the workspace is restarting';
+export const OWNER_REFUSED_ERROR = 'could not record the session owner';
 
 export interface AttachHubOptions {
   /** fleet-host's own port, which KILLPORT must never reach. */
@@ -224,6 +225,7 @@ export class AttachHub {
   readonly releaseOwner: ((c: OwnerClaim) => Promise<void>) | undefined;
   readonly pinState: ((sessionId: string) => Promise<PinState>) | undefined;
   readonly draining: () => boolean;
+  private readonly openViewers = new Set<Viewer>();
 
   constructor(
     readonly ops: BrokerOps,
@@ -285,7 +287,55 @@ export class AttachHub {
   }
 
   viewer(principal: Principal, sink: ViewerSink): Viewer {
-    return new Viewer(this, principal, sink);
+    const v = new Viewer(this, principal, sink);
+    this.openViewers.add(v);
+    return v;
+  }
+
+  forgetViewer(v: Viewer): void {
+    this.openViewers.delete(v);
+  }
+
+  get viewerCount(): number {
+    return this.openViewers.size;
+  }
+
+  /** Only the verified principal names the owner; nothing in the frame does. */
+  ownerClaim(principal: Principal, brokerSessionId: string, sessionId: string): OwnerClaim | null {
+    try {
+      return { brokerSessionId, sessionId, owner: ownerOfIdentity(principal.identity), startedAt: this.now() };
+    } catch (err) {
+      this.log?.log('error', 'session owner unusable', { id: brokerSessionId, error: err });
+      return null;
+    }
+  }
+
+  /** The CREATE a viewer frame and a restart share: owner row first (D116), then the broker. */
+  async createSession(
+    principal: Principal,
+    id: string,
+    c: { args: string[]; sessionId: string },
+    cols: number,
+    rows: number,
+    o: { record?: boolean } = {}
+  ): Promise<{ ok: boolean; error?: string }> {
+    const claim = this.ownerClaim(principal, id, c.sessionId);
+    if (!claim) return { ok: false, error: OWNER_REFUSED_ERROR };
+    let recorded = false;
+    try {
+      recorded = (o.record ?? true) ? ((await this.recordOwner?.(claim)) ?? false) : false;
+    } catch (err) {
+      this.log?.log('error', 'session owner not recorded', { id, error: err });
+      return { ok: false, error: OWNER_REFUSED_ERROR };
+    }
+    const args = this.createArgs(withAttribution(c.args, claim.owner));
+    // The owner lookups await: a drain may have started since the first check.
+    const r = this.draining() ? { ok: false, error: DRAINING_CREATE_ERROR } : await this.ops.create(id, cols, rows, args);
+    if (r.ok) this.setOwner(id, ownerKey(principal.identity));
+    else if (recorded) {
+      await this.releaseOwner?.(claim).catch((err: Error) => this.log?.log('warn', 'session owner release failed', { id, error: err.message }));
+    }
+    return r;
   }
 }
 
@@ -412,6 +462,7 @@ export class Viewer {
   async dispose(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.hub.forgetViewer(this);
     const taps = [...this.channels.values()];
     this.channels.clear();
     await Promise.all(taps.map((t) => t.leave(this)));
@@ -527,16 +578,6 @@ export class Viewer {
     this.reply(FrameType.CLOSED, { channel: req.channel, ok: true });
   }
 
-  /** Only the verified principal names the owner; nothing in the frame does. */
-  private ownerClaim(brokerSessionId: string, sessionId: string): OwnerClaim | null {
-    try {
-      return { brokerSessionId, sessionId, owner: ownerOfIdentity(this.principal.identity), startedAt: this.hub.now() };
-    } catch (err) {
-      this.hub.log?.log('error', 'session owner unusable', { id: brokerSessionId, error: err });
-      return null;
-    }
-  }
-
   /**
    * A viewer-named id must look minted or already be this host's, and never a published session's.
    * `record` is false for a session that predates owner rows, so its first resumer doesn't become its owner.
@@ -552,7 +593,6 @@ export class Viewer {
     if (this.hub.draining()) return this.reply(FrameType.CREATED, { id, ok: false, error: DRAINING_CREATE_ERROR });
     const gated = hostCreateArgs(req.args);
     if (!gated) return this.reply(FrameType.CREATED, { id, ok: false, error: 'forbidden: unsupported create args' });
-    const refused = (): void => this.reply(FrameType.CREATED, { id, ok: false, error: 'could not record the session owner' });
     let record = true;
     if (gated.fromViewer) {
       let pin: { ok: boolean; record: boolean };
@@ -560,30 +600,12 @@ export class Viewer {
         pin = await this.pinCheck(gated.sessionId);
       } catch (err) {
         this.hub.log?.log('error', 'session id lookup failed', { id, error: err });
-        return refused();
+        return this.reply(FrameType.CREATED, { id, ok: false, error: OWNER_REFUSED_ERROR });
       }
       if (!pin.ok) return this.reply(FrameType.CREATED, { id, ok: false, error: 'forbidden: unsupported session id' });
       record = pin.record;
     }
-    const claim = this.ownerClaim(id, gated.sessionId);
-    if (!claim) return refused();
-    let recorded = false;
-    try {
-      recorded = record ? ((await this.hub.recordOwner?.(claim)) ?? false) : false;
-    } catch (err) {
-      this.hub.log?.log('error', 'session owner not recorded', { id, error: err });
-      return refused();
-    }
-    const args = this.hub.createArgs(withAttribution(gated.args, claim.owner));
-    // The owner lookups await: a drain may have started since the first check.
-    const r = this.hub.draining()
-      ? { ok: false, error: DRAINING_CREATE_ERROR }
-      : await this.hub.ops.create(id, dim(req.cols, 80), dim(req.rows, 24), args);
-    if (r.ok) this.hub.setOwner(id, ownerKey(this.principal.identity));
-    else if (recorded) {
-      await this.hub.releaseOwner?.(claim).catch((err: Error) => this.hub.log?.log('warn', 'session owner release failed', { id, error: err.message }));
-    }
+    const r = await this.hub.createSession(this.principal, id, gated, dim(req.cols, 80), dim(req.rows, 24), { record });
     this.reply(FrameType.CREATED, { id, ok: r.ok, ...(r.error ? { error: r.error } : {}) });
   }
-
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FrameType, MAX_FRAME_PAYLOAD, encodeChannelData, encodeFrame } from '../main/broker.js';
 import type { Tier } from '../main/identity/grants.js';
 import { AttachHub, DRAINING_CREATE_ERROR, MAX_PENDING_BYTES, MAX_PENDING_FRAMES, ReplayBuffer, trimToSafeStart, type AttachHubOptions } from './attachHub.js';
@@ -392,6 +392,57 @@ describe('CREATE records the owner from the principal', () => {
       await v.receive(jsonFrame(FrameType.CREATE, { id: 'n' }));
       expect(claims).toEqual([]);
     }
+  });
+});
+
+describe('AttachHub.createSession', () => {
+  const ALICE = { identity: alice, tier: 'session' as const };
+
+  it('writes the owner row, starts claude with attribution and makes the caller the CLOSE owner', async () => {
+    const broker = fakeBroker([]);
+    const claims: OwnerClaim[] = [];
+    const hub = new AttachHub(broker.ops, { now: () => 42, recordOwner: async (c) => { claims.push(c); return true; } });
+    const create = vi.spyOn(broker.ops, 'create');
+    expect(await hub.createSession(ALICE, 'n', { args: ['--settings', RUNNER_HOOK_SETTINGS, '--resume', UUID], sessionId: UUID }, 100, 30)).toEqual({ ok: true });
+    expect(claims).toEqual([{ brokerSessionId: 'n', sessionId: UUID, startedAt: 42, owner: ownerOfIdentity(alice) }]);
+    expect(create).toHaveBeenCalledWith('n', 100, 30, ['--settings', SETTINGS_ARG, '--resume', UUID]);
+    expect(hub.owners.get('n')).toBe('github:1');
+  });
+
+  it('record: false writes no row', async () => {
+    const broker = fakeBroker([]);
+    const claims: OwnerClaim[] = [];
+    const hub = new AttachHub(broker.ops, { recordOwner: async (c) => { claims.push(c); return true; } });
+    expect(await hub.createSession(ALICE, 'n', { args: [], sessionId: UUID }, 80, 24, { record: false })).toEqual({ ok: true });
+    expect(claims).toEqual([]);
+  });
+
+  it('a broker refusal releases the row it wrote and sets no owner', async () => {
+    const broker = fakeBroker(['n']);
+    const released: OwnerClaim[] = [];
+    const hub = new AttachHub(broker.ops, { recordOwner: async () => true, releaseOwner: async (c) => { released.push(c); } });
+    expect(await hub.createSession(ALICE, 'n', { args: [], sessionId: UUID }, 80, 24)).toEqual({ ok: false, error: 'session id in use' });
+    expect(released.map((c) => c.sessionId)).toEqual([UUID]);
+    expect(hub.owners.has('n')).toBe(false);
+  });
+
+  it('an unrecordable owner or a failed row write refuses before the broker', async () => {
+    const broker = fakeBroker([]);
+    const hub = new AttachHub(broker.ops, { recordOwner: async () => { throw new Error('fenced off'); } });
+    expect(await hub.createSession(ALICE, 'n', { args: [], sessionId: UUID }, 80, 24)).toEqual({ ok: false, error: 'could not record the session owner' });
+    expect(await hub.createSession({ identity: person('-odd', 3), tier: 'session' }, 'n', { args: [], sessionId: UUID }, 80, 24))
+      .toEqual({ ok: false, error: 'could not record the session owner' });
+    expect(broker.created).toEqual([]);
+  });
+});
+
+describe('viewer set', () => {
+  it('holds every open viewer until it is disposed', async () => {
+    const hub = new AttachHub(fakeBroker([]).ops);
+    const v = hub.viewer({ identity: alice, tier: 'read' }, sinkRecorder().sink);
+    expect(hub.viewerCount).toBe(1);
+    await v.dispose();
+    expect(hub.viewerCount).toBe(0);
   });
 });
 
