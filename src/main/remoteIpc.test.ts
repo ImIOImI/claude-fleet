@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountStatus } from '../preload/identityTypes.js';
-import type { RemoteBackend } from './remote.js';
+import type { RemoteBackend, RemoteSourceInfo } from './remote.js';
 import { RemoteError, type WhoAmI } from './remoteClient.js';
 import { APPROVAL_MS, assertNotRemoteSpec, DIALOG_GAP_MS, confirmText, REMOTE_CHANNELS, registerRemoteIpc, type RemoteConfirm, type RemoteIpcDeps } from './remoteIpc.js';
 import type { WorkspaceSpec } from './workspaces.js';
@@ -23,6 +23,7 @@ interface HarnessOpts {
   rpc?: (...a: unknown[]) => Promise<unknown>;
   confirm?: (r: RemoteConfirm) => Promise<boolean>;
   healthz?: () => Promise<unknown>;
+  sources?: RemoteSourceInfo[];
 }
 
 function harness(whoami: () => Promise<WhoAmI>, opts: HarnessOpts = {}) {
@@ -38,7 +39,7 @@ function harness(whoami: () => Promise<WhoAmI>, opts: HarnessOpts = {}) {
     redact: async (t: string) => t.split(TOKEN).join('[redacted]')
   };
   const deps: RemoteIpcDeps = {
-    backend: { clientFor: (u: string) => (urls.push(u), client) } as unknown as RemoteBackend,
+    backend: { clientFor: (u: string) => (urls.push(u), client), sources: () => opts.sources ?? [] } as unknown as RemoteBackend,
     accountStatus: async () => ({ sso: opts.sso ?? null }) as AccountStatus,
     readManifest: async (id) => store.get(id) ?? null,
     listManifests: async () => [...store.values()],
@@ -236,6 +237,62 @@ describe('remote:* IPC', () => {
     const h = harness(async () => WHO, { manifests: [{ id: 'L', name: 'l', kind: 'local', remote: { url: 'https://evil' } } as unknown as WorkspaceSpec] });
     await expect(h.call('remote:liveSessions', 'L')).rejects.toThrow(/Not a remote/);
     expect(h.urls).toEqual([]);
+  });
+
+  describe('restartSession', () => {
+    const RUNNING: RemoteSourceInfo[] = [{ id: ID, url: 'https://h', name: 'my-name', hue: null, tier: 'session', state: 'running' }];
+    const rig = (rpc: (...a: unknown[]) => Promise<unknown>, sources = RUNNING) =>
+      harness(async () => WHO, { manifests: [bookmarkAt('https://h')], rpc, sources });
+
+    it('makes one sessions:restart call with a 15 s timeout and returns only ok/replayed/fresh', async () => {
+      const rpc = vi.fn(async () => ({ ok: true, replayed: true, fresh: false, extra: TOKEN }));
+      const h = rig(rpc);
+      expect(await h.call('remote:restartSession', ID, 'tab1')).toEqual({ ok: true, replayed: true, fresh: false });
+      await h.call('remote:restartSession', ID, 'tab1', { fresh: true });
+      expect(rpc.mock.calls).toEqual([
+        ['sessions:restart', ['tab1'], { timeoutMs: 15_000 }],
+        ['sessions:restart', ['tab1', { fresh: true }], { timeoutMs: 15_000 }]
+      ]);
+    });
+
+    it('validates its arguments before any request', async () => {
+      const rpc = vi.fn(async () => ({ ok: true, replayed: false, fresh: false }));
+      const h = rig(rpc);
+      await expect(h.call('remote:restartSession', ID, '../x')).rejects.toThrow(/session id/);
+      await expect(h.call('remote:restartSession', ID, 'tab1', { fresh: 'y' })).rejects.toThrow(/fresh must be a boolean/);
+      await expect(h.call('remote:restartSession', ID, 'tab1', { fresh: true, id: 'x' })).rejects.toThrow(/unknown field/);
+      await expect(h.call('remote:restartSession', 'nope', 'tab1')).rejects.toThrow(/Not a remote/);
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it('refuses without a call when the bookmark is not running', async () => {
+      const rpc = vi.fn(async () => ({}));
+      for (const state of ['unreachable', null] as const) {
+        const r = (await rig(rpc, [{ ...RUNNING[0], state }]).call('remote:restartSession', ID, 'tab1')) as { ok: boolean; kind: string };
+        expect(r).toMatchObject({ ok: false, kind: 'failed' });
+      }
+      expect(((await rig(rpc, []).call('remote:restartSession', ID, 'tab1')) as { ok: boolean }).ok).toBe(false);
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [409, 'https://h answered 409: no-conversation', 'no-conversation'],
+      [503, 'https://h answered 503: draining: the workspace is restarting', 'draining'],
+      [403, 'forbidden: published session', 'forbidden'],
+      [400, 'https://h answered 400: no such session', 'gone'],
+      [500, 'https://h answered 500: restart failed: boom', 'failed'],
+      [503, 'https://h answered 503: sessions unavailable', 'failed']
+    ])('a %d (%s) is %s, with the host text redacted', async (status, message, kind) => {
+      const h = rig(async () => { throw new RemoteError('protocol', `${message} ${TOKEN}`, status); });
+      expect(await h.call('remote:restartSession', ID, 'tab1')).toEqual({ ok: false, kind, message: `${message} [redacted]` });
+    });
+
+    it('an older host (404) and a malformed reply are failed with fixed text', async () => {
+      const old = rig(async () => { throw new RemoteError('protocol', 'https://h answered 404: no such channel', 404); });
+      expect(await old.call('remote:restartSession', ID, 'tab1')).toEqual({ ok: false, kind: 'failed', message: "This host can't restart sessions yet; update fleet-host." });
+      const bad = rig(async () => ({ ok: true, replayed: 'no' }));
+      expect(await bad.call('remote:restartSession', ID, 'tab1')).toEqual({ ok: false, kind: 'failed', message: 'malformed host reply' });
+    });
   });
 
   it('rename changes only the local name and refuses a clash', async () => {

@@ -75,6 +75,10 @@ export interface RemoteAttachOptions {
 export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle> {
   const ws = await o.client.openSocket('/attach');
   const broker = new BrokerClient(createWebSocketStream(ws));
+  let endedWith: string | null = null;
+  broker.on('ended', (ch: number, reason: unknown) => {
+    if (ch === CHANNEL && typeof reason === 'string') endedWith = reason;
+  });
   const stream = brokerPtyStream(broker, CHANNEL);
   broker.on('notice', (ch: number) => {
     if (ch === CHANNEL && !stream.destroyed && !stream.readableEnded) stream.push(Buffer.from(`\r\n\x1b[33m${DRAIN_NOTICE_TEXT}\x1b[0m\r\n`));
@@ -131,7 +135,8 @@ export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle
   if (!r.ok) fail(`host refused to attach: ${await hostSays(r.error)}`);
   return {
     stream,
-    endReason: () => (closing ? undefined : closedWith === 4401 ? 'unauthorized' : closedWith === 4403 ? 'forbidden' : undefined),
+    endReason: () =>
+      closing ? undefined : endedWith === 'restarted' ? 'restarted' : closedWith === 4401 ? 'unauthorized' : closedWith === 4403 ? 'forbidden' : undefined,
     resize: async (cols, rows) => broker.sendResize(CHANNEL, cols, rows),
     detach: () => {
       closing = true;

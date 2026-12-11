@@ -141,6 +141,19 @@ describe('attachRemotePty', () => {
     expect(h.endReason?.()).toBe('forbidden');
   });
 
+  it("reports the host's restart as a restarted end; the next attach finds the new session", async () => {
+    const { broker, client, hub } = await rig(['s1']);
+    const h = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true });
+    const out = collect(h);
+    await expect.poll(() => broker.sessions.get('s1')!.handlers !== null).toBe(true);
+    await hub.restart('s1', { identity: person('owner', 2, ['acme/platform']), tier: 'session' }, { fresh: true });
+    await expect.poll(() => out.ended()).toBe(true);
+    expect(h.endReason?.()).toBe('restarted');
+    const again = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true });
+    expect(broker.created.map((c) => c.id)).toEqual(['s1']);
+    again.detach();
+  });
+
   it('a detach adds no notice', async () => {
     const { client } = await rig(['s1']);
     const h = await attachRemotePty({ client: client(READER), sessionId: 's1', cols: 80, rows: 24, canCreate: false });

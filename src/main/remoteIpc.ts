@@ -3,7 +3,9 @@
 // Every reply is built field by field: no token and no unvetted host field reaches the renderer.
 import type { IpcHandleLike } from './vaultIpc.js';
 import type { AccountStatus } from '../preload/identityTypes.js';
-import type { RemoteAddOptions, RemoteDrain, RemoteLiveSession, RemoteProbe, RemoteProbeErr, RemoteProbeOk } from '../preload/remoteTypes.js';
+import type {
+  RemoteAddOptions, RemoteDrain, RemoteLiveSession, RemoteProbe, RemoteProbeErr, RemoteProbeOk, RemoteRestartErrorKind, RemoteRestartResult
+} from '../preload/remoteTypes.js';
 import { EMPTY_REMOTE_AUTH, type RemoteAuthState } from '../preload/remoteAuth.js';
 import type { RemoteBackend } from './remote.js';
 import { oneLine, RemoteError } from './remoteClient.js';
@@ -12,7 +14,7 @@ import { assertValidWorkspaceName } from './paths.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { FACTORY_MIRROR, type WorkspaceSpec } from './workspaces.js';
 
-export const REMOTE_CHANNELS = ['remote:probe', 'remote:add', 'remote:rename', 'remote:liveSessions', 'remote:drainStates', 'remote:authState'] as const;
+export const REMOTE_CHANNELS = ['remote:probe', 'remote:add', 'remote:rename', 'remote:liveSessions', 'remote:restartSession', 'remote:drainStates', 'remote:authState'] as const;
 
 const MAX_URL_LEN = 2048;
 const MAX_LIVE_SESSIONS = 1000;
@@ -97,6 +99,26 @@ const DIALOG_BUSY: RemoteProbeErr = {
   kind: 'declined',
   message: 'A sign-in confirmation was shown moments ago, so nothing was sent. Try again in a few seconds.'
 };
+
+export const RESTART_TIMEOUT_MS = 15_000;
+const RESTART_UNSUPPORTED = "This host can't restart sessions yet; update fleet-host.";
+
+function parseRestartOptions(raw: unknown): { fresh?: true } {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('remote:restartSession options must be an object');
+  const o = raw as Record<string, unknown>;
+  if (Object.keys(o).some((k) => k !== 'fresh')) throw new Error('remote:restartSession options: unknown field');
+  if (o.fresh !== undefined && typeof o.fresh !== 'boolean') throw new Error('remote:restartSession options: fresh must be a boolean');
+  return o.fresh === true ? { fresh: true } : {};
+}
+
+function restartErrorKind(err: RemoteError): RemoteRestartErrorKind {
+  if (err.status === 409) return 'no-conversation';
+  if (err.status === 503 && /draining/.test(err.message)) return 'draining';
+  if (err.status === 403 || err.kind === 'forbidden') return 'forbidden';
+  if (err.status === 400 && /no such session/.test(err.message)) return 'gone';
+  return 'failed';
+}
 
 export function registerRemoteIpc(ipc: IpcHandleLike, deps: RemoteIpcDeps): void {
   const now = deps.now ?? Date.now;
@@ -289,6 +311,28 @@ export function registerRemoteIpc(ipc: IpcHandleLike, deps: RemoteIpcDeps): void
       out.push({ id: o.id, alive: o.alive, mine: o.mine === true });
     }
     return out;
+  });
+
+  ipc.handle('remote:restartSession', async (_e, id: unknown, brokerSessionId: unknown, rawOpts: unknown): Promise<RemoteRestartResult> => {
+    if (typeof brokerSessionId !== 'string' || !SESSION_ID_RE.test(brokerSessionId)) throw new Error('remote:restartSession needs a session id');
+    const opts = parseRestartOptions(rawOpts);
+    const m = await bookmark(id);
+    const src = deps.backend.sources().find((s) => s.id === m.id);
+    if (src?.state !== 'running') {
+      return { ok: false, kind: 'failed', message: src?.state === null ? `${m.name} is still being checked` : `${m.name} is unreachable; try again when it's back` };
+    }
+    const client = deps.backend.clientFor(m.remote.url);
+    let reply: unknown;
+    try {
+      reply = await client.rpc<unknown>('sessions:restart', opts.fresh ? [brokerSessionId, opts] : [brokerSessionId], { timeoutMs: RESTART_TIMEOUT_MS });
+    } catch (err) {
+      if (!(err instanceof RemoteError)) return { ok: false, kind: 'failed', message: 'Unexpected error talking to the host' };
+      if (err.status === 404) return { ok: false, kind: 'failed', message: RESTART_UNSUPPORTED };
+      return { ok: false, kind: restartErrorKind(err), message: await client.redact(err.message) };
+    }
+    const o = reply as { ok?: unknown; replayed?: unknown; fresh?: unknown } | null;
+    if (o?.ok !== true || typeof o.replayed !== 'boolean' || typeof o.fresh !== 'boolean') return { ok: false, kind: 'failed', message: 'malformed host reply' };
+    return { ok: true, replayed: o.replayed, fresh: o.fresh };
   });
 
   ipc.handle('remote:rename', async (_e, id: unknown, name: unknown) => {

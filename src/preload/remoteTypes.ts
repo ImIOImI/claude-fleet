@@ -2,8 +2,8 @@
 
 export type RemoteTier = 'read' | 'steer' | 'session';
 
-/** The host closed a live remote socket: 4401 `unauthorized`, 4403 `forbidden`. */
-export type PtyEndReason = 'unauthorized' | 'forbidden';
+/** The host closed a live remote socket (4401 `unauthorized`, 4403 `forbidden`), or restarted its session (`restarted`). */
+export type PtyEndReason = 'unauthorized' | 'forbidden' | 'restarted';
 
 /** Payload of `pty:end:<id>`. */
 export interface PtyEndInfo {
@@ -64,6 +64,22 @@ export interface RemoteLiveSession {
   /** The viewer created it (host-reported; the host still decides CLOSE). */
   mine: boolean;
 }
+
+export interface RemoteRestartOptions {
+  /** Start a new conversation under the same broker id instead of resuming the host-known one. */
+  fresh?: boolean;
+}
+
+export type RemoteRestartErrorKind = 'no-conversation' | 'draining' | 'forbidden' | 'gone' | 'failed';
+
+export interface RemoteRestartErr {
+  ok: false;
+  kind: RemoteRestartErrorKind;
+  /** Host text, redacted, one line. */
+  message: string;
+}
+
+export type RemoteRestartResult = { ok: true; replayed: boolean; fresh: boolean } | RemoteRestartErr;
 
 /** A remote host's view of its workspace pod (`broker:drain`, D152). Times are epoch ms. */
 export interface RemoteDrain {
