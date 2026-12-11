@@ -2,6 +2,7 @@
 // every viewer frame, checks its tier, and relays through a single upstream
 // attachment per session, fanning OUTPUT out and replaying recent output to
 // newcomers as HISTORY.
+import { randomUUID } from 'node:crypto';
 import {
   FrameType,
   MAX_FRAME_PAYLOAD,
@@ -16,6 +17,7 @@ import { DEFAULT_PORT } from './config.js';
 import { portKillRefusal, type BrokerOps, type Upstream } from './brokerOps.js';
 import type { Logger } from './log.js';
 import { CLIENT_FRAME_TIER, RESPONSE_OF, V4_UUID_RE, decodeResize, hostCreateArgs, validSessionId } from './frameGate.js';
+import { claudeCreateArgs } from '../main/claudeArgs.js';
 import { ownerOfIdentity, type OwnerClaim } from './sessionOwners.js';
 import { withAttribution } from './attribution.js';
 
@@ -32,6 +34,27 @@ export const CONTROL_PER_SEC = 10;
 export const HUB_NOTICE_MS = 5_000;
 export const DRAINING_CREATE_ERROR = 'draining: the workspace is restarting';
 export const OWNER_REFUSED_ERROR = 'could not record the session owner';
+/** A restart of the same id this soon after a successful one is answered as replayed (D187). */
+export const RESTART_REPLAY_MS = 2_000;
+export const AUTOMATION_RESTART_ERROR = "forbidden: automation sessions can't be restarted";
+
+export type RestartRefusal = 'draining' | 'gone' | 'headless' | 'no-conversation' | 'published' | 'unavailable' | 'failed';
+
+export class RestartError extends Error {
+  constructor(
+    readonly code: RestartRefusal,
+    message: string
+  ) {
+    super(message);
+    this.name = 'RestartError';
+  }
+}
+
+export interface RestartResult {
+  ok: true;
+  replayed: boolean;
+  fresh: boolean;
+}
 
 export interface AttachHubOptions {
   /** fleet-host's own port, which KILLPORT must never reach. */
@@ -50,6 +73,10 @@ export interface AttachHubOptions {
   pinState?: (sessionId: string) => Promise<PinState>;
   /** The workspace pod is draining (DrainGate): INPUT and CREATE are refused here. */
   draining?: () => boolean;
+  /** broker session id → the claude session of its newest owner row in the hosted workspace (D189); absent without db. */
+  latestSessionOf?: (brokerSessionIds: readonly string[]) => Promise<Map<string, string>>;
+  /** The broker's last STATE marks the session headless (automation fresh and script steps). */
+  headless?: (id: string) => boolean;
 }
 
 export interface PinState {
@@ -123,6 +150,10 @@ class SessionTap {
   private upstream: Upstream | null = null;
   private opening: Promise<JoinResult> | null = null;
   ended = false;
+  /** The last size a viewer set; a restart CREATEs at it. */
+  size: { cols: number; rows: number } | null = null;
+  /** A restart retired it; a join that was still opening must re-attach to the new session. */
+  restarted = false;
 
   constructor(
     readonly id: string,
@@ -183,6 +214,7 @@ class SessionTap {
   }
 
   resize(cols: number, rows: number): void {
+    this.size = { cols, rows };
     this.upstream?.resize(cols, rows);
   }
 
@@ -198,6 +230,14 @@ class SessionTap {
     this.upstream = null;
     this.onRetire(this);
     if (up) await up.detach();
+  }
+
+  /** Retire for a restart, letting an in-flight open land first so its upstream is detached before the CLOSE. */
+  async retireForRestart(): Promise<void> {
+    this.restarted = true;
+    this.onRetire(this);
+    await this.opening?.catch(() => undefined);
+    await this.shutdown();
   }
 
   async leave(v: Viewer): Promise<void> {
@@ -225,6 +265,10 @@ export class AttachHub {
   readonly releaseOwner: ((c: OwnerClaim) => Promise<void>) | undefined;
   readonly pinState: ((sessionId: string) => Promise<PinState>) | undefined;
   readonly draining: () => boolean;
+  readonly latestSessionOf: ((ids: readonly string[]) => Promise<Map<string, string>>) | undefined;
+  readonly headless: (id: string) => boolean;
+  private readonly restarts = new Map<string, Promise<RestartResult>>();
+  private readonly recentRestarts = new Map<string, { at: number; fresh: boolean }>();
   private readonly openViewers = new Set<Viewer>();
 
   constructor(
@@ -241,6 +285,8 @@ export class AttachHub {
     this.releaseOwner = opts.releaseOwner;
     this.pinState = opts.pinState;
     this.draining = opts.draining ?? (() => false);
+    this.latestSessionOf = opts.latestSessionOf;
+    this.headless = opts.headless ?? (() => false);
   }
 
   setOwner(id: string, key: string): void {
@@ -336,6 +382,78 @@ export class AttachHub {
       await this.releaseOwner?.(claim).catch((err: Error) => this.log?.log('warn', 'session owner release failed', { id, error: err.message }));
     }
     return r;
+  }
+
+  /** Resolves once an in-flight restart of `id` settles, so an ATTACH or CREATE lands on the new session. */
+  restartSettled(id: string): Promise<void> {
+    return this.restarts.get(id)?.then(
+      () => undefined,
+      () => undefined
+    ) ?? Promise.resolve();
+  }
+
+  /** Close the broker session `id` (live or dead) and CREATE it again under the same id (D187–D193). */
+  async restart(id: string, principal: Principal, opts: { fresh?: boolean } = {}): Promise<RestartResult> {
+    const inflight = this.restarts.get(id);
+    if (inflight) return { ...(await inflight), replayed: true };
+    const t = this.now();
+    for (const [k, r] of this.recentRestarts) if (t - r.at >= RESTART_REPLAY_MS) this.recentRestarts.delete(k);
+    const recent = this.recentRestarts.get(id);
+    if (recent) return { ok: true, replayed: true, fresh: recent.fresh };
+    const p = this.runRestart(id, principal, opts.fresh === true);
+    this.restarts.set(id, p);
+    try {
+      const r = await p;
+      this.recentRestarts.set(id, { at: this.now(), fresh: r.fresh });
+      return r;
+    } finally {
+      this.restarts.delete(id);
+    }
+  }
+
+  private async runRestart(id: string, principal: Principal, fresh: boolean): Promise<RestartResult> {
+    if (this.draining()) throw new RestartError('draining', DRAINING_CREATE_ERROR);
+    if (!(await this.ops.list()).some((s) => s.id === id)) throw new RestartError('gone', 'no such session');
+    if (id.startsWith('auto-') || this.headless(id)) throw new RestartError('headless', AUTOMATION_RESTART_ERROR);
+    const sessionId = fresh ? randomUUID() : await this.conversationOf(id);
+    // Last refusal point that leaves viewers attached.
+    if (this.draining()) throw new RestartError('draining', DRAINING_CREATE_ERROR);
+    const dropped = [...this.openViewers].flatMap((v) => v.dropSession(id).map((d) => ({ v, ...d })));
+    const live = this.taps.get(id);
+    const size = live?.size ?? dropped.find((d) => d.tap.size)?.tap.size ?? { cols: 80, rows: 24 };
+    for (const d of dropped) d.v.deliverEnded(d.channel, 'restarted');
+    // The broker refuses another connection's CLOSE while the tap holds the session.
+    await live?.retireForRestart();
+    const mark = this.ownerMark();
+    const closed = await this.ops.close(id).catch((err: Error) => ({ ok: false, error: err.message }));
+    if (!closed.ok) throw new RestartError('failed', `restart failed: ${closed.error ?? 'close failed'}`);
+    const args = fresh ? claudeCreateArgs(undefined, sessionId) : claudeCreateArgs(sessionId);
+    const r = await this.createSession(principal, id, { args, sessionId }, size.cols, size.rows);
+    if (!r.ok) {
+      // A CREATE that slipped in after the CLOSE owns the id now.
+      if ((this.ownerSeq.get(id) ?? 0) <= mark) this.dropOwner(id);
+      if (r.error === DRAINING_CREATE_ERROR) throw new RestartError('draining', DRAINING_CREATE_ERROR);
+      throw new RestartError('failed', `restart failed: ${r.error ?? 'create failed'}`);
+    }
+    this.log?.log('info', 'session restarted', { id, sessionId, fresh, by: principal.identity.login });
+    return { ok: true, replayed: false, fresh };
+  }
+
+  /** The newest owner row's claude id; never one the desktop names (D189). */
+  private async conversationOf(id: string): Promise<string> {
+    if (!this.latestSessionOf) throw new RestartError('unavailable', 'sessions unavailable');
+    let sessionId: string | undefined;
+    let published = false;
+    try {
+      sessionId = (await this.latestSessionOf([id])).get(id);
+      if (sessionId) published = (await this.pinState?.(sessionId))?.published ?? false;
+    } catch (err) {
+      this.log?.log('error', 'session lookup failed', { id, error: err });
+      throw new RestartError('unavailable', 'sessions unavailable');
+    }
+    if (!sessionId) throw new RestartError('no-conversation', 'no-conversation');
+    if (published) throw new RestartError('published', 'forbidden: published session');
+    return sessionId;
   }
 }
 
@@ -438,6 +556,18 @@ export class Viewer {
 
   deliverNotice(channel: number, code: string): void {
     if (!this.closed) this.sink.send(encodeJSONFrame(FrameType.NOTICE, { channel, code }));
+  }
+
+  /** Forget every channel on session `id` without leaving its tap; the hub retires the tap itself. */
+  dropSession(id: string): Array<{ channel: number; tap: SessionTap }> {
+    const out: Array<{ channel: number; tap: SessionTap }> = [];
+    for (const [channel, tap] of this.channels) {
+      if (tap.id !== id) continue;
+      this.channels.delete(channel);
+      this.noticedAt.delete(channel);
+      out.push({ channel, tap });
+    }
+    return out;
   }
 
   private refuseInput(channel: number): void {
@@ -549,6 +679,7 @@ export class Viewer {
     if (!validSessionId(id) || !isChannel(channel)) {
       return this.reply(FrameType.ATTACHED, { channel, ok: false, error: 'bad request' });
     }
+    await this.hub.restartSettled(id);
     if (this.channels.has(channel)) {
       return this.reply(FrameType.ATTACHED, { channel, ok: false, error: 'channel in use' });
     }
@@ -557,6 +688,10 @@ export class Viewer {
     }
     const tap = this.hub.tap(id);
     const r = await tap.join(this, channel);
+    if (tap.restarted) {
+      if (r.ok) await tap.leave(this);
+      return this.attach(req);
+    }
     if (!r.ok) return this.reply(FrameType.ATTACHED, { channel, ok: false, error: r.error });
     if (this.closed) return tap.leave(this);
     this.channels.set(channel, tap);
@@ -590,6 +725,7 @@ export class Viewer {
   private async create(req: Json): Promise<void> {
     const { id } = req;
     if (!validSessionId(id)) return this.reply(FrameType.CREATED, { id, ok: false, error: 'bad session id' });
+    await this.hub.restartSettled(id);
     if (this.hub.draining()) return this.reply(FrameType.CREATED, { id, ok: false, error: DRAINING_CREATE_ERROR });
     const gated = hostCreateArgs(req.args);
     if (!gated) return this.reply(FrameType.CREATED, { id, ok: false, error: 'forbidden: unsupported create args' });
