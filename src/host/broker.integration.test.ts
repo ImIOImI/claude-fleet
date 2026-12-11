@@ -67,6 +67,27 @@ describe.runIf(BIN)('fleet-host against the real broker', () => {
     await watcher.dispose();
   });
 
+  it('ops.close kills a live session and drops a dead one; a missing id counts as closed', async () => {
+    const ops = brokerOps(socket);
+    expect(await ops.create('cl1', 80, 24, [])).toMatchObject({ ok: true });
+    expect(await ops.close('cl1')).toEqual({ ok: true });
+    expect(await ops.list()).not.toContainEqual(expect.objectContaining({ id: 'cl1' }));
+    expect(await ops.create('cl1', 80, 24, [])).toMatchObject({ ok: true });
+    const c = new BrokerClient(socket);
+    await c.ready();
+    try {
+      await c.attachSession('cl1', 3);
+      c.sendInput(3, Buffer.from('\x04'));
+      await expect.poll(async () => (await ops.list()).find((s) => s.id === 'cl1')?.alive, { timeout: 5000 }).toBe(false);
+    } finally {
+      c.close();
+    }
+    expect(await ops.close('cl1')).toEqual({ ok: true });
+    expect(await ops.create('cl1', 80, 24, [])).toMatchObject({ ok: true });
+    expect(await ops.close('cl1')).toEqual({ ok: true });
+    expect(await ops.close('never-existed')).toEqual({ ok: true });
+  });
+
   it('STATUS answers STATE; a headless CREATE shows as headless; WATCH streams changes', async () => {
     const c = new BrokerClient(socket);
     await c.ready();

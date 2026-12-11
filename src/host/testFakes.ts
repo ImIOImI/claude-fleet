@@ -17,6 +17,7 @@ export interface FakeSession {
   resizes: Array<[number, number]>;
   closed: boolean;
   detached: number;
+  dead: boolean;
 }
 
 export function fakeBroker(initial: string[] = []) {
@@ -27,9 +28,10 @@ export function fakeBroker(initial: string[] = []) {
     ok: true, alive: false, exitCode: -1, timedOut: false, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, ...r
   });
   const killed: number[] = [];
+  const closes: string[] = [];
   const ports: BrokerPortInfo[] = [{ port: 3000, session: 's1' }];
   const add = (id: string): FakeSession => {
-    const s: FakeSession = { handlers: null, inputs: [], resizes: [], closed: false, detached: 0 };
+    const s: FakeSession = { handlers: null, inputs: [], resizes: [], closed: false, detached: 0, dead: false };
     sessions.set(id, s);
     return s;
   };
@@ -65,6 +67,14 @@ export function fakeBroker(initial: string[] = []) {
       if (opts?.script) scripts.set(id, { spec: opts.script, result: null, released: false });
       return { ok: true };
     },
+    async close(id) {
+      closes.push(id);
+      const s = sessions.get(id);
+      // As the real broker: a fresh connection can't ATTACH a live session another connection holds.
+      if (s?.handlers && !s.dead) return { ok: false, error: 'session: already attached' };
+      sessions.delete(id);
+      return { ok: true };
+    },
     async watch(h) {
       if (!watchable) throw new Error('broker unreachable');
       watchers.add(h);
@@ -73,7 +83,8 @@ export function fakeBroker(initial: string[] = []) {
     async list() {
       return [...sessions.keys()].map((id) => {
         const sc = scripts.get(id);
-        if (!sc) return { id, alive: !sessions.get(id)!.closed };
+        const s = sessions.get(id)!;
+        if (!sc) return { id, alive: !s.closed && !s.dead };
         return { id, alive: sc.result == null, ...(sc.result?.ended ? { ended: sc.result.ended } : {}) };
       });
     },
@@ -100,13 +111,21 @@ export function fakeBroker(initial: string[] = []) {
     }
   };
   return {
-    ops, sessions, created, killed, ports, attachCalls: () => attachCalls, watchers, scripts,
+    ops, sessions, created, killed, closes, ports, attachCalls: () => attachCalls, watchers, scripts,
     finishScript: (id: string, r: Partial<BrokerScriptResult>) => {
       scripts.get(id)!.result = noResult({ exitCode: 0, ended: 'exit', ...r });
     },
     pushState: (s: BrokerState) => { for (const w of [...watchers]) w.onState(s); },
     dropWatch: () => { for (const w of [...watchers]) { watchers.delete(w); w.onClose(); } },
-    setWatchable: (v: boolean) => { watchable = v; }
+    setWatchable: (v: boolean) => { watchable = v; },
+    /** claude exits: the upstream gets ENDED and the session stays listed, dead. */
+    end: (id: string) => {
+      const s = sessions.get(id)!;
+      s.dead = true;
+      const h = s.handlers;
+      s.handlers = null;
+      h?.onEnded();
+    }
   };
 }
 

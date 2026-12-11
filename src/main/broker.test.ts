@@ -282,6 +282,16 @@ describe('drain frames', () => {
   });
 });
 
+describe('CLOSE', () => {
+  it('closeChannel resolves with the CLOSED reply', async () => {
+    const { client, toClient, fromClient } = pair();
+    const p = client.closeChannel(1);
+    toClient.write(encodeFrame(FrameType.CLOSED, Buffer.from('{"channel":1,"ok":false,"error":"channel not attached"}')));
+    expect(await p).toEqual({ channel: 1, ok: false, error: 'channel not attached' });
+    expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).toEqual({ channel: 1 });
+  });
+});
+
 describe('script frames', () => {
   it('parses RESULTED with base64 streams and STATE features', async () => {
     const { parseScriptResult, parseBrokerState, FrameType } = await import('./broker.js');

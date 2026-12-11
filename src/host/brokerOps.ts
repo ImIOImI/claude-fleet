@@ -31,6 +31,8 @@ export interface Upstream {
 export interface BrokerOps {
   attach(id: string, h: UpstreamHandlers): Promise<{ ok: true; upstream: Upstream } | { ok: false; error: string }>;
   create(id: string, cols: number, rows: number, args: string[], opts?: { headless?: boolean; script?: BrokerScriptSpec }): Promise<{ ok: boolean; error?: string }>;
+  /** CLOSE on a fresh connection: kills a live session or drops a dead one; a missing one counts as closed. The session must not be attached elsewhere. */
+  close(id: string): Promise<{ ok: boolean; error?: string }>;
   list(): Promise<SessionInfo[]>;
   listPorts(): Promise<BrokerPortInfo[]>;
   killPort(port: number): Promise<{ ok: boolean; error?: string }>;
@@ -101,6 +103,13 @@ export function brokerOps(endpoint: BrokerEndpoint): BrokerOps {
       };
     },
     create: (id, cols, rows, args, opts) => withClient(endpoint, (c) => c.createSession(id, cols, rows, args, opts)),
+    close: (id) =>
+      withClient(endpoint, async (c) => {
+        const a = await c.attachSession(id, UPSTREAM_CHANNEL);
+        if (!a.ok) return /no such session/i.test(a.error ?? '') ? { ok: true } : { ok: false, error: a.error ?? 'attach failed' };
+        const r = await c.closeChannel(UPSTREAM_CHANNEL);
+        return r.ok ? { ok: true } : { ok: false, error: r.error ?? 'close failed' };
+      }),
     // Never status() here: it shares STATE frames with watch(), and an old broker never answers it.
     async watch(h) {
       const c = new BrokerClient(endpoint);

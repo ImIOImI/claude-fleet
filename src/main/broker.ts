@@ -150,6 +150,12 @@ interface AttachResponse {
   error?: string;
 }
 
+export interface ChannelResponse {
+  channel: number;
+  ok: boolean;
+  error?: string;
+}
+
 interface DialResponse {
   channel: number;
   ok: boolean;
@@ -499,11 +505,12 @@ export class BrokerClient extends EventEmitter {
     );
   }
 
-  async closeChannel(channel: number): Promise<void> {
-    await this.rpc(
+  async closeChannel(channel: number): Promise<ChannelResponse> {
+    const payload = await this.rpc(
       { type: FrameType.CLOSE, payload: Buffer.from(JSON.stringify({ channel }), 'utf8') },
       FrameType.CLOSED
     );
+    return JSON.parse(payload.toString('utf8')) as ChannelResponse;
   }
 
   async listSessions(): Promise<SessionInfo[]> {
