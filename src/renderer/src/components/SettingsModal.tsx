@@ -358,7 +358,7 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
 
   return (
     <ModalBackdrop onClose={onClose}>
-      <div className="modal modal-tabbed" onClick={(e) => e.stopPropagation()}>
+      <div className="modal modal-tabbed settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-tabs" role="tablist">
           <div
             className={`modal-tab${activeTab === 'settings' ? ' active' : ''}`}
@@ -817,7 +817,7 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
 
         {/* ── Model Endpoints tab ───────────────────────────────────────── */}
         {activeTab === 'endpoints' && (
-          <div className="new-tab" role="tabpanel">
+          <div className="new-tab settings-wide" role="tabpanel">
             {/* Endpoint list */}
             {!showForm && (
               <>
