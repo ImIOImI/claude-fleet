@@ -93,6 +93,13 @@ describe('tab end and card (D170, D176)', () => {
     expect(skipAttach(true, 'unreachable')).toBe(false);
     expect(skipAttach(false, 'expired')).toBe(false);
   });
+
+  it('a host restart is its own end, whatever the drain or block (D192)', () => {
+    expect(remoteEndKind(false, null, 'restarted')).toEqual({ kind: 'restarted' });
+    expect(remoteEndKind(true, 'unreachable', 'restarted')).toEqual({ kind: 'restarted' });
+    expect(remoteEndKind(false, 'expired', 'restarted')).toEqual({ kind: 'restarted' });
+    expect(shownRemoteBlock(true, { kind: 'restarted' }, 'forbidden')).toBeNull();
+  });
 });
 
 describe('shouldReattach (D174)', () => {

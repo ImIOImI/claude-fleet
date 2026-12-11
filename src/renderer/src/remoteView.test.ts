@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { RemoteProbeErr, RemoteProbeOk } from '../../preload/remoteTypes';
+import type { RemoteProbeErr, RemoteProbeOk, RemoteRestartErr } from '../../preload/remoteTypes';
 import { readFileSync } from 'node:fs';
-import { AUTO_REATTACH_GAP_MS, reattachAfterAuthEnd, applyProbe, canEndSession, drainBanner, drainEnded, resumesAfterDrain, sessionEndKind, ipcFailure, raceTimeout, canStartSessions, defaultTabOnTierChange, forgetText, mineIds, CHECKING_STATUS, joinableSessions, paneRules, remoteChip, remotePane, unreachableRemoteNames, canType, ipcErrorText, probeErrorText, remoteFormView, tierTitle, unreachableBanner, type RemoteFormState } from './remoteView';
+import { AUTO_REATTACH_GAP_MS, reattachAfterAuthEnd, applyProbe, attachResumeTarget, canEndSession, drainBanner, drainEnded, endedCardView, resumesAfterDrain, sessionEndKind, ipcFailure, raceTimeout, canStartSessions, defaultTabOnTierChange, forgetText, joinLabel, mineIds, CHECKING_STATUS, ENDED_HINT, joinableSessions, NO_CONVERSATION_TEXT, paneRules, refreshNotice, remoteChip, remotePane, unreachableRemoteNames, canType, ipcErrorText, probeErrorText, remoteFormView, tierTitle, unreachableBanner, type RemoteFormState } from './remoteView';
 
 const OK: RemoteProbeOk = {
   ok: true,
@@ -133,19 +133,19 @@ describe('remoteChip', () => {
 
 describe('paneRules', () => {
   it('local and container panes are unrestricted', () => {
-    expect(paneRules(undefined)).toEqual({ remote: false, readOnly: false, canNew: true, defaultTab: true, restarting: false });
+    expect(paneRules(undefined)).toEqual({ remote: false, readOnly: false, canNew: true, defaultTab: true, restarting: false, canRestart: true });
   });
 
   it('read watches only and opens no default tab', () => {
-    expect(paneRules('read')).toEqual({ remote: true, readOnly: true, canNew: false, defaultTab: false, restarting: false });
+    expect(paneRules('read')).toEqual({ remote: true, readOnly: true, canNew: false, defaultTab: false, restarting: false, canRestart: false });
   });
 
   it('steer types but cannot start sessions', () => {
-    expect(paneRules('steer')).toEqual({ remote: true, readOnly: false, canNew: false, defaultTab: false, restarting: false });
+    expect(paneRules('steer')).toEqual({ remote: true, readOnly: false, canNew: false, defaultTab: false, restarting: false, canRestart: false });
   });
 
   it('session is unrestricted', () => {
-    expect(paneRules('session')).toEqual({ remote: true, readOnly: false, canNew: true, defaultTab: true, restarting: false });
+    expect(paneRules('session')).toEqual({ remote: true, readOnly: false, canNew: true, defaultTab: true, restarting: false, canRestart: true });
   });
 
   it('an unknown tier is treated as read until the host answers', () => {
@@ -154,14 +154,51 @@ describe('paneRules', () => {
 });
 
 describe('joinableSessions', () => {
-  it('lists live host sessions that are not already tabs', () => {
+  it('lists host sessions that are not already tabs, live first, then ended', () => {
     const live = [
+      { id: 'z-dead', alive: false, mine: false },
       { id: 'a', alive: true, mine: false },
-      { id: 'b', alive: false, mine: false },
+      { id: 'b-dead', alive: false, mine: true },
       { id: 'c', alive: true, mine: true }
     ];
-    expect(joinableSessions(live, ['c'])).toEqual([{ id: 'a', alive: true, mine: false }]);
+    expect(joinableSessions(live, ['c']).map((l) => l.id)).toEqual(['a', 'z-dead', 'b-dead']);
     expect(joinableSessions([], [])).toEqual([]);
+  });
+
+  it('labels ended rows', () => {
+    expect(joinLabel({ id: 'tab1', alive: true, mine: false })).toBe('tab1');
+    expect(joinLabel({ id: 'tab1', alive: false, mine: false })).toBe('tab1 · ended');
+  });
+});
+
+describe('session restart (D187–D193)', () => {
+  const e = (kind: RemoteRestartErr['kind'], message = `${kind} msg`): RemoteRestartErr => ({ ok: false, kind, message });
+
+  it('the ended card offers Resume and Start new session only at session tier', () => {
+    expect(endedCardView(true, null)).toEqual({ resume: true, fresh: true, hint: null, error: null });
+    expect(endedCardView(false, null)).toEqual({ resume: false, fresh: false, hint: ENDED_HINT, error: null });
+    expect(ENDED_HINT).toBe('Someone with session access can resume it.');
+  });
+
+  it('no-conversation hides Resume and keeps Start new session; other refusals keep both', () => {
+    expect(endedCardView(true, e('no-conversation'))).toEqual({ resume: false, fresh: true, hint: null, error: NO_CONVERSATION_TEXT });
+    expect(NO_CONVERSATION_TEXT).toBe("This session's conversation isn't known to the host.");
+    expect(endedCardView(true, e('draining'))).toEqual({ resume: true, fresh: true, hint: null, error: 'The host is restarting; try again when it is back.' });
+    expect(endedCardView(true, e('gone')).error).toBe('This session is no longer on the host.');
+    expect(endedCardView(true, e('forbidden', 'forbidden: published session')).error).toBe('forbidden: published session');
+    expect(endedCardView(true, e('failed', 'boom')).error).toBe('boom');
+  });
+
+  it('a refused Refresh offers a fresh start only when the host has no conversation', () => {
+    expect(refreshNotice(e('no-conversation'))).toEqual({ text: NO_CONVERSATION_TEXT, fresh: true });
+    expect(refreshNotice(e('failed', 'boom'))).toEqual({ text: 'Refresh failed: boom', fresh: false });
+  });
+
+  it('the attach after a host restart ignores resumeOf and any reload override', () => {
+    expect(attachResumeTarget(true, 'override', 'prop')).toBeUndefined();
+    expect(attachResumeTarget(false, 'override', 'prop')).toBe('override');
+    expect(attachResumeTarget(false, null, 'prop')).toBe('prop');
+    expect(attachResumeTarget(false, null, undefined)).toBeUndefined();
   });
 });
 
@@ -279,11 +316,11 @@ describe('drain view', () => {
 
   it('pane rules: read-only and no new tabs while restarting', () => {
     // Closing the last tab mid-restart must not auto-create one whose CREATE the host refuses.
-    expect(paneRules('session', draining)).toEqual({ remote: true, readOnly: true, canNew: false, defaultTab: false, restarting: true });
+    expect(paneRules('session', draining)).toEqual({ remote: true, readOnly: true, canNew: false, defaultTab: false, restarting: true, canRestart: true });
     expect(paneRules('session', unknown).defaultTab).toBe(false);
-    expect(paneRules('steer', unknown)).toEqual({ remote: true, readOnly: true, canNew: false, defaultTab: false, restarting: true });
-    expect(paneRules('session', serving)).toEqual({ remote: true, readOnly: false, canNew: true, defaultTab: true, restarting: false });
-    expect(paneRules(undefined, draining)).toEqual({ remote: false, readOnly: false, canNew: true, defaultTab: true, restarting: false });
+    expect(paneRules('steer', unknown)).toEqual({ remote: true, readOnly: true, canNew: false, defaultTab: false, restarting: true, canRestart: false });
+    expect(paneRules('session', serving)).toEqual({ remote: true, readOnly: false, canNew: true, defaultTab: true, restarting: false, canRestart: true });
+    expect(paneRules(undefined, draining)).toEqual({ remote: false, readOnly: false, canNew: true, defaultTab: true, restarting: false, canRestart: true });
   });
 
   it('banner text by phase and deadline', () => {
