@@ -1,4 +1,4 @@
-// sessions:restart (D187–D193): close a broker session and CREATE it again under the same id.
+// sessions:restart: close a broker session and CREATE it again under the same id.
 import { RestartError, type AttachHub, type RestartRefusal } from './attachHub.js';
 import { validSessionId } from './frameGate.js';
 import { RpcArgError, RpcConflictError, RpcFailedError, RpcForbiddenError, RpcUnavailableError, type RpcChannel } from './rpc.js';
@@ -23,7 +23,7 @@ function parseFresh(opts: unknown): boolean {
   return o.fresh === true;
 }
 
-/** `session`: the tier that may already CREATE and resume any non-published conversation (D188). */
+/** `session`: the tier that may already CREATE and resume any non-published conversation. */
 export function restartRpcChannels(hub: Pick<AttachHub, 'restart'>): Map<string, RpcChannel> {
   return new Map<string, RpcChannel>([[
     'sessions:restart',
