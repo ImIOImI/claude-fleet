@@ -70,6 +70,9 @@ export interface RemoteRestartOptions {
   fresh?: boolean;
 }
 
+/** An attach after a host restart found no session: the restart's CREATE failed. Main throws it; the tab shows its ended card. */
+export const RESTART_NOT_RUNNING = "The restart didn't start claude on the host. Resume the conversation or start a new session.";
+
 export type RemoteRestartErrorKind = 'no-conversation' | 'draining' | 'forbidden' | 'gone' | 'failed';
 
 export interface RemoteRestartErr {

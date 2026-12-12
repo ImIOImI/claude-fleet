@@ -868,6 +868,8 @@ export interface PtyHandle {
   close: () => Promise<void>;
   /** Why the stream ended, when the backend knows; read after `end`. */
   endReason?: () => PtyEndReason | undefined;
+  /** The host restarted the session after this stream had already ended. Remote only. */
+  onRestarted?: (fn: () => void) => void;
 }
 
 const HOST_CHANNEL = 1;

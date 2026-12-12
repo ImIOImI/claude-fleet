@@ -1,5 +1,5 @@
 // Pure copy and tier rules for remote workspaces. Display only: the host enforces every tier.
-import type { PtyEndReason, RemoteDrain, RemoteLiveSession, RemoteProbe, RemoteProbeErr, RemoteProbeOk, RemoteRestartErr, RemoteTier } from '../../preload/remoteTypes';
+import { RESTART_NOT_RUNNING, type PtyEndReason, type RemoteDrain, type RemoteLiveSession, type RemoteProbe, type RemoteProbeErr, type RemoteProbeOk, type RemoteRestartErr, type RemoteTier } from '../../preload/remoteTypes';
 import type { RemoteBlockKind } from '../../preload/remoteAuth';
 
 export type MaybeTier = RemoteTier | null | undefined;
@@ -220,7 +220,15 @@ export function endedCardView(canRestart: boolean, err: RemoteRestartErr | null)
 
 /** Inline notice for a refused Refresh on a live remote tab. */
 export function refreshNotice(e: RemoteRestartErr): { text: string; fresh: boolean } {
-  return e.kind === 'no-conversation' ? { text: NO_CONVERSATION_NOTICE, fresh: true } : { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
+  if (e.kind === 'no-conversation') return { text: NO_CONVERSATION_NOTICE, fresh: true };
+  // These texts are already whole sentences.
+  if (e.kind === 'draining' || e.kind === 'gone') return { text: restartErrorText(e), fresh: false };
+  return { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
+}
+
+/** The ended card's error when an attach after a host restart found no session (the restart's CREATE failed). */
+export function restartAttachFailure(afterRestart: boolean, err: unknown): RemoteRestartErr | null {
+  return afterRestart && ipcErrorText(err).includes(RESTART_NOT_RUNNING) ? { ok: false, kind: 'failed', message: RESTART_NOT_RUNNING } : null;
 }
 
 /** Whether a trigger may refresh this pane's tabs: desktop loadouts never apply to a remote host; Refresh and restart-all need `canRestart`. */

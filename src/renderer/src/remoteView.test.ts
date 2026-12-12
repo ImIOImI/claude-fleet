@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { RemoteProbeErr, RemoteProbeOk, RemoteRestartErr } from '../../preload/remoteTypes';
+import { RESTART_NOT_RUNNING, type RemoteProbeErr, type RemoteProbeOk, type RemoteRestartErr } from '../../preload/remoteTypes';
 import { readFileSync } from 'node:fs';
-import { AUTO_REATTACH_GAP_MS, reattachAfterAuthEnd, applyProbe, attachResumeTarget, canEndSession, drainBanner, drainEnded, endedCardView, resumesAfterDrain, sessionEndKind, ipcFailure, raceTimeout, canStartSessions, defaultTabOnTierChange, forgetText, joinLabel, mineIds, CHECKING_STATUS, ENDED_HINT, joinableSessions, NO_CONVERSATION_NOTICE, NO_CONVERSATION_TEXT, paneRules, refreshNotice, refreshTriggerAllowed, remoteChip, remotePane, unreachableRemoteNames, canType, ipcErrorText, probeErrorText, remoteFormView, tierTitle, unreachableBanner, type RemoteFormState } from './remoteView';
+import { AUTO_REATTACH_GAP_MS, reattachAfterAuthEnd, applyProbe, attachResumeTarget, canEndSession, drainBanner, drainEnded, endedCardView, resumesAfterDrain, sessionEndKind, ipcFailure, raceTimeout, canStartSessions, defaultTabOnTierChange, forgetText, joinLabel, mineIds, CHECKING_STATUS, ENDED_HINT, joinableSessions, NO_CONVERSATION_NOTICE, NO_CONVERSATION_TEXT, paneRules, refreshNotice, refreshTriggerAllowed, restartAttachFailure, remoteChip, remotePane, unreachableRemoteNames, canType, ipcErrorText, probeErrorText, remoteFormView, tierTitle, unreachableBanner, type RemoteFormState } from './remoteView';
 
 const OK: RemoteProbeOk = {
   ok: true,
@@ -193,6 +193,15 @@ describe('session restart (D187–D193)', () => {
     expect(refreshNotice(e('no-conversation'))).toEqual({ text: NO_CONVERSATION_NOTICE, fresh: true });
     expect(NO_CONVERSATION_NOTICE).toBe("This session's conversation isn't known to the host");
     expect(refreshNotice(e('failed', 'boom'))).toEqual({ text: 'Refresh failed: boom', fresh: false });
+    expect(refreshNotice(e('draining'))).toEqual({ text: 'The host is restarting; try again when it is back.', fresh: false });
+    expect(refreshNotice(e('gone'))).toEqual({ text: 'This session is no longer on the host.', fresh: false });
+  });
+
+  it("an attach after a restart that found no session shows the ended card with the restart's failure", () => {
+    const err = new Error(`Error invoking remote method 'pty:attach': Error: ${RESTART_NOT_RUNNING}`);
+    expect(restartAttachFailure(true, err)).toEqual({ ok: false, kind: 'failed', message: RESTART_NOT_RUNNING });
+    expect(restartAttachFailure(false, err)).toBeNull();
+    expect(restartAttachFailure(true, new Error('host refused to attach: boom'))).toBeNull();
   });
 
   it('a loadout reload never restarts remote tabs; Refresh and restart-all need canRestart', () => {

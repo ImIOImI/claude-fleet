@@ -268,7 +268,7 @@ export function createRemoteBackend(deps: RemoteBackendDeps): RemoteBackend {
       lastWhoami.delete(spec.id);
       unwatch(spec.id);
     },
-    async attachPty(containerId, sessionId, cols, rows, resumeOf) {
+    async attachPty(containerId, sessionId, cols, rows, resumeOf, opts) {
       const spec = await bookmark(containerId);
       try {
         const who = await refreshTier(spec);
@@ -280,6 +280,7 @@ export function createRemoteBackend(deps: RemoteBackendDeps): RemoteBackend {
           rows,
           resumeOf,
           canCreate: who.tier === 'session',
+          noCreate: opts?.noCreate === true,
           drained: () => fetchDrained(client),
           onHostClose: (code) => {
             const k = closeKind(code);

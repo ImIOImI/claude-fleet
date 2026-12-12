@@ -24,7 +24,7 @@ import { EchoRttTracker } from '../echoRtt';
 import { initPerfState, perfRecording } from '../perfState';
 import { buildTerminalOptions } from './terminalOptions';
 import { createResizePusher, type ResizePusher } from './resizePusher';
-import { attachResumeTarget, endedCardView, ipcErrorText, reattachAfterAuthEnd, refreshNotice, resumesAfterDrain } from '../remoteView';
+import { attachResumeTarget, endedCardView, ipcErrorText, reattachAfterAuthEnd, refreshNotice, restartAttachFailure, resumesAfterDrain } from '../remoteView';
 import { refreshVia } from './refreshQueue';
 import {
   attachErrorBlock,
@@ -278,8 +278,8 @@ export function TerminalSession({
     }
     setCardError(null);
     setRestartNotice(null);
-    // An ended tab's stream is already over, so the host's ENDED `restarted` never reaches it.
-    if (endedRef.current) setSessionEpoch((e) => e + 1);
+    // Fallback if main never forwards the late ENDED `restarted` to this ended tab.
+    if (endedRef.current && !reattachPendingRef.current) setSessionEpoch((e) => e + 1);
   }
 
   useEffect(() => {
@@ -573,6 +573,7 @@ export function TerminalSession({
       else if (choice === 'selectAll') term.selectAll();
     };
     host.addEventListener('contextmenu', onContextMenu);
+    let afterRestart = false;
 
     // CRITICAL: fit BEFORE attach. Otherwise xterm sits at its default
     // 80×24, claude is spawned thinking that's the terminal size, and
@@ -623,7 +624,8 @@ export function TerminalSession({
         // Non-fatal: a failure here must never block the attach.
         await window.api.mirror.setOverride(workspaceId, sessionId, mirrorSetting).catch(() => {});
         // A reload's override wins over the resumeOf prop for this one attach; after a host restart neither applies.
-        const resumeTarget = attachResumeTarget(afterRestartRef.current, resumeOverrideRef.current, resumeOf);
+        afterRestart = afterRestartRef.current;
+        const resumeTarget = attachResumeTarget(afterRestart, resumeOverrideRef.current, resumeOf);
         resumeOverrideRef.current = null;
         afterRestartRef.current = false;
         const spawnCols = term.cols;
@@ -634,7 +636,8 @@ export function TerminalSession({
           spawnCols,
           spawnRows,
           resumeTarget,
-          visibleRef.current
+          visibleRef.current,
+          afterRestart
         );
         attachingRef.current = false;
         if (disposed) {
@@ -818,10 +821,15 @@ export function TerminalSession({
         if (!disposed) {
           // A remote block is fixed card copy; main already logged the transition.
           const block = remoteRef.current ? attachErrorBlock(err) : null;
+          const restartFailed = restartAttachFailure(afterRestart, err);
           if (retryStaleSignInAttach(block, attachEpoch, authEpochRef.current)) {
             setSessionEpoch((e) => e + 1);
           } else if (block) {
             setEndedReason({ kind: 'remote', block });
+          } else if (restartFailed) {
+            endedRef.current = { kind: 'natural' };
+            setEndedReason({ kind: 'natural' });
+            setCardError(restartFailed);
           } else {
             setEndedReason({ kind: 'attach-error', message: msg });
             // Mirror to error.log so post-mortem debugging has a record
