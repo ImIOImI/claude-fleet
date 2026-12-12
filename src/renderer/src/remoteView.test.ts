@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RemoteProbeErr, RemoteProbeOk, RemoteRestartErr } from '../../preload/remoteTypes';
 import { readFileSync } from 'node:fs';
-import { AUTO_REATTACH_GAP_MS, reattachAfterAuthEnd, applyProbe, attachResumeTarget, canEndSession, drainBanner, drainEnded, endedCardView, resumesAfterDrain, sessionEndKind, ipcFailure, raceTimeout, canStartSessions, defaultTabOnTierChange, forgetText, joinLabel, mineIds, CHECKING_STATUS, ENDED_HINT, joinableSessions, NO_CONVERSATION_TEXT, paneRules, refreshNotice, remoteChip, remotePane, unreachableRemoteNames, canType, ipcErrorText, probeErrorText, remoteFormView, tierTitle, unreachableBanner, type RemoteFormState } from './remoteView';
+import { AUTO_REATTACH_GAP_MS, reattachAfterAuthEnd, applyProbe, attachResumeTarget, canEndSession, drainBanner, drainEnded, endedCardView, resumesAfterDrain, sessionEndKind, ipcFailure, raceTimeout, canStartSessions, defaultTabOnTierChange, forgetText, joinLabel, mineIds, CHECKING_STATUS, ENDED_HINT, joinableSessions, NO_CONVERSATION_NOTICE, NO_CONVERSATION_TEXT, paneRules, refreshNotice, refreshTriggerAllowed, remoteChip, remotePane, unreachableRemoteNames, canType, ipcErrorText, probeErrorText, remoteFormView, tierTitle, unreachableBanner, type RemoteFormState } from './remoteView';
 
 const OK: RemoteProbeOk = {
   ok: true,
@@ -190,8 +190,19 @@ describe('session restart (D187–D193)', () => {
   });
 
   it('a refused Refresh offers a fresh start only when the host has no conversation', () => {
-    expect(refreshNotice(e('no-conversation'))).toEqual({ text: "This session's conversation isn't known to the host", fresh: true });
+    expect(refreshNotice(e('no-conversation'))).toEqual({ text: NO_CONVERSATION_NOTICE, fresh: true });
+    expect(NO_CONVERSATION_NOTICE).toBe("This session's conversation isn't known to the host");
     expect(refreshNotice(e('failed', 'boom'))).toEqual({ text: 'Refresh failed: boom', fresh: false });
+  });
+
+  it('a loadout reload never restarts remote tabs; Refresh and restart-all need canRestart', () => {
+    const local = paneRules(undefined);
+    expect(refreshTriggerAllowed(local, 'loadout')).toBe(true);
+    expect(refreshTriggerAllowed(local, 'refresh')).toBe(true);
+    for (const t of ['read', 'steer', 'session'] as const) expect(refreshTriggerAllowed(paneRules(t), 'loadout')).toBe(false);
+    expect(refreshTriggerAllowed(paneRules('session'), 'refresh')).toBe(true);
+    expect(refreshTriggerAllowed(paneRules('steer'), 'refresh')).toBe(false);
+    expect(refreshTriggerAllowed(paneRules('read'), 'refresh')).toBe(false);
   });
 
   it('the attach after a host restart ignores resumeOf and any reload override', () => {

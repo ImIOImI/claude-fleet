@@ -251,14 +251,27 @@ export function TerminalSession({
   const [restartNotice, setRestartNotice] = useState<RemoteRestartErr | null>(null);
   const [cardError, setCardError] = useState<RemoteRestartErr | null>(null);
   const [restartBusy, setRestartBusy] = useState(false);
+  const restartInFlightRef = useRef(false);
+  // From ENDED `restarted` until the reattach starts; a restart then would restart the new claude.
+  const reattachPendingRef = useRef(false);
 
   async function restartOnHost(fresh: boolean, from: 'card' | 'refresh'): Promise<void> {
+    if (restartInFlightRef.current || reattachPendingRef.current) return;
+    restartInFlightRef.current = true;
     setRestartBusy(true);
-    const r: RemoteRestartResult = await window.api.remote
-      .restartSession(workspaceId, sessionId, fresh ? { fresh: true } : undefined)
-      .catch((err: unknown): RemoteRestartResult => ({ ok: false, kind: 'failed', message: ipcErrorText(err) }));
-    setRestartBusy(false);
+    // Set before the await: any attach that starts meanwhile (an auth reattach) must not CREATE.
+    afterRestartRef.current = true;
+    let r: RemoteRestartResult;
+    try {
+      r = await window.api.remote
+        .restartSession(workspaceId, sessionId, fresh ? { fresh: true } : undefined)
+        .catch((err: unknown): RemoteRestartResult => ({ ok: false, kind: 'failed', message: ipcErrorText(err) }));
+    } finally {
+      restartInFlightRef.current = false;
+      setRestartBusy(false);
+    }
     if (!r.ok) {
+      afterRestartRef.current = false;
       if (from === 'card') setCardError(r);
       else setRestartNotice(r);
       return;
@@ -266,10 +279,7 @@ export function TerminalSession({
     setCardError(null);
     setRestartNotice(null);
     // An ended tab's stream is already over, so the host's ENDED `restarted` never reaches it.
-    if (endedRef.current) {
-      afterRestartRef.current = true;
-      setSessionEpoch((e) => e + 1);
-    }
+    if (endedRef.current) setSessionEpoch((e) => e + 1);
   }
 
   useEffect(() => {
@@ -279,6 +289,7 @@ export function TerminalSession({
     endedRef.current = null;
     setCardError(null);
     setRestartNotice(null);
+    reattachPendingRef.current = false;
     attachingRef.current = true;
     const attachEpoch = authEpochRef.current;
     onLifecycleChange?.(sessionId, 'live');
@@ -727,6 +738,7 @@ export function TerminalSession({
             if (disposed) return;
             setBusy(false);
             afterRestartRef.current = true;
+            reattachPendingRef.current = true;
             setTimeout(() => {
               if (!disposed) setSessionEpoch((e) => e + 1);
             }, reattachJitterMs(sessionId));

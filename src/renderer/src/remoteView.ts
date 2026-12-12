@@ -186,6 +186,8 @@ export function joinLabel(l: RemoteLiveSession): string {
 }
 
 export const NO_CONVERSATION_TEXT = "This session's conversation isn't known to the host.";
+/** Followed by " — " and the Start new session button. */
+export const NO_CONVERSATION_NOTICE = "This session's conversation isn't known to the host";
 export const ENDED_HINT = 'Someone with session access can resume it.';
 
 export function restartErrorText(e: RemoteRestartErr): string {
@@ -216,9 +218,14 @@ export function endedCardView(canRestart: boolean, err: RemoteRestartErr | null)
   return { resume: err?.kind !== 'no-conversation', fresh: true, hint: null, error: err ? restartErrorText(err) : null };
 }
 
-/** Inline notice for a refused Refresh on a live remote tab; with `fresh`, the text is followed by " — " and the Start new session button. */
+/** Inline notice for a refused Refresh on a live remote tab. */
 export function refreshNotice(e: RemoteRestartErr): { text: string; fresh: boolean } {
-  return e.kind === 'no-conversation' ? { text: NO_CONVERSATION_TEXT.replace(/\.$/, ''), fresh: true } : { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
+  return e.kind === 'no-conversation' ? { text: NO_CONVERSATION_NOTICE, fresh: true } : { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
+}
+
+/** Whether a trigger may refresh this pane's tabs: desktop loadouts never apply to a remote host; Refresh and restart-all need `canRestart`. */
+export function refreshTriggerAllowed(rules: Pick<PaneRules, 'remote' | 'canRestart'>, trigger: 'loadout' | 'refresh'): boolean {
+  return trigger === 'loadout' ? !rules.remote : rules.canRestart;
 }
 
 /** The claude id an attach may CREATE with; after a host restart the session already exists, so none. */
