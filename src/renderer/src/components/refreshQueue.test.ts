@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readyToRefresh } from './refreshQueue';
+import { readyToRefresh, refreshVia } from './refreshQueue';
 
 const S = (...ids: string[]): Set<string> => new Set(ids);
 
@@ -18,5 +18,12 @@ describe('readyToRefresh', () => {
   });
   it('returns empty for an empty queue', () => {
     expect(readyToRefresh(S(), S(), S(), S('a'))).toEqual([]);
+  });
+});
+
+describe('refreshVia', () => {
+  it('a remote tab restarts on the host; a local one closes and resumes', () => {
+    expect(refreshVia(true)).toBe('host-restart');
+    expect(refreshVia(false)).toBe('local-resume');
   });
 });

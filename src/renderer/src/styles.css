@@ -2121,6 +2121,24 @@ label.setting-title { display: block; cursor: pointer; }
   justify-content: center;
 }
 .session-ended-actions .btn { align-self: auto; }
+.session-restart-notice {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  background: var(--bg-card, #161613);
+  border: 1px solid var(--rule, #27241e);
+  border-radius: var(--r-sm, 4px);
+  color: var(--ink-1, #b8b1a3);
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
 
 /* Attach-error variant: same overlay, wider card so the broker error
    message fits without aggressive wrapping. The <pre> preserves the
@@ -4069,6 +4087,8 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
 .session-join-menu { max-height: 320px; max-width: 360px; overflow-y: auto; }
 .session-join-item span { min-width: 0; font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-join-empty { padding: 6px 8px; font-size: 11px; color: var(--ink-2); }
+.session-join-item .session-join-dot { flex: none; min-width: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.session-join-item .session-join-dot.ended { background: var(--ink-2); }
 .remote-banner .dot { animation: none; }
 .store-banner .dot { animation: none; background: var(--warn); }
 

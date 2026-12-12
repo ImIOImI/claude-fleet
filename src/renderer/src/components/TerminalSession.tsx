@@ -24,7 +24,8 @@ import { EchoRttTracker } from '../echoRtt';
 import { initPerfState, perfRecording } from '../perfState';
 import { buildTerminalOptions } from './terminalOptions';
 import { createResizePusher, type ResizePusher } from './resizePusher';
-import { reattachAfterAuthEnd, resumesAfterDrain } from '../remoteView';
+import { attachResumeTarget, endedCardView, ipcErrorText, reattachAfterAuthEnd, refreshNotice, restartAttachFailure, resumesAfterDrain } from '../remoteView';
+import { refreshVia } from './refreshQueue';
 import {
   attachErrorBlock,
   isSignInBlock,
@@ -39,6 +40,7 @@ import {
 } from '../signedOutView';
 import { DeviceCodePanel } from './DeviceCodePanel';
 import type { RemoteBlockKind } from '../../../preload/remoteAuth';
+import type { RemoteRestartErr, RemoteRestartResult } from '../../../preload/remoteTypes';
 
 const URL_REGEX = /https?:\/\/[^\s'"`<>()\[\]{}]+/g;
 const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
@@ -170,6 +172,8 @@ interface Props {
   authEpoch?: number;
   ssoUrl?: string | null;
   remoteName?: string;
+  /** Remote only: Refresh, Resume conversation and Start new session restart claude on the host. */
+  canRestart?: boolean;
 }
 
 export function TerminalSession({
@@ -192,6 +196,7 @@ export function TerminalSession({
   authEpoch = 0,
   ssoUrl = null,
   remoteName,
+  canRestart = false,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   // The live xterm, so effects outside the attach effect can force a repaint
@@ -241,12 +246,51 @@ export function TerminalSession({
   // Dedupes reload triggers so a re-render with the same token doesn't reload
   // twice (StrictMode double-invoke, unrelated prop churn).
   const lastReloadTokenRef = useRef<number>(0);
+  // The next attach follows a host restart: the session already exists, so no resume target.
+  const afterRestartRef = useRef(false);
+  const [restartNotice, setRestartNotice] = useState<RemoteRestartErr | null>(null);
+  const [cardError, setCardError] = useState<RemoteRestartErr | null>(null);
+  const [restartBusy, setRestartBusy] = useState(false);
+  const restartInFlightRef = useRef(false);
+  // From ENDED `restarted` until the reattach starts; a restart then would restart the new claude.
+  const reattachPendingRef = useRef(false);
+
+  async function restartOnHost(fresh: boolean, from: 'card' | 'refresh'): Promise<void> {
+    if (restartInFlightRef.current || reattachPendingRef.current) return;
+    restartInFlightRef.current = true;
+    setRestartBusy(true);
+    // Set before the await: any attach that starts meanwhile (an auth reattach) must not CREATE.
+    afterRestartRef.current = true;
+    let r: RemoteRestartResult;
+    try {
+      r = await window.api.remote
+        .restartSession(workspaceId, sessionId, fresh ? { fresh: true } : undefined)
+        .catch((err: unknown): RemoteRestartResult => ({ ok: false, kind: 'failed', message: ipcErrorText(err) }));
+    } finally {
+      restartInFlightRef.current = false;
+      setRestartBusy(false);
+    }
+    if (!r.ok) {
+      // The host may have CLOSEd before failing; a pending reattach must still not CREATE.
+      if (!reattachPendingRef.current) afterRestartRef.current = false;
+      if (from === 'card') setCardError(r);
+      else setRestartNotice(r);
+      return;
+    }
+    setCardError(null);
+    setRestartNotice(null);
+    // Fallback if main never forwards the late ENDED `restarted` to this ended tab.
+    if (endedRef.current && !reattachPendingRef.current) setSessionEpoch((e) => e + 1);
+  }
 
   useEffect(() => {
     if (!hostRef.current) return;
     const host = hostRef.current;
     setEndedReason(null);
     endedRef.current = null;
+    setCardError(null);
+    setRestartNotice(null);
+    reattachPendingRef.current = false;
     attachingRef.current = true;
     const attachEpoch = authEpochRef.current;
     onLifecycleChange?.(sessionId, 'live');
@@ -530,6 +574,7 @@ export function TerminalSession({
       else if (choice === 'selectAll') term.selectAll();
     };
     host.addEventListener('contextmenu', onContextMenu);
+    let afterRestart = false;
 
     // CRITICAL: fit BEFORE attach. Otherwise xterm sits at its default
     // 80×24, claude is spawned thinking that's the terminal size, and
@@ -579,10 +624,11 @@ export function TerminalSession({
         // transcript) starts, so no line is ingested under the wrong setting.
         // Non-fatal: a failure here must never block the attach.
         await window.api.mirror.setOverride(workspaceId, sessionId, mirrorSetting).catch(() => {});
-        // A reload sets resumeOverrideRef just before bumping the epoch; it wins
-        // over the resumeOf prop for this one attach, then is cleared.
-        const resumeTarget = resumeOverrideRef.current ?? resumeOf;
+        // A reload's override wins over the resumeOf prop for this one attach; after a host restart neither applies.
+        afterRestart = afterRestartRef.current;
+        const resumeTarget = attachResumeTarget(afterRestart, resumeOverrideRef.current, resumeOf);
         resumeOverrideRef.current = null;
+        afterRestartRef.current = false;
         const spawnCols = term.cols;
         const spawnRows = term.rows;
         const sid = await window.api.pty.attach(
@@ -591,7 +637,8 @@ export function TerminalSession({
           spawnCols,
           spawnRows,
           resumeTarget,
-          visibleRef.current
+          visibleRef.current,
+          afterRestart
         );
         attachingRef.current = false;
         if (disposed) {
@@ -690,6 +737,17 @@ export function TerminalSession({
           }
         });
         unsubEnd = window.api.pty.onEnd(sid, ({ reason }) => {
+          if (reason === 'restarted') {
+            term.writeln('\r\n[restarting claude…]');
+            if (disposed) return;
+            setBusy(false);
+            afterRestartRef.current = true;
+            reattachPendingRef.current = true;
+            setTimeout(() => {
+              if (!disposed) setSessionEpoch((e) => e + 1);
+            }, reattachJitterMs(sessionId));
+            return;
+          }
           term.writeln('\r\n[session ended]');
           if (!disposed && remoteRef.current && reason === 'unauthorized' && !isSignInBlock(remoteBlockRef.current)) {
             // The token this attach opened with expired; retry once with the current one.
@@ -764,10 +822,15 @@ export function TerminalSession({
         if (!disposed) {
           // A remote block is fixed card copy; main already logged the transition.
           const block = remoteRef.current ? attachErrorBlock(err) : null;
+          const restartFailed = restartAttachFailure(afterRestart, err);
           if (retryStaleSignInAttach(block, attachEpoch, authEpochRef.current)) {
             setSessionEpoch((e) => e + 1);
           } else if (block) {
             setEndedReason({ kind: 'remote', block });
+          } else if (restartFailed) {
+            endedRef.current = { kind: 'natural' };
+            setEndedReason({ kind: 'natural' });
+            setCardError(restartFailed);
           } else {
             setEndedReason({ kind: 'attach-error', message: msg });
             // Mirror to error.log so post-mortem debugging has a record
@@ -881,6 +944,11 @@ export function TerminalSession({
     let cancelled = false;
     void (async () => {
       try {
+        if (refreshVia(remoteRef.current) === 'host-restart') {
+          // The tab's own channel then gets ENDED `restarted` and reattaches like every viewer.
+          await restartOnHost(false, 'refresh');
+          return;
+        }
         // Resume-grade lookup only: never resume from a legacy guessed
         // mapping — resuming a guess silently swaps the tab onto a
         // different conversation (#195).
@@ -971,6 +1039,22 @@ export function TerminalSession({
       aria-hidden={!visible}
     >
       <div className="terminal-host" ref={hostRef}>
+        {restartNotice && !endedReason && (() => {
+          const n = refreshNotice(restartNotice);
+          return (
+            <div className="session-restart-notice" role="status">
+              <span>{n.fresh ? `${n.text} —` : n.text}</span>
+              {n.fresh && (
+                <button className="btn" disabled={restartBusy} onClick={() => void restartOnHost(true, 'refresh')}>
+                  Start new session
+                </button>
+              )}
+              <button className="btn" onClick={() => setRestartNotice(null)}>
+                Dismiss
+              </button>
+            </div>
+          );
+        })()}
         {endedReason?.kind === 'attach-error' && (
           <div
             className="session-ended-overlay"
@@ -1039,7 +1123,7 @@ export function TerminalSession({
             </div>
           );
         })()}
-        {endedReason?.kind === 'natural' && !shown && (
+        {endedReason?.kind === 'natural' && !shown && !remote && (
           <div className="session-ended-overlay" role="alertdialog" aria-label="Session ended">
             <div className="session-ended-card">
               <div className="session-ended-title">claude session ended</div>
@@ -1056,6 +1140,32 @@ export function TerminalSession({
             </div>
           </div>
         )}
+        {endedReason?.kind === 'natural' && !shown && remote && (() => {
+          const card = endedCardView(canRestart, cardError);
+          return (
+            <div className="session-ended-overlay" role="alertdialog" aria-label="Session ended">
+              <div className="session-ended-card">
+                <div className="session-ended-title">claude session ended</div>
+                {card.hint && <div className="session-ended-help">{card.hint}</div>}
+                {card.error && <div className="session-ended-help error-text" role="status">{card.error}</div>}
+                {(card.resume || card.fresh) && (
+                  <div className="session-ended-actions">
+                    {card.fresh && (
+                      <button className="btn" disabled={restartBusy} onClick={() => void restartOnHost(true, 'card')}>
+                        Start new session
+                      </button>
+                    )}
+                    {card.resume && (
+                      <button className="btn primary" disabled={restartBusy} onClick={() => void restartOnHost(false, 'card')}>
+                        Resume conversation
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

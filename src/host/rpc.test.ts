@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Tier } from '../main/identity/grants.js';
-import { brokerRpcChannels, dispatchRpc, RpcArgError, RpcUnavailableError, type RpcChannel } from './rpc.js';
+import { brokerRpcChannels, dispatchRpc, RpcArgError, RpcConflictError, RpcFailedError, RpcUnavailableError, type RpcChannel } from './rpc.js';
 import { createLogger } from './log.js';
 import { fakeBroker, person } from './testFakes.js';
 
@@ -28,6 +28,15 @@ describe('dispatchRpc', () => {
   it('maps RpcUnavailableError to 503 with its message', async () => {
     const r = new Map<string, RpcChannel>([['x:y', { tier: 'read', handle: async () => { throw new RpcUnavailableError('history unavailable'); } }]]);
     expect(await dispatchRpc(r, 'x:y', { args: [] }, caller('read'))).toEqual({ status: 503, body: { ok: false, error: 'history unavailable' } });
+  });
+
+  it('maps RpcConflictError to 409 and RpcFailedError to 500, both with their message', async () => {
+    const r = new Map<string, RpcChannel>([
+      ['c', { tier: 'read', handle: async () => { throw new RpcConflictError('no-conversation'); } }],
+      ['f', { tier: 'read', handle: async () => { throw new RpcFailedError('restart failed: boom'); } }]
+    ]);
+    expect(await dispatchRpc(r, 'c', { args: [] }, caller('read'))).toEqual({ status: 409, body: { ok: false, error: 'no-conversation' } });
+    expect(await dispatchRpc(r, 'f', { args: [] }, caller('read'))).toEqual({ status: 500, body: { ok: false, error: 'restart failed: boom' } });
   });
 
   it('maps RpcArgError to 400 and redacts other errors', async () => {

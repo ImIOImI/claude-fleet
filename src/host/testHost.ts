@@ -10,6 +10,7 @@ import type { LeaseState } from './lease.js';
 import { createLogger } from './log.js';
 import type { PublishRoute } from './publishRoute.js';
 import { brokerRpcChannels } from './rpc.js';
+import { restartRpcChannels } from './restartRpc.js';
 import { createHostServer } from './server.js';
 import { fakeBroker } from './testFakes.js';
 
@@ -36,12 +37,12 @@ export async function startTestHost(opts: { tokens: Record<string, Identity>; gr
     healthy: () => true,
     hub,
     events,
-    rpc: brokerRpcChannels(broker.ops, hub.owners),
+    rpc: new Map([...brokerRpcChannels(broker.ops, hub.owners), ...restartRpcChannels(hub)]),
     publish: opts.publish,
     log: createLogger(() => undefined),
     pingMs: opts.pingMs
   });
   await new Promise<void>((r) => host.server.listen(0, '127.0.0.1', () => r()));
   const url = `http://127.0.0.1:${(host.server.address() as AddressInfo).port}`;
-  return { url, host, broker, events, setLease: (s: LeaseState) => (lease = s), close: () => host.close() };
+  return { url, host, hub, broker, events, setLease: (s: LeaseState) => (lease = s), close: () => host.close() };
 }

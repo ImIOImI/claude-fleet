@@ -67,6 +67,49 @@ describe.runIf(BIN)('fleet-host against the real broker', () => {
     await watcher.dispose();
   });
 
+  it('ops.close kills a live session and drops a dead one; a missing id counts as closed', async () => {
+    const ops = brokerOps(socket);
+    expect(await ops.create('cl1', 80, 24, [])).toMatchObject({ ok: true });
+    expect(await ops.close('cl1')).toEqual({ ok: true });
+    expect(await ops.list()).not.toContainEqual(expect.objectContaining({ id: 'cl1' }));
+    expect(await ops.create('cl1', 80, 24, [])).toMatchObject({ ok: true });
+    const c = new BrokerClient(socket);
+    await c.ready();
+    try {
+      await c.attachSession('cl1', 3);
+      c.sendInput(3, Buffer.from('\x04'));
+      await expect.poll(async () => (await ops.list()).find((s) => s.id === 'cl1')?.alive, { timeout: 5000 }).toBe(false);
+    } finally {
+      c.close();
+    }
+    expect(await ops.close('cl1')).toEqual({ ok: true });
+    expect(await ops.create('cl1', 80, 24, [])).toMatchObject({ ok: true });
+    expect(await ops.close('cl1')).toEqual({ ok: true });
+    expect(await ops.close('never-existed')).toEqual({ ok: true });
+  });
+
+  it('hub.restart closes and re-CREATEs a live and a dead session under the same id', async () => {
+    let t = 0;
+    const ops = brokerOps(socket);
+    const hub = new AttachHub(ops, { now: () => t, latestSessionOf: async (ids) => new Map(ids.map((i) => [i, '0b7e6c1e-1f6a-4c55-9c39-6f1f8d6c2a11'] as [string, string])) });
+    const owner = { identity: person('owner', 1), tier: 'session' as const };
+    const rec = sinkRecorder();
+    const v = hub.viewer(owner, rec.sink);
+    await v.receive(jsonFrame(FrameType.CREATE, { id: 'rs1', cols: 80, rows: 24 }));
+    await v.receive(jsonFrame(FrameType.ATTACH, { id: 'rs1', channel: 1 }));
+    expect(await hub.restart('rs1', owner)).toEqual({ ok: true, replayed: false, fresh: false });
+    expect(rec.frames.some((f) => f.type === FrameType.ENDED && f.json?.reason === 'restarted')).toBe(true);
+    expect((await ops.list()).find((s) => s.id === 'rs1')?.alive).toBe(true);
+    await v.receive(jsonFrame(FrameType.ATTACH, { id: 'rs1', channel: 2 }));
+    await v.receive(inputFrame(2, '\x04'));
+    await expect.poll(async () => (await ops.list()).find((s) => s.id === 'rs1')?.alive, { timeout: 5000 }).toBe(false);
+    t += 5_000;
+    expect(await hub.restart('rs1', owner, { fresh: true })).toMatchObject({ ok: true, replayed: false, fresh: true });
+    expect((await ops.list()).find((s) => s.id === 'rs1')?.alive).toBe(true);
+    await v.dispose();
+    await ops.close('rs1');
+  });
+
   it('STATUS answers STATE; a headless CREATE shows as headless; WATCH streams changes', async () => {
     const c = new BrokerClient(socket);
     await c.ready();

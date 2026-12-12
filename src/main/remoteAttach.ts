@@ -9,6 +9,7 @@ import { BrokerClient, brokerPtyStream } from './broker.js';
 import { claudeCreateArgs } from './claudeArgs.js';
 import type { PtyHandle } from './docker.js';
 import { closeKind, RemoteError, type RemoteClient } from './remoteClient.js';
+import { RESTART_NOT_RUNNING } from '../preload/remoteTypes.js';
 
 const CHANNEL = 1;
 /** How long a closing socket may wait for the host's close frame. */
@@ -65,6 +66,8 @@ export interface RemoteAttachOptions {
   resumeOf?: string;
   /** The viewer's tier allows CREATE (`session`). */
   canCreate: boolean;
+  /** The attach follows a host restart: a missing session means the restart's CREATE failed, so never CREATE one. */
+  noCreate?: boolean;
   closeWaitMs?: number;
   /** Drained-session lookup for a missing session (D151); absent: none. */
   drained?: () => Promise<DrainedRow[]>;
@@ -75,7 +78,22 @@ export interface RemoteAttachOptions {
 export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle> {
   const ws = await o.client.openSocket('/attach');
   const broker = new BrokerClient(createWebSocketStream(ws));
+  let endedWith: string | null = null;
+  let streamEnded = false;
+  let onRestarted: (() => void) | null = null;
+  broker.on('ended', (ch: number, reason: unknown) => {
+    if (ch !== CHANNEL || typeof reason !== 'string') return;
+    // An ended tab's stream can't carry a second end, but its viewer must still learn of the restart.
+    if (reason === 'restarted' && streamEnded && endedWith !== 'restarted') {
+      endedWith = reason;
+      onRestarted?.();
+      shut();
+      return;
+    }
+    if (endedWith !== 'restarted') endedWith = reason;
+  });
   const stream = brokerPtyStream(broker, CHANNEL);
+  stream.once('end', () => (streamEnded = true));
   broker.on('notice', (ch: number) => {
     if (ch === CHANNEL && !stream.destroyed && !stream.readableEnded) stream.push(Buffer.from(`\r\n\x1b[33m${DRAIN_NOTICE_TEXT}\x1b[0m\r\n`));
   });
@@ -114,6 +132,7 @@ export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle
   let r = await step(broker.attachSession(o.sessionId, CHANNEL));
   const hostSays = (e: string | undefined): Promise<string> => o.client.redact(e ?? 'unknown error');
   if (!r.ok && /no such session/i.test(r.error ?? '')) {
+    if (o.noCreate) fail(RESTART_NOT_RUNNING);
     if (!o.canCreate) fail('This session is not running on the host, and your tier cannot start one');
     let resumeOf = o.resumeOf;
     if (!resumeOf && o.drained) {
@@ -131,7 +150,9 @@ export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle
   if (!r.ok) fail(`host refused to attach: ${await hostSays(r.error)}`);
   return {
     stream,
-    endReason: () => (closing ? undefined : closedWith === 4401 ? 'unauthorized' : closedWith === 4403 ? 'forbidden' : undefined),
+    endReason: () =>
+      closing ? undefined : endedWith === 'restarted' ? 'restarted' : closedWith === 4401 ? 'unauthorized' : closedWith === 4403 ? 'forbidden' : undefined,
+    onRestarted: (fn) => (onRestarted = fn),
     resize: async (cols, rows) => broker.sendResize(CHANNEL, cols, rows),
     detach: () => {
       closing = true;

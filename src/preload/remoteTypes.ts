@@ -2,8 +2,8 @@
 
 export type RemoteTier = 'read' | 'steer' | 'session';
 
-/** The host closed a live remote socket: 4401 `unauthorized`, 4403 `forbidden`. */
-export type PtyEndReason = 'unauthorized' | 'forbidden';
+/** The host closed a live remote socket (4401 `unauthorized`, 4403 `forbidden`), or restarted its session (`restarted`). */
+export type PtyEndReason = 'unauthorized' | 'forbidden' | 'restarted';
 
 /** Payload of `pty:end:<id>`. */
 export interface PtyEndInfo {
@@ -64,6 +64,25 @@ export interface RemoteLiveSession {
   /** The viewer created it (host-reported; the host still decides CLOSE). */
   mine: boolean;
 }
+
+export interface RemoteRestartOptions {
+  /** Start a new conversation under the same broker id instead of resuming the host-known one. */
+  fresh?: boolean;
+}
+
+/** An attach after a host restart found no session: the restart's CREATE failed. Main throws it; the tab shows its ended card. */
+export const RESTART_NOT_RUNNING = "The restart didn't start claude on the host. Resume the conversation or start a new session.";
+
+export type RemoteRestartErrorKind = 'no-conversation' | 'draining' | 'forbidden' | 'gone' | 'failed';
+
+export interface RemoteRestartErr {
+  ok: false;
+  kind: RemoteRestartErrorKind;
+  /** Host text, redacted, one line. */
+  message: string;
+}
+
+export type RemoteRestartResult = { ok: true; replayed: boolean; fresh: boolean } | RemoteRestartErr;
 
 /** A remote host's view of its workspace pod (`broker:drain`, D152). Times are epoch ms. */
 export interface RemoteDrain {

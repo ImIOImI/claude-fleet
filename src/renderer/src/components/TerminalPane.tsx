@@ -16,7 +16,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteBlockKind, RemoteDrain, RemoteLiveSession, RemoteTier } from '../../../preload';
-import { canEndSession, defaultTabOnTierChange, drainBanner, drainEnded, ipcErrorText, joinableSessions, mineIds, paneRules, raceTimeout, tierTitle } from '../remoteView';
+import { canEndSession, defaultTabOnTierChange, drainBanner, drainEnded, ipcErrorText, joinableSessions, joinLabel, mineIds, paneRules, refreshTriggerAllowed, raceTimeout, tierTitle } from '../remoteView';
 import type { WorkspaceObservabilitySummary } from '../../../preload';
 import type { MirrorSetting, CleanupSetting } from '../App';
 import { TerminalSession } from './TerminalSession';
@@ -653,9 +653,9 @@ export function TerminalPane({
     if (!loaded || !reloadRequest) return;
     if (lastReloadRequest.current === reloadRequest.token) return;
     lastReloadRequest.current = reloadRequest.token;
-    setPendingReload(true);
+    if (refreshTriggerAllowed(rules, 'loadout')) setPendingReload(true);
     onReloadConsumed?.();
-  }, [loaded, reloadRequest, onReloadConsumed]);
+  }, [loaded, reloadRequest, onReloadConsumed, rules.remote]);
   useEffect(() => {
     if (!pendingReload || !activeId) return;
     if (busyIds.has(activeId)) return; // claude is working — defer until idle
@@ -696,7 +696,7 @@ export function TerminalPane({
   }
 
   function requestRefresh(s: Session): void {
-    if (!loaded || endedIds.has(s.id)) return;
+    if (!loaded || endedIds.has(s.id) || !refreshTriggerAllowed(rules, 'refresh')) return;
     setPendingRefresh((prev) => {
       if (prev.has(s.id)) return prev;
       const next = new Set(prev);
@@ -991,11 +991,12 @@ export function TerminalPane({
             ) : 'error' in joinable ? (
               <div className="session-join-empty error-text">{joinable.error}</div>
             ) : joinable.length === 0 ? (
-              <div className="session-join-empty">No other sessions are running on the host.</div>
+              <div className="session-join-empty">No other sessions on the host.</div>
             ) : (
               joinable.map((l) => (
                 <button key={l.id} role="menuitem" className="session-join-item" onClick={() => joinSession(l.id)}>
-                  <span>{l.id}</span>
+                  <span className={`session-join-dot${l.alive ? '' : ' ended'}`} aria-hidden="true" />
+                  <span>{joinLabel(l)}</span>
                 </button>
               ))
             )}
@@ -1023,7 +1024,7 @@ export function TerminalPane({
                 <IconPencil />
                 <span>Rename</span>
               </button>
-              {!rules.remote && (
+              {rules.canRestart && (
               <button
                 role="menuitem"
                 disabled={endedIds.has(s.id)}
@@ -1160,6 +1161,7 @@ export function TerminalPane({
             authEpoch={authEpoch ?? 0}
             ssoUrl={ssoUrl ?? null}
             remoteName={remoteName}
+            canRestart={rules.canRestart}
           />
         ))}
         {loaded && sessions.length === 0 && rules.remote && (

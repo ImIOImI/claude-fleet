@@ -16,6 +16,9 @@ export type RpcRegistry = ReadonlyMap<string, RpcChannel>;
 export class RpcArgError extends Error {}
 export class RpcForbiddenError extends Error {}
 export class RpcUnavailableError extends Error {}
+export class RpcConflictError extends Error {}
+/** A 500 whose message the caller may see (no secrets in it). */
+export class RpcFailedError extends Error {}
 export class RpcBusyError extends Error {
   constructor(message: string, readonly retryAfterSec: number) {
     super(message);
@@ -41,6 +44,11 @@ export async function dispatchRpc(reg: RpcRegistry, channel: string, body: unkno
     if (err instanceof RpcForbiddenError) return { status: 403, body: { ok: false, error: err.message } };
     if (err instanceof RpcBusyError) return { status: 429, body: { ok: false, error: err.message }, retryAfterSec: err.retryAfterSec };
     if (err instanceof RpcUnavailableError) return { status: 503, body: { ok: false, error: err.message } };
+    if (err instanceof RpcConflictError) return { status: 409, body: { ok: false, error: err.message } };
+    if (err instanceof RpcFailedError) {
+      log?.log('warn', 'rpc failed', { channel, error: err.message });
+      return { status: 500, body: { ok: false, error: err.message } };
+    }
     log?.log('error', 'rpc handler failed', { channel, error: err });
     return { status: 500, body: { ok: false, error: 'internal error' } };
   }

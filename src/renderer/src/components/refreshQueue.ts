@@ -12,3 +12,8 @@ export function readyToRefresh(
 ): string[] {
   return [...pending].filter((id) => !busy.has(id) && !ended.has(id) && existing.has(id));
 }
+
+/** How a ready refresh runs: a remote tab restarts on the host, a local one closes and resumes. */
+export function refreshVia(remote: boolean): 'host-restart' | 'local-resume' {
+  return remote ? 'host-restart' : 'local-resume';
+}

@@ -2432,7 +2432,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       cols: number,
       rows: number,
       resumeOf?: string,
-      foreground?: boolean
+      foreground?: boolean,
+      afterRestart?: boolean
     ) => {
       // Internal handle id, used by the renderer to address subsequent
       // input/resize/detach calls. Distinct from brokerSessionId (which
@@ -2443,7 +2444,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       let handle: PtyHandle;
       try {
         handle = await b.attachPty(containerId, brokerSessionId, cols, rows, resumeOf, {
-          foreground: foreground === true
+          foreground: foreground === true,
+          noCreate: afterRestart === true
         });
       } catch (err) {
         if (err instanceof SpawnCancelledError) throw err;
@@ -2568,6 +2570,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
           extra: { brokerSessionId, ptyHandleId, live: ptySessions.size }
         });
       });
+      // The tab already ended; its still-subscribed onEnd reattaches.
+      handle.onRestarted?.(() => win?.webContents.send(`pty:end:${ptyHandleId}`, { reason: 'restarted' }));
       handle.stream.on('error', (err) => {
         win?.webContents.send(`pty:error:${ptyHandleId}`, String(err));
         logError({

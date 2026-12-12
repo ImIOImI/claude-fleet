@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FrameType, MAX_FRAME_PAYLOAD, encodeChannelData, encodeFrame } from '../main/broker.js';
 import type { Tier } from '../main/identity/grants.js';
-import { AttachHub, DRAINING_CREATE_ERROR, MAX_PENDING_BYTES, MAX_PENDING_FRAMES, ReplayBuffer, trimToSafeStart, type AttachHubOptions } from './attachHub.js';
+import { AttachHub, AUTOMATION_RESTART_ERROR, DRAINING_CREATE_ERROR, MAX_PENDING_BYTES, MAX_PENDING_FRAMES, ReplayBuffer, RestartError, trimToSafeStart, type AttachHubOptions } from './attachHub.js';
 import { sessionSettings } from './attribution.js';
 import { ownerOfIdentity, type OwnerClaim } from './sessionOwners.js';
 import { createLogger } from './log.js';
@@ -395,6 +395,57 @@ describe('CREATE records the owner from the principal', () => {
   });
 });
 
+describe('AttachHub.createSession', () => {
+  const ALICE = { identity: alice, tier: 'session' as const };
+
+  it('writes the owner row, starts claude with attribution and makes the caller the CLOSE owner', async () => {
+    const broker = fakeBroker([]);
+    const claims: OwnerClaim[] = [];
+    const hub = new AttachHub(broker.ops, { now: () => 42, recordOwner: async (c) => { claims.push(c); return true; } });
+    const create = vi.spyOn(broker.ops, 'create');
+    expect(await hub.createSession(ALICE, 'n', { args: ['--settings', RUNNER_HOOK_SETTINGS, '--resume', UUID], sessionId: UUID }, 100, 30)).toEqual({ ok: true });
+    expect(claims).toEqual([{ brokerSessionId: 'n', sessionId: UUID, startedAt: 42, owner: ownerOfIdentity(alice) }]);
+    expect(create).toHaveBeenCalledWith('n', 100, 30, ['--settings', SETTINGS_ARG, '--resume', UUID]);
+    expect(hub.owners.get('n')).toBe('github:1');
+  });
+
+  it('record: false writes no row', async () => {
+    const broker = fakeBroker([]);
+    const claims: OwnerClaim[] = [];
+    const hub = new AttachHub(broker.ops, { recordOwner: async (c) => { claims.push(c); return true; } });
+    expect(await hub.createSession(ALICE, 'n', { args: [], sessionId: UUID }, 80, 24, { record: false })).toEqual({ ok: true });
+    expect(claims).toEqual([]);
+  });
+
+  it('a broker refusal releases the row it wrote and sets no owner', async () => {
+    const broker = fakeBroker(['n']);
+    const released: OwnerClaim[] = [];
+    const hub = new AttachHub(broker.ops, { recordOwner: async () => true, releaseOwner: async (c) => { released.push(c); } });
+    expect(await hub.createSession(ALICE, 'n', { args: [], sessionId: UUID }, 80, 24)).toEqual({ ok: false, error: 'session id in use' });
+    expect(released.map((c) => c.sessionId)).toEqual([UUID]);
+    expect(hub.owners.has('n')).toBe(false);
+  });
+
+  it('an unrecordable owner or a failed row write refuses before the broker', async () => {
+    const broker = fakeBroker([]);
+    const hub = new AttachHub(broker.ops, { recordOwner: async () => { throw new Error('fenced off'); } });
+    expect(await hub.createSession(ALICE, 'n', { args: [], sessionId: UUID }, 80, 24)).toEqual({ ok: false, error: 'could not record the session owner' });
+    expect(await hub.createSession({ identity: person('-odd', 3), tier: 'session' }, 'n', { args: [], sessionId: UUID }, 80, 24))
+      .toEqual({ ok: false, error: 'could not record the session owner' });
+    expect(broker.created).toEqual([]);
+  });
+});
+
+describe('viewer set', () => {
+  it('holds every open viewer until it is disposed', async () => {
+    const hub = new AttachHub(fakeBroker([]).ops);
+    const v = hub.viewer({ identity: alice, tier: 'read' }, sinkRecorder().sink);
+    expect(hub.viewerCount).toBe(1);
+    await v.dispose();
+    expect(hub.viewerCount).toBe(0);
+  });
+});
+
 describe('fan-out', () => {
   it('one upstream per session; output reaches every viewer; newcomers get HISTORY', async () => {
     const broker = fakeBroker(['s1']);
@@ -708,5 +759,279 @@ describe('while the workspace pod drains', () => {
     await v.receive(jsonFrame(FrameType.CREATE, { id: 'n', cols: 80, rows: 24 }));
     expect(last(rec).json).toMatchObject({ ok: false, error: DRAINING_CREATE_ERROR });
     expect(claims).toEqual([]);
+  });
+});
+
+describe('AttachHub.restart (D187–D193)', () => {
+  const ALICE = { identity: alice, tier: 'session' as const };
+  const BOB = { identity: bob, tier: 'session' as const };
+
+  function rig(o: Partial<AttachHubOptions> = {}, sessions = ['tab']) {
+    const broker = fakeBroker(sessions);
+    const claims: OwnerClaim[] = [];
+    const released: OwnerClaim[] = [];
+    let t = 1_000;
+    const hub = new AttachHub(broker.ops, {
+      now: () => t,
+      recordOwner: async (c) => { claims.push(c); return true; },
+      releaseOwner: async (c) => { released.push(c); },
+      latestSessionOf: async (ids) => new Map(ids.map((i) => [i, UUID] as [string, string])),
+      pinState: async () => ({ owned: true, published: false, known: true }),
+      ...o
+    });
+    const watch = async (id: string, channel: number, tier: Tier = 'read') => {
+      const rec = sinkRecorder();
+      const v = hub.viewer({ identity: bob, tier }, rec.sink);
+      await v.receive(jsonFrame(FrameType.ATTACH, { id, channel }));
+      return { rec, v };
+    };
+    return { broker, hub, claims, released, watch, advance: (ms: number) => void (t += ms) };
+  }
+  const endedOf = (rec: ReturnType<typeof sinkRecorder>) => rec.frames.filter((f) => f.type === FrameType.ENDED).map((f) => f.json);
+
+  it('resumes the newest owner row: detaches, CLOSEs, then CREATEs the same id with --resume; the restarter owns CLOSE', async () => {
+    const latestSessionOf = vi.fn(async (ids: readonly string[]) => new Map(ids.map((i) => [i, UUID] as [string, string])));
+    const { broker, hub, claims, watch } = rig({ latestSessionOf });
+    hub.setOwner('tab', 'github:2');
+    const { rec } = await watch('tab', 3);
+    const old = broker.sessions.get('tab')!;
+    expect(await hub.restart('tab', ALICE)).toEqual({ ok: true, replayed: false, fresh: false });
+    expect(latestSessionOf).toHaveBeenCalledWith(['tab']);
+    expect(old.detached).toBe(1);
+    expect(broker.closes).toEqual(['tab']);
+    expect(broker.created).toEqual([{ id: 'tab', args: ['--settings', SETTINGS_ARG, '--resume', UUID] }]);
+    expect(claims.map((c) => [c.brokerSessionId, c.sessionId, c.owner.login])).toEqual([['tab', UUID, 'alice']]);
+    expect(hub.owners.get('tab')).toBe('github:1');
+    expect(endedOf(rec)).toEqual([{ channel: 3, reason: 'restarted' }]);
+  });
+
+  it('fresh mints a v4 claude id with --session-id and never reads owner rows', async () => {
+    const latestSessionOf = vi.fn(async () => new Map<string, string>());
+    const { broker, hub } = rig({ latestSessionOf });
+    expect(await hub.restart('tab', ALICE, { fresh: true })).toEqual({ ok: true, replayed: false, fresh: true });
+    const args = broker.created[0].args;
+    expect(args.slice(0, 3)).toEqual(['--settings', SETTINGS_ARG, '--session-id']);
+    expect(args[3]).toMatch(PINNED);
+    expect(latestSessionOf).not.toHaveBeenCalled();
+  });
+
+  it('nothing reaches a viewer after its ENDED restarted, even output the old upstream emits while detaching', async () => {
+    const { broker, hub, watch } = rig();
+    const { rec } = await watch('tab', 3, 'steer');
+    const old = broker.sessions.get('tab')!.handlers!;
+    const close = broker.ops.close.bind(broker.ops);
+    broker.ops.close = async (id) => {
+      old.onOutput(Buffer.from('late'));
+      old.onNotice!('draining');
+      return close(id);
+    };
+    await hub.restart('tab', ALICE);
+    const types = rec.frames.map((f) => f.type);
+    expect(types.slice(types.indexOf(FrameType.ENDED) + 1)).toEqual([]);
+  });
+
+  it('claude exiting while the restart detaches sends no second ENDED', async () => {
+    const { broker, hub, watch } = rig();
+    const { rec } = await watch('tab', 3, 'steer');
+    const old = broker.sessions.get('tab')!.handlers!;
+    const close = broker.ops.close.bind(broker.ops);
+    broker.ops.close = async (id) => {
+      old.onEnded();
+      return close(id);
+    };
+    await hub.restart('tab', ALICE);
+    expect(endedOf(rec)).toEqual([{ channel: 3, reason: 'restarted' }]);
+  });
+
+  it('a dead session is closed and recreated; its viewers on the retired tap get ENDED restarted', async () => {
+    const { broker, hub, watch } = rig();
+    const { rec } = await watch('tab', 3);
+    broker.end('tab');
+    expect(endedOf(rec)).toEqual([{ channel: 3, reason: 'exit' }]);
+    await hub.restart('tab', ALICE);
+    expect(endedOf(rec)).toEqual([{ channel: 3, reason: 'exit' }, { channel: 3, reason: 'restarted' }]);
+    expect(broker.created.map((c) => c.id)).toEqual(['tab']);
+    expect((await broker.ops.list()).find((s) => s.id === 'tab')?.alive).toBe(true);
+  });
+
+  it('every viewer on the id is detached; its channel is free and input never reaches the new session', async () => {
+    const { broker, hub, watch } = rig();
+    const a = await watch('tab', 3);
+    const b = await watch('tab', 5, 'steer');
+    await hub.restart('tab', ALICE);
+    expect(endedOf(a.rec)).toEqual([{ channel: 3, reason: 'restarted' }]);
+    expect(endedOf(b.rec)).toEqual([{ channel: 5, reason: 'restarted' }]);
+    await b.v.receive(inputFrame(5, 'late'));
+    expect(broker.sessions.get('tab')!.inputs).toEqual([]);
+    await b.v.receive(jsonFrame(FrameType.ATTACH, { id: 'tab', channel: 5 }));
+    expect(last(b.rec).json).toMatchObject({ channel: 5, ok: true });
+  });
+
+  it("CREATEs at the session's last viewer size, else 80x24", async () => {
+    const { broker, hub, watch } = rig({}, ['tab', 'other']);
+    const create = vi.spyOn(broker.ops, 'create');
+    const { v } = await watch('tab', 3, 'steer');
+    await v.receive(resizeFrame(3, 120, 40));
+    broker.end('tab');
+    await hub.restart('tab', ALICE);
+    await hub.restart('other', ALICE);
+    expect(create.mock.calls.map((c) => [c[0], c[1], c[2]])).toEqual([['tab', 120, 40], ['other', 80, 24]]);
+  });
+
+  it('a concurrent call and one within 2 s are replayed; after that it restarts again', async () => {
+    const { broker, hub, advance } = rig();
+    const [a, b] = await Promise.all([hub.restart('tab', ALICE), hub.restart('tab', BOB)]);
+    expect([a.replayed, b.replayed]).toEqual([false, true]);
+    advance(1_999);
+    expect(await hub.restart('tab', BOB)).toEqual({ ok: true, replayed: true, fresh: false });
+    expect(broker.created).toHaveLength(1);
+    advance(1);
+    expect(await hub.restart('tab', BOB)).toEqual({ ok: true, replayed: false, fresh: false });
+    expect(broker.created).toHaveLength(2);
+  });
+
+  it('an ATTACH that arrives mid-restart waits and lands on the new session', async () => {
+    const { broker, hub } = rig();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const close = broker.ops.close.bind(broker.ops);
+    broker.ops.close = async (id) => { await gate; return close(id); };
+    const p = hub.restart('tab', ALICE);
+    await new Promise((r) => setTimeout(r, 0));
+    const rec = sinkRecorder();
+    const attached = hub.viewer({ identity: bob, tier: 'read' }, rec.sink).receive(jsonFrame(FrameType.ATTACH, { id: 'tab', channel: 1 }));
+    release();
+    expect(await p).toMatchObject({ ok: true, replayed: false });
+    await attached;
+    expect(last(rec).json).toMatchObject({ channel: 1, ok: true });
+    expect(broker.sessions.get('tab')!.handlers).not.toBeNull();
+  });
+
+  it('an ATTACH still opening its upstream when the restart starts re-attaches to the new session', async () => {
+    const { broker, hub } = rig();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const attach = broker.ops.attach.bind(broker.ops);
+    // The broker holds the old session; its reply is still in flight.
+    broker.ops.attach = async (id, h) => {
+      const r = await attach(id, h);
+      await gate;
+      return r;
+    };
+    const old = broker.sessions.get('tab')!;
+    const rec = sinkRecorder();
+    const attached = hub.viewer({ identity: bob, tier: 'read' }, rec.sink).receive(jsonFrame(FrameType.ATTACH, { id: 'tab', channel: 1 }));
+    await new Promise((r) => setTimeout(r, 0));
+    const p = hub.restart('tab', ALICE);
+    await new Promise((r) => setTimeout(r, 0));
+    release();
+    expect(await p).toMatchObject({ ok: true, replayed: false });
+    await attached;
+    expect(broker.closes).toEqual(['tab']);
+    expect([old.detached, old.handlers]).toEqual([1, null]);
+    expect(rec.frames.filter((f) => f.type === FrameType.ATTACHED).map((f) => f.json)).toEqual([{ channel: 1, ok: true }]);
+    expect(endedOf(rec)).toEqual([]);
+    expect(broker.sessions.get('tab')!.handlers).not.toBeNull();
+  });
+
+  describe('refusals leave every viewer attached and close nothing', () => {
+    const refused = async (r: ReturnType<typeof rig>, call: Promise<unknown>, code: string, message: string) => {
+      await expect(call).rejects.toMatchObject({ code, message });
+      await expect(call).rejects.toBeInstanceOf(RestartError);
+      expect(r.broker.closes).toEqual([]);
+      expect(r.broker.created).toEqual([]);
+    };
+
+    it('draining', async () => {
+      const r = rig({ draining: () => true });
+      const { rec } = await r.watch('tab', 3);
+      await refused(r, r.hub.restart('tab', ALICE), 'draining', DRAINING_CREATE_ERROR);
+      expect(endedOf(rec)).toEqual([]);
+    });
+
+    it('a drain that starts during the owner lookup', async () => {
+      let draining = false;
+      const r = rig({ latestSessionOf: async (ids) => { draining = true; return new Map(ids.map((i) => [i, UUID] as [string, string])); }, draining: () => draining });
+      const { rec } = await r.watch('tab', 3);
+      await refused(r, r.hub.restart('tab', ALICE), 'draining', DRAINING_CREATE_ERROR);
+      expect(endedOf(rec)).toEqual([]);
+    });
+
+    it('an id the broker does not list', async () => {
+      const r = rig();
+      await refused(r, r.hub.restart('nope', ALICE), 'gone', 'no such session');
+    });
+
+    it('a headless session or an auto- id', async () => {
+      const r = rig({ headless: (id) => id === 'tab' });
+      await refused(r, r.hub.restart('tab', ALICE), 'headless', AUTOMATION_RESTART_ERROR);
+      const a = rig({}, ['auto-01JC0000000000000000000000-s1']);
+      await refused(a, a.hub.restart('auto-01JC0000000000000000000000-s1', ALICE, { fresh: true }), 'headless', AUTOMATION_RESTART_ERROR);
+    });
+
+    it('no owner row and not fresh', async () => {
+      const r = rig({ latestSessionOf: async () => new Map() });
+      await refused(r, r.hub.restart('tab', ALICE), 'no-conversation', 'no-conversation');
+    });
+
+    it('a published conversation', async () => {
+      const r = rig({ pinState: async () => ({ owned: false, published: true, known: false }) });
+      await refused(r, r.hub.restart('tab', ALICE), 'published', 'forbidden: published session');
+    });
+
+    it('no owner store (no db:) or a failed lookup, unless fresh', async () => {
+      const r = rig({ latestSessionOf: undefined });
+      await refused(r, r.hub.restart('tab', ALICE), 'unavailable', 'sessions unavailable');
+      const f = rig({ latestSessionOf: async () => { throw new Error('the host store is not open'); } });
+      await refused(f, f.hub.restart('tab', ALICE), 'unavailable', 'sessions unavailable');
+      const fresh = rig({ latestSessionOf: undefined, recordOwner: undefined });
+      expect(await fresh.hub.restart('tab', ALICE, { fresh: true })).toMatchObject({ ok: true, fresh: true });
+    });
+  });
+
+  it('a drain that starts during the owner write refuses the CREATE after the CLOSE and releases the row', async () => {
+    let draining = false;
+    const r = rig({ draining: () => draining, recordOwner: async () => { draining = true; return true; } });
+    await expect(r.hub.restart('tab', ALICE)).rejects.toMatchObject({ code: 'draining', message: DRAINING_CREATE_ERROR });
+    expect(r.broker.closes).toEqual(['tab']);
+    expect(r.broker.created).toEqual([]);
+    expect(r.released.map((c) => c.sessionId)).toEqual([UUID]);
+  });
+
+  it('a broker CREATE failure releases the row, drops the owner and reports the broker error', async () => {
+    const r = rig();
+    r.hub.setOwner('tab', 'github:2');
+    r.broker.ops.create = async () => ({ ok: false, error: 'boom' });
+    await expect(r.hub.restart('tab', ALICE)).rejects.toMatchObject({ code: 'failed', message: 'restart failed: boom' });
+    expect(r.released.map((c) => c.sessionId)).toEqual([UUID]);
+    expect(r.hub.owners.has('tab')).toBe(false);
+  });
+
+  it('a failed restart keeps the owner of a CREATE that took the id after the CLOSE', async () => {
+    const r = rig();
+    const close = r.broker.ops.close.bind(r.broker.ops);
+    r.broker.ops.close = async (id) => {
+      const ok = await close(id);
+      await r.hub.createSession(BOB, id, { args: [], sessionId: UUID }, 80, 24);
+      return ok;
+    };
+    await expect(r.hub.restart('tab', ALICE)).rejects.toMatchObject({ code: 'failed', message: 'restart failed: session id in use' });
+    expect(r.hub.owners.get('tab')).toBe('github:2');
+  });
+
+  it('a broker CLOSE failure reports it and CREATEs nothing', async () => {
+    const r = rig();
+    r.broker.ops.close = async () => ({ ok: false, error: 'nope' });
+    await expect(r.hub.restart('tab', ALICE)).rejects.toMatchObject({ code: 'failed', message: 'restart failed: nope' });
+    expect(r.broker.created).toEqual([]);
+  });
+
+  it('logs the restart with the restarter', async () => {
+    const lines: string[] = [];
+    const r = rig({ log: createLogger((l) => lines.push(l)) });
+    await r.hub.restart('tab', ALICE);
+    expect(lines.map((l) => JSON.parse(l) as Record<string, unknown>)).toContainEqual(
+      expect.objectContaining({ level: 'info', msg: 'session restarted', id: 'tab', sessionId: UUID, fresh: false, by: 'alice' })
+    );
   });
 });

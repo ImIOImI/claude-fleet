@@ -1,5 +1,5 @@
 // Pure copy and tier rules for remote workspaces. Display only: the host enforces every tier.
-import type { PtyEndReason, RemoteDrain, RemoteLiveSession, RemoteProbe, RemoteProbeErr, RemoteProbeOk, RemoteTier } from '../../preload/remoteTypes';
+import { RESTART_NOT_RUNNING, type PtyEndReason, type RemoteDrain, type RemoteLiveSession, type RemoteProbe, type RemoteProbeErr, type RemoteProbeOk, type RemoteRestartErr, type RemoteTier } from '../../preload/remoteTypes';
 import type { RemoteBlockKind } from '../../preload/remoteAuth';
 
 export type MaybeTier = RemoteTier | null | undefined;
@@ -122,14 +122,16 @@ export interface PaneRules {
   defaultTab: boolean;
   /** The workspace pod is restarting (D152). */
   restarting: boolean;
+  /** Tab ⋮ Refresh and the ended card's Resume: local always, remote at `session`. */
+  canRestart: boolean;
 }
 
 /** `undefined` means a local or container workspace. */
 export function paneRules(t: RemoteTier | null | undefined, drain?: RemoteDrain | null): PaneRules {
-  if (t === undefined) return { remote: false, readOnly: false, canNew: true, defaultTab: true, restarting: false };
+  if (t === undefined) return { remote: false, readOnly: false, canNew: true, defaultTab: true, restarting: false, canRestart: true };
   const canNew = canStartSessions(t);
   const r = restarting(drain);
-  return { remote: true, readOnly: !canType(t) || r, canNew: canNew && !r, defaultTab: canNew && !r, restarting: r };
+  return { remote: true, readOnly: !canType(t) || r, canNew: canNew && !r, defaultTab: canNew && !r, restarting: r, canRestart: canNew };
 }
 
 export function drainBanner(d: RemoteDrain | null | undefined, now: number, fmt: (ms: number) => string): string | null {
@@ -173,8 +175,70 @@ export function drainEnded(prev: RemoteDrain | null | undefined, next: RemoteDra
   return restarting(prev) && next?.phase === 'serving';
 }
 
+/** Host sessions not already open as tabs: live ones first, then ended ones, each in host order. */
 export function joinableSessions(live: RemoteLiveSession[], tabIds: string[]): RemoteLiveSession[] {
-  return live.filter((l) => l.alive && !tabIds.includes(l.id));
+  const rows = live.filter((l) => !tabIds.includes(l.id));
+  return [...rows.filter((l) => l.alive), ...rows.filter((l) => !l.alive)];
+}
+
+export function joinLabel(l: RemoteLiveSession): string {
+  return l.alive ? l.id : `${l.id} · ended`;
+}
+
+export const NO_CONVERSATION_TEXT = "This session's conversation isn't known to the host.";
+/** Followed by " — " and the Start new session button. */
+export const NO_CONVERSATION_NOTICE = "This session's conversation isn't known to the host";
+export const ENDED_HINT = 'Someone with session access can resume it.';
+
+export function restartErrorText(e: RemoteRestartErr): string {
+  switch (e.kind) {
+    case 'no-conversation':
+      return NO_CONVERSATION_TEXT;
+    case 'draining':
+      return 'The host is restarting; try again when it is back.';
+    case 'gone':
+      return 'This session is no longer on the host.';
+    default:
+      return e.message;
+  }
+}
+
+export interface EndedCardView {
+  /** Primary: restart with the host-known conversation. */
+  resume: boolean;
+  /** Secondary: restart with a new conversation. */
+  fresh: boolean;
+  hint: string | null;
+  error: string | null;
+}
+
+/** The remote "claude session ended" card: Resume and Start new session at `session`, neither below. */
+export function endedCardView(canRestart: boolean, err: RemoteRestartErr | null): EndedCardView {
+  if (!canRestart) return { resume: false, fresh: false, hint: ENDED_HINT, error: null };
+  return { resume: err?.kind !== 'no-conversation', fresh: true, hint: null, error: err ? restartErrorText(err) : null };
+}
+
+/** Inline notice for a refused Refresh on a live remote tab. */
+export function refreshNotice(e: RemoteRestartErr): { text: string; fresh: boolean } {
+  if (e.kind === 'no-conversation') return { text: NO_CONVERSATION_NOTICE, fresh: true };
+  // These texts are already whole sentences.
+  if (e.kind === 'draining' || e.kind === 'gone') return { text: restartErrorText(e), fresh: false };
+  return { text: `Refresh failed: ${restartErrorText(e)}`, fresh: false };
+}
+
+/** The ended card's error when an attach after a host restart found no session (the restart's CREATE failed). */
+export function restartAttachFailure(afterRestart: boolean, err: unknown): RemoteRestartErr | null {
+  return afterRestart && ipcErrorText(err).includes(RESTART_NOT_RUNNING) ? { ok: false, kind: 'failed', message: RESTART_NOT_RUNNING } : null;
+}
+
+/** Whether a trigger may refresh this pane's tabs: desktop loadouts never apply to a remote host; Refresh and restart-all need `canRestart`. */
+export function refreshTriggerAllowed(rules: Pick<PaneRules, 'remote' | 'canRestart'>, trigger: 'loadout' | 'refresh'): boolean {
+  return trigger === 'loadout' ? !rules.remote : rules.canRestart;
+}
+
+/** The claude id an attach may CREATE with; after a host restart the session already exists, so none. */
+export function attachResumeTarget(afterRestart: boolean, override: string | null, resumeOf: string | undefined): string | undefined {
+  return afterRestart ? undefined : (override ?? resumeOf);
 }
 
 interface RemoteRow {

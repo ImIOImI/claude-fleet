@@ -7,6 +7,7 @@ import { person, TOKEN } from '../host/testFakes.js';
 import { startTestHost } from '../host/testHost.js';
 import { attachRemotePty, DRAIN_NOTICE_TEXT, fetchDrained } from './remoteAttach.js';
 import { RemoteClient, RemoteError } from './remoteClient.js';
+import { RESTART_NOT_RUNNING } from '../preload/remoteTypes.js';
 
 const READER = `${TOKEN}r`;
 const OWNER = `${TOKEN}x`;
@@ -141,6 +142,64 @@ describe('attachRemotePty', () => {
     expect(h.endReason?.()).toBe('forbidden');
   });
 
+  it("reports the host's restart as a restarted end; the next attach finds the new session", async () => {
+    const { broker, client, hub } = await rig(['s1']);
+    const h = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true });
+    const out = collect(h);
+    await expect.poll(() => broker.sessions.get('s1')!.handlers !== null).toBe(true);
+    await hub.restart('s1', { identity: person('owner', 2, ['acme/platform']), tier: 'session' }, { fresh: true });
+    await expect.poll(() => out.ended()).toBe(true);
+    expect(h.endReason?.()).toBe('restarted');
+    const again = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true });
+    expect(broker.created.map((c) => c.id)).toEqual(['s1']);
+    again.detach();
+  });
+
+  it('a restart after the tab already ended is surfaced through onRestarted', async () => {
+    const { broker, client, hub } = await rig(['s1']);
+    const h = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true });
+    const out = collect(h);
+    let restarted = 0;
+    h.onRestarted?.(() => restarted++);
+    await expect.poll(() => broker.sessions.get('s1')!.handlers !== null).toBe(true);
+    broker.end('s1');
+    await expect.poll(() => out.ended()).toBe(true);
+    expect(h.endReason?.()).toBeUndefined();
+    expect(restarted).toBe(0);
+    await hub.restart('s1', { identity: person('owner', 2, ['acme/platform']), tier: 'session' }, { fresh: true });
+    await expect.poll(() => restarted).toBe(1);
+  });
+
+  it('a restart that ends a live tab is its end reason, not a late restart', async () => {
+    const { broker, client, hub } = await rig(['s1']);
+    const h = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true });
+    const out = collect(h);
+    let restarted = 0;
+    h.onRestarted?.(() => restarted++);
+    await expect.poll(() => broker.sessions.get('s1')!.handlers !== null).toBe(true);
+    await hub.restart('s1', { identity: person('owner', 2, ['acme/platform']), tier: 'session' }, { fresh: true });
+    await expect.poll(() => out.ended()).toBe(true);
+    expect(h.endReason?.()).toBe('restarted');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(restarted).toBe(0);
+  });
+
+  it('an attach after a restart never CREATEs a session the restart failed to start', async () => {
+    const { broker, client } = await rig([]);
+    await expect(attachRemotePty({ client: client(OWNER), sessionId: 'tab1', cols: 80, rows: 24, canCreate: true, noCreate: true, drained: async () => [{ brokerSessionId: 'tab1', sessionId: '0b6f8f0e-4b1c-4c2a-9a0e-1f2e3d4c5b6a' }] }))
+      .rejects.toThrow(RESTART_NOT_RUNNING);
+    await expect(attachRemotePty({ client: client(READER), sessionId: 'tab1', cols: 80, rows: 24, canCreate: false, noCreate: true })).rejects.toThrow(RESTART_NOT_RUNNING);
+    expect(broker.created).toEqual([]);
+  });
+
+  it('an attach after a successful restart attaches as usual', async () => {
+    const { broker, client } = await rig(['s1']);
+    const h = await attachRemotePty({ client: client(OWNER), sessionId: 's1', cols: 80, rows: 24, canCreate: true, noCreate: true });
+    await expect.poll(() => broker.sessions.get('s1')!.handlers !== null).toBe(true);
+    expect(broker.created).toEqual([]);
+    h.detach();
+  });
+
   it('a detach adds no notice', async () => {
     const { client } = await rig(['s1']);
     const h = await attachRemotePty({ client: client(READER), sessionId: 's1', cols: 80, rows: 24, canCreate: false });
@@ -165,6 +224,22 @@ describe('attachRemotePty', () => {
       };
       return new RemoteClient({ url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, token: async () => OWNER });
     }
+
+    it('a later ENDED never replaces restarted as the end reason', async () => {
+      let sock: WebSocket | null = null;
+      const c = await wsHost((ws) => {
+        sock = ws;
+        ws.send(encodeJSONFrame(FrameType.ATTACHED, { channel: 1, ok: true }));
+        ws.send(encodeJSONFrame(FrameType.ENDED, { channel: 1, reason: 'restarted' }));
+        ws.send(encodeJSONFrame(FrameType.ENDED, { channel: 1, reason: 'exit' }));
+      });
+      const h = await attachRemotePty({ client: c, sessionId: 's', cols: 80, rows: 24, canCreate: true });
+      const out = collect(h);
+      await expect.poll(() => out.ended()).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(h.endReason?.()).toBe('restarted');
+      (sock as WebSocket | null)?.terminate();
+    });
 
     it('redacts the token from a host error it echoes', async () => {
       const c = await wsHost((ws, token) => ws.send(encodeJSONFrame(FrameType.ATTACHED, { channel: 1, ok: false, error: `nope ${token}` })));

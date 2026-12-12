@@ -61,15 +61,17 @@ export function attachErrorBlock(err: unknown): RemoteBlockKind | null {
   return parseRemoteAttachTag(ipcErrorText(err));
 }
 
-/** `authEnd`: the host closed it 4401/4403, so a block that lands later explains it. */
+/** `authEnd`: the host closed it 4401/4403, so a block that lands later explains it. `restarted`: the host restarted the session. */
 export type TabEnd =
   | { kind: 'natural'; authEnd?: boolean }
   | { kind: 'restarting' }
+  | { kind: 'restarted' }
   | { kind: 'remote'; block: RemoteBlockKind }
   | { kind: 'attach-error'; message: string };
 
 /** A block explains an end only if the host closed it (`reason`) or the link dropped; an `/exit` under a block stays natural. */
 export function remoteEndKind(restarting: boolean, block: RemoteBlockKind | null, reason?: PtyEndReason): TabEnd {
+  if (reason === 'restarted') return { kind: 'restarted' };
   const blocked = block !== null && (reason !== undefined || block === 'unreachable');
   if (blocked && isSignInBlock(block)) return { kind: 'remote', block };
   if (restarting) return { kind: 'restarting' };
