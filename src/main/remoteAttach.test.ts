@@ -225,6 +225,22 @@ describe('attachRemotePty', () => {
       return new RemoteClient({ url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, token: async () => OWNER });
     }
 
+    it('a later ENDED never replaces restarted as the end reason', async () => {
+      let sock: WebSocket | null = null;
+      const c = await wsHost((ws) => {
+        sock = ws;
+        ws.send(encodeJSONFrame(FrameType.ATTACHED, { channel: 1, ok: true }));
+        ws.send(encodeJSONFrame(FrameType.ENDED, { channel: 1, reason: 'restarted' }));
+        ws.send(encodeJSONFrame(FrameType.ENDED, { channel: 1, reason: 'exit' }));
+      });
+      const h = await attachRemotePty({ client: c, sessionId: 's', cols: 80, rows: 24, canCreate: true });
+      const out = collect(h);
+      await expect.poll(() => out.ended()).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(h.endReason?.()).toBe('restarted');
+      (sock as WebSocket | null)?.terminate();
+    });
+
     it('redacts the token from a host error it echoes', async () => {
       const c = await wsHost((ws, token) => ws.send(encodeJSONFrame(FrameType.ATTACHED, { channel: 1, ok: false, error: `nope ${token}` })));
       const err = (await attachRemotePty({ client: c, sessionId: 's', cols: 80, rows: 24, canCreate: true }).catch((e: unknown) => e)) as Error;

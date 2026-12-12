@@ -208,6 +208,8 @@ class SessionTap {
     this.upstream = null;
     this.onRetire(this);
     if (reason === 'exit') this.onExit(this.id);
+    // Viewers already got ENDED restarted; a second end would replace it.
+    if (this.restarted) return;
     for (const [v, ch] of this.viewers) v.deliverEnded(ch, reason);
   }
 

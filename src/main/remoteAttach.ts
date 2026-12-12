@@ -90,7 +90,7 @@ export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle
       shut();
       return;
     }
-    endedWith = reason;
+    if (endedWith !== 'restarted') endedWith = reason;
   });
   const stream = brokerPtyStream(broker, CHANNEL);
   stream.once('end', () => (streamEnded = true));

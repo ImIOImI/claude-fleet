@@ -271,7 +271,8 @@ export function TerminalSession({
       setRestartBusy(false);
     }
     if (!r.ok) {
-      afterRestartRef.current = false;
+      // The host may have CLOSEd before failing; a pending reattach must still not CREATE.
+      if (!reattachPendingRef.current) afterRestartRef.current = false;
       if (from === 'card') setCardError(r);
       else setRestartNotice(r);
       return;
