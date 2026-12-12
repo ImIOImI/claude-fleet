@@ -618,19 +618,24 @@ export function brokerPtyStream(client: BrokerClient, channel: number): Duplex {
     }
   });
 
+  // A push after EOF destroys the stream before 'end' fires.
+  let ended = false;
   const onOutput = (ch: number, body: Buffer): void => {
-    if (ch === channel) stream.push(body);
+    if (ch === channel && !ended) stream.push(body);
   };
   const onHistory = (ch: number, body: Buffer): void => {
-    if (ch === channel) stream.push(body);
+    if (ch === channel && !ended) stream.push(body);
   };
   const onEnded = (ch: number): void => {
-    if (ch === channel) stream.push(null);
+    if (ch !== channel) return;
+    ended = true;
+    stream.push(null);
   };
   const onError = (err: Error): void => {
     stream.destroy(err);
   };
   const onClose = (): void => {
+    ended = true;
     stream.push(null);
   };
 

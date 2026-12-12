@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough, Duplex } from 'node:stream';
-import { BrokerClient, encodeFrame, FrameType, parseBrokerState, DRAIN_CUT_REASONS } from './broker.js';
+import { BrokerClient, brokerPtyStream, encodeFrame, FrameType, parseBrokerState, DRAIN_CUT_REASONS } from './broker.js';
 
 // A minimal in-process broker stub: it reads frames and replies to DIAL with
 // DIALED{ok:true} and to LISTPORTS with PORTS{ports:[3000,8080]}. Frame codec
@@ -289,6 +289,27 @@ describe('CLOSE', () => {
     toClient.write(encodeFrame(FrameType.CLOSED, Buffer.from('{"channel":1,"ok":false,"error":"channel not attached"}')));
     expect(await p).toEqual({ channel: 1, ok: false, error: 'channel not attached' });
     expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).toEqual({ channel: 1 });
+  });
+});
+
+describe('brokerPtyStream', () => {
+  it('drops output that lands after ENDED, so the stream still ends', async () => {
+    const { client } = pair();
+    const stream = brokerPtyStream(client, 3);
+    const got: string[] = [];
+    let ended = false;
+    let error: Error | null = null;
+    stream.on('data', (b: Buffer) => got.push(String(b)));
+    stream.on('end', () => (ended = true));
+    stream.on('error', (e) => (error = e));
+    client.emit('output', 3, Buffer.from('a'));
+    client.emit('ended', 3, 'restarted');
+    client.emit('output', 3, Buffer.from('late'));
+    client.emit('history', 3, Buffer.from('late'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(error).toBeNull();
+    expect(ended).toBe(true);
+    expect(got).toEqual(['a']);
   });
 });
 

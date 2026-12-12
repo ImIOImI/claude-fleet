@@ -815,6 +815,21 @@ describe('AttachHub.restart (D187–D193)', () => {
     expect(latestSessionOf).not.toHaveBeenCalled();
   });
 
+  it('nothing reaches a viewer after its ENDED restarted, even output the old upstream emits while detaching', async () => {
+    const { broker, hub, watch } = rig();
+    const { rec } = await watch('tab', 3, 'steer');
+    const old = broker.sessions.get('tab')!.handlers!;
+    const close = broker.ops.close.bind(broker.ops);
+    broker.ops.close = async (id) => {
+      old.onOutput(Buffer.from('late'));
+      old.onNotice!('draining');
+      return close(id);
+    };
+    await hub.restart('tab', ALICE);
+    const types = rec.frames.map((f) => f.type);
+    expect(types.slice(types.indexOf(FrameType.ENDED) + 1)).toEqual([]);
+  });
+
   it('a dead session is closed and recreated; its viewers on the retired tap get ENDED restarted', async () => {
     const { broker, hub, watch } = rig();
     const { rec } = await watch('tab', 3);

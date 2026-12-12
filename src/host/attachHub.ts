@@ -34,7 +34,7 @@ export const CONTROL_PER_SEC = 10;
 export const HUB_NOTICE_MS = 5_000;
 export const DRAINING_CREATE_ERROR = 'draining: the workspace is restarting';
 export const OWNER_REFUSED_ERROR = 'could not record the session owner';
-/** A restart of the same id this soon after a successful one is answered as replayed (D187). */
+/** A restart of the same id this soon after a successful one is answered as replayed. */
 export const RESTART_REPLAY_MS = 2_000;
 export const AUTOMATION_RESTART_ERROR = "forbidden: automation sessions can't be restarted";
 
@@ -73,7 +73,7 @@ export interface AttachHubOptions {
   pinState?: (sessionId: string) => Promise<PinState>;
   /** The workspace pod is draining (DrainGate): INPUT and CREATE are refused here. */
   draining?: () => boolean;
-  /** broker session id → the claude session of its newest owner row in the hosted workspace (D189); absent without db. */
+  /** broker session id → the claude session of its newest owner row in the hosted workspace; absent without db. */
   latestSessionOf?: (brokerSessionIds: readonly string[]) => Promise<Map<string, string>>;
   /** The broker's last STATE marks the session headless (automation fresh and script steps). */
   headless?: (id: string) => boolean;
@@ -186,6 +186,8 @@ class SessionTap {
       onEnded: () => this.end('exit'),
       onGone: () => this.end('broker-gone'),
       onNotice: (code) => {
+        // Viewers already got ENDED restarted; nothing may follow it while the detach lands.
+        if (this.restarted) return;
         for (const [v, ch] of this.viewers) v.deliverNotice(ch, code);
       }
     });
@@ -195,6 +197,7 @@ class SessionTap {
   }
 
   private fanOut(type: FrameType.OUTPUT | FrameType.HISTORY, body: Buffer): void {
+    if (this.restarted) return;
     this.replay.append(body);
     for (const [v, ch] of this.viewers) v.deliver(type, ch, body);
   }
@@ -359,7 +362,7 @@ export class AttachHub {
     }
   }
 
-  /** The CREATE a viewer frame and a restart share: owner row first (D116), then the broker. */
+  /** The CREATE a viewer frame and a restart share: owner row first, then the broker. */
   async createSession(
     principal: Principal,
     id: string,
@@ -395,7 +398,7 @@ export class AttachHub {
     ) ?? Promise.resolve();
   }
 
-  /** Close the broker session `id` (live or dead) and CREATE it again under the same id (D187–D193). */
+  /** Close the broker session `id` (live or dead) and CREATE it again under the same id. */
   async restart(id: string, principal: Principal, opts: { fresh?: boolean } = {}): Promise<RestartResult> {
     const inflight = this.restarts.get(id);
     if (inflight) return { ...(await inflight), replayed: true };
@@ -442,7 +445,7 @@ export class AttachHub {
     return { ok: true, replayed: false, fresh };
   }
 
-  /** The newest owner row's claude id; never one the desktop names (D189). */
+  /** The newest owner row's claude id; never one the desktop names. */
   private async conversationOf(id: string): Promise<string> {
     if (!this.latestSessionOf) throw new RestartError('unavailable', 'sessions unavailable');
     let sessionId: string | undefined;
