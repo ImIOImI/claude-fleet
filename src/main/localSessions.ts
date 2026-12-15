@@ -148,6 +148,9 @@ export interface AttachOpts {
    *  inject a stub script path when CLAUDE_FLEET_LOCAL_CLAUDE_BIN is an
    *  interpreter (e.g. `node`) rather than a self-contained binary. */
   extraArgs?: string[];
+  /** Builds the whole argv for an agent other than claude; the claude-only
+   *  options above (mcpConfigPath, settingsPath, extraArgs) are then unused. */
+  buildArgs?: (o: { resumeOf?: string; sessionId?: string }) => string[];
   spawn: SpawnPty;
 }
 
@@ -162,7 +165,7 @@ export function attachLocalSession(opts: AttachOpts): PtyHandle {
   let session = sessions.get(key);
 
   if (!session || session.exited) {
-    const args = [
+    const args = opts.buildArgs?.({ resumeOf: opts.resumeOf, sessionId: opts.claudeSessionId }) ?? [
       ...(opts.extraArgs ?? []),
       ...(opts.mcpConfigPath ? ['--mcp-config', opts.mcpConfigPath] : []),
       ...(opts.settingsPath ? ['--settings', opts.settingsPath] : []),

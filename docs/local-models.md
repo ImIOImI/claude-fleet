@@ -54,6 +54,29 @@ The GPU override layers a device reservation onto the same `ollama` service with
 
 CPU-only Ollama is functionally correct but slow — expect 1–2 minutes per round-trip on a modest CPU. Fine for integration testing and proof-of-concept; use organization endpoints or cloud instances for real work.
 
+## llama.cpp (local, works on an 8 GB GPU)
+
+`llama-server` serves the Anthropic Messages API natively. A mixture-of-experts model can keep its expert weights in system RAM and the rest on a small GPU:
+
+```bash
+llama-server -m <model>.gguf --alias qwen4-35b --jinja \
+  --host 127.0.0.1 --port 8099 -c 65536 -ngl 99 --n-cpu-moe 40 \
+  --cors-origins localhost
+```
+
+- Register `http://127.0.0.1:8099` with model id `qwen4-35b` and context length 65536. In a container workspace use `http://host.docker.internal:8099`, and bind the server to an address the container can reach.
+- `--cors-origins localhost` stops web pages you visit from calling the server.
+- On Windows, a server running in WSL is normally reachable from fleet at the same `127.0.0.1` address.
+
+## Using the Pi agent for small models
+
+claude-code's first request is large (about 15,000 to 35,000 tokens depending on your setup), which can take a minute or more to read on a local model. **Local** workspaces, including WSL ones, can run [Pi](https://github.com/earendil-works/pi) instead, whose first request is about 2,000 tokens.
+
+1. Install it where the workspace runs (inside the distro for WSL): `npm install -g @earendil-works/pi-coding-agent`.
+2. In the workspace form pick **Local**, choose your endpoint under **Model**, then set **Agent** to **Pi**.
+
+Sessions, search, token counts, resume and fleet's MCP tools work as they do with claude-code. Knowledge capture, transcript retention and the needs-input indicator do not. Set the endpoint's context length: Pi uses it to decide when to compact, and assumes 32768 when it is empty.
+
 ## vLLM
 
 vLLM natively serves the Anthropic Messages API when started with the correct flags:

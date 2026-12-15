@@ -127,6 +127,8 @@ export async function resolveCaptureTarget(ws: string, deps: TargetDeps = DEFAUL
   // A remote bookmark's sessions run on its fleet-host: the desktop has no
   // exec path into them (and never ingests their transcripts), so no capture.
   if (m.kind !== 'local') return null;
+  // A capture fork is `claude --resume`, which can't open another agent's session.
+  if (m.harness === 'pi') return null;
   return { kind: 'local', workspaceId: ws, launcher: m.launcher ?? { mode: 'native' }, workspaceRoot: m.workspaceRoot };
 }
 

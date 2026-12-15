@@ -30,6 +30,7 @@ describe('isUnknownTitleGlyph', () => {
     expect(isUnknownTitleGlyph(`${IDLE} done`)).toBe(false);
     expect(isUnknownTitleGlyph('Claude Code')).toBe(false);
     expect(isUnknownTitleGlyph('✦ unknown glyph')).toBe(true);
+    expect(isUnknownTitleGlyph('π - repo')).toBe(false); // Pi's own idle title
   });
 });
 

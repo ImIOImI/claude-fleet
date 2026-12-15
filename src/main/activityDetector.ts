@@ -20,7 +20,7 @@
 const OSC_TITLE = /\x1b\]0;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const BUF_CAP = 512;
 
-const IDLE_GLYPH = 0x2733; // ✳
+const IDLE_GLYPHS = [0x2733, 0x03c0]; // ✳ (claude), π (Pi's own title)
 
 function leadCodePoint(title: string): number {
   const ch = [...title.trim()][0];
@@ -39,7 +39,7 @@ export function isBusyTitle(title: string): boolean {
  */
 export function isUnknownTitleGlyph(title: string): boolean {
   const cp = leadCodePoint(title);
-  return cp > 0x7f && cp !== IDLE_GLYPH && !isBusyTitle(title);
+  return cp > 0x7f && !IDLE_GLYPHS.includes(cp) && !isBusyTitle(title);
 }
 
 /**

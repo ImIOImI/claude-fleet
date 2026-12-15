@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
 import type {
   AuthMode,
+  Harness,
   WorkspaceColor,
   WorkspaceResources,
   WorkspaceMirror,
@@ -84,6 +85,8 @@ export interface WorkspaceFormSubmit {
   authMode: AuthMode;
   /** authMode 'endpoint' only — registry reference (#250). */
   endpointId?: string;
+  /** Which coding agent runs here; absent = claude-code. */
+  harness?: Harness;
   /** Staged env changes; the parent applies them with vault:applyWorkspaceEdits before create/start. */
   vaultEdits: VaultWorkspaceEdit[];
   /** Clone of a saved workspace: copy its vault lines (vault:copyWorkspace) before applying `vaultEdits`. */
@@ -213,6 +216,7 @@ export function WorkspaceForm({
   const [claudeAuth, setClaudeAuth] = useState<ClaudeAuth>(() =>
     claudeAuthFromInitial(initial?.authMode)
   );
+  const [harness, setHarness] = useState<Harness>(initial?.harness ?? 'claude-code');
   const [endpoints, setEndpoints] = useState<EndpointEntry[]>([]);
   const [endpointsLoaded, setEndpointsLoaded] = useState(false);
   const [staged, setStaged] = useState<StagedState>(() => ({ edits: initial?.vaultEdits ?? [] }));
@@ -490,6 +494,7 @@ export function WorkspaceForm({
       image: kind === 'container' ? image.trim() : undefined,
       authMode,
       endpointId,
+      harness: kind === 'local' && authMode === 'endpoint' && harness === 'pi' ? 'pi' : undefined,
       vaultEdits: isRemote ? [] : staged.edits,
       copyVaultFrom: isRemote ? undefined : initial?.copyVaultFrom,
       resources,
@@ -1016,6 +1021,33 @@ export function WorkspaceForm({
                 </>
               )}
             </span>
+          </div>
+        </div>
+      )}
+
+      {model.kind === 'endpoint' && kind === 'local' && (
+        <div className="form-row" aria-label="Coding agent">
+          <label>Agent</label>
+          <div className="kind-radios" role="radiogroup">
+            {(
+              [
+                ['claude-code', 'Claude Code', 'full feature set, long prompts'],
+                ['pi', 'Pi', 'short prompts, suits small local models; must be installed']
+              ] as const
+            ).map(([value, label, help]) => (
+              <label key={value} className={`kind-radio ${harness === value ? 'active' : ''}`}>
+                <input
+                  type="radio"
+                  name="harness"
+                  value={value}
+                  checked={harness === value}
+                  onChange={() => setHarness(value)}
+                  disabled={busy}
+                />
+                <span>{label}</span>
+                <span className="kind-help">{help}</span>
+              </label>
+            ))}
           </div>
         </div>
       )}

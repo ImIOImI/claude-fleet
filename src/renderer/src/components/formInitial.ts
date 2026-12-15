@@ -30,6 +30,7 @@ export function workspaceToFormInitial(
     image: w.image,
     authMode: w.authMode,
     endpointId: w.endpointId,
+    harness: w.harness,
     resources: w.resources,
     mounts: w.mounts,
     mirror: w.mirror,

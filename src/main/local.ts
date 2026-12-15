@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { app } from 'electron';
 import type * as NodePty from 'node-pty';
 import type { Backend } from './backend.js';
+import { ensurePiExtension, agentPath, piArgs, piTranscriptDir, resolvePi, PI_NOT_FOUND_MESSAGE } from './pi/piLaunch.js';
 import { findClaude, CLAUDE_NOT_FOUND_MESSAGE, cachedNullableResolver } from './claudeResolve.js';
 import {
   mcpSocketDir,
@@ -71,13 +72,13 @@ import { logError } from './errorLog.js';
 import { autoResumeOf } from './autoResume.js';
 export { effectiveResumeOf, _setResumeLookupTimeoutForTest } from './autoResume.js';
 import { learnMapping as learnMirrorMapping } from './mirrorPolicy.js';
-import { workspaceStateDir, assertValidWorkspaceId } from './paths.js';
+import { workspaceStateDir, assertValidWorkspaceId, encodeClaudeProjectDir, hostLocalProjectsDir } from './paths.js';
 import { resolveWorkspaceEnv } from './vault.js';
 import { envHash } from './vaultModel.js';
 import { getStoreConfig } from './config.js';
 import { storeSecretEnvNames, type StoreConfig } from './store/storeConfig.js';
 import { activeStoreConfig } from './store/activeStore.js';
-import { endpointEnv } from './endpoints.js';
+import { endpointEnv, getEndpoint } from './endpoints.js';
 import { effectiveCaptureSettings } from '../preload/captureSettings.js';
 import { ensureLocalRetentionSettings } from './claims/retention.js';
 import {
@@ -349,8 +350,9 @@ async function signalWslSessions(
   signal: 'STOP' | 'CONT' | 'TERM'
 ): Promise<void> {
   const glob = wslPidFile(workspaceId, '*');
-  // Guard against pid reuse: before signaling, confirm the process running
-  // at the saved pid is actually claude (cmdline contains 'claude'). If not,
+  // Guard against pid reuse: before signaling, confirm the process running at
+  // the saved pid is the agent fleet launched: cmdline contains 'claude', or
+  // (Pi overwrites its cmdline) its environment has fleet's session id. If not,
   // the pidfile is stale — remove it rather than signaling an unrelated
   // process. This is the paranoid-safe path; a missing /proc/<pid>/cmdline
   // (process already gone) is treated as stale too.
@@ -358,7 +360,7 @@ async function signalWslSessions(
     `for f in ${glob}; do`,
     `  [ -f "$f" ] || continue`,
     `  p=$(cat "$f")`,
-    `  if grep -q claude "/proc/$p/cmdline" 2>/dev/null; then`,
+    `  if grep -q claude "/proc/$p/cmdline" 2>/dev/null || grep -q CLAUDE_FLEET_BROKER_SESSION_ID= "/proc/$p/environ" 2>/dev/null; then`,
     `    kill -${signal} "$p" 2>/dev/null`,
     `  else`,
     `    rm -f "$f"`,
@@ -518,7 +520,7 @@ export async function checkClaudeFreshness(
   id: string
 ): Promise<(ClaudeUpdate & { distro: string }) | null> {
   const m = await readWorkspaceManifest(id);
-  if (!m || m.kind !== 'local' || m.launcher?.mode !== 'wsl') return null;
+  if (!m || m.kind !== 'local' || m.launcher?.mode !== 'wsl' || m.harness === 'pi') return null;
   const update = await checkWslClaudeFreshness(m.launcher, {
     exec: async (file, args) => {
       const { stdout } = await execFileAsync(file, args);
@@ -659,9 +661,15 @@ export async function attachPty(
   // host `file` below is ignored for wsl. If the cache went stale (distro
   // reinstalled), the shell prints exec's error into the pty; re-saving the
   // workspace re-probes.
-  const claudeBin =
-    launcher.mode === 'wsl' ? launcher.claudePath : await resolveClaude();
-  if (!claudeBin) throw new Error(CLAUDE_NOT_FOUND_MESSAGE);
+  // Pi isn't probed: in wsl mode the login shell finds it on the user's PATH.
+  const isPi = m.harness === 'pi';
+  const agentBin =
+    launcher.mode === 'wsl'
+      ? isPi ? 'pi' : launcher.claudePath
+      : isPi
+        ? await resolvePi({ env: process.env, platform: process.platform, execFile: (file, args) => execFileAsync(file, args) })
+        : await resolveClaude();
+  if (!agentBin) throw new Error(isPi ? PI_NOT_FOUND_MESSAGE : CLAUDE_NOT_FOUND_MESSAGE);
   // e2e tests point CLAUDE_FLEET_LOCAL_CLAUDE_BIN at an interpreter (node) and
   // pass the stub script path here (NUL-separated), prepended before claude's
   // own flags so the spawn becomes `node <stub> [--mcp-config …] [--session-id …]`.
@@ -675,10 +683,11 @@ export async function attachPty(
     mcpConfigPath && launcher.mode === 'wsl'
       ? (windowsPathToWslPath(mcpConfigPath) ?? undefined)
       : mcpConfigPath;
+  const pi = isPi ? await preparePi(m, launcher, env, mcpConfigArg) : undefined;
   // #483 §5a: transcriptRetentionDays → cleanupPeriodDays on this launch.
   // Only ever raises the user's own retention: undefined (no --settings) when
   // their effective cleanupPeriodDays is already at least the workspace's.
-  const retentionHost = await ensureLocalRetentionSettings(id, effectiveCaptureSettings(m).transcriptRetentionDays, launcher)
+  const retentionHost = isPi ? undefined : await ensureLocalRetentionSettings(id, effectiveCaptureSettings(m).transcriptRetentionDays, launcher)
     .catch((e) => {
       logError({ source: 'main', type: 'claude-retention', level: 'warn', message: String(e), workspaceId: id });
       return undefined;
@@ -710,8 +719,9 @@ export async function attachPty(
       cols,
       rows,
       cwd: m.workspaceRoot,
-      env,
-      file: claudeBin,
+      env: { ...env, ...pi?.env },
+      file: agentBin,
+      buildArgs: pi?.buildArgs,
       resumeOf: resume,
       // Host-assigned claude session id (#195): only consumed on a fresh spawn;
       // onFreshSpawn then records the tab→claude mapping deterministically.
@@ -777,6 +787,7 @@ export async function attachPty(
         platform: process.platform,
         // wsl.exe needs a valid WINDOWS cwd; the Linux cwd goes via --cd.
         windowsCwd: homedir(),
+        wslBinary: isPi ? agentBin : undefined,
         // All vault-resolved workspace env keys must cross the WSL boundary
         // so that keys not matching ANTHROPIC_*/CLAUDE_* prefixes (e.g. a
         // per-workspace MYAPP_TOKEN) still reach the in-distro claude.
@@ -788,6 +799,31 @@ export async function attachPty(
   // A re-attach to a live process spawns nothing, so it skips the queue.
   if (!spawnQueue.has(key) && hasLiveSession(id, sessionId)) return attach();
   return spawnQueue.run(key, attach, { foreground: opts?.foreground });
+}
+
+/** What a Pi spawn needs beyond the workspace env: fleet's extension, and the
+ *  env telling it where to write transcripts and which MCP config to load. */
+async function preparePi(
+  m: WorkspaceSpec,
+  launcher: WorkspaceLauncher,
+  env: NodeJS.ProcessEnv,
+  mcpConfigPath: string | undefined
+): Promise<{ env: Record<string, string>; buildArgs: (o: { resumeOf?: string; sessionId?: string }) => string[] }> {
+  const model = env.ANTHROPIC_MODEL;
+  if (!model) throw new Error("This workspace's model endpoint was deleted. Edit the workspace and pick another model.");
+  const contextLength = m.endpointId ? (await getEndpoint(m.endpointId))?.contextLength : undefined;
+  const extensionPath = agentPath(launcher, await ensurePiExtension(app.getPath('userData')));
+  return {
+    env: {
+      CLAUDE_FLEET_TRANSCRIPT_DIR: piTranscriptDir(launcher, m.workspaceRoot, {
+        hostProjectsDir: hostLocalProjectsDir,
+        encode: encodeClaudeProjectDir
+      }),
+      ...(mcpConfigPath ? { CLAUDE_FLEET_MCP_CONFIG: mcpConfigPath } : {}),
+      ...(contextLength ? { CLAUDE_FLEET_CONTEXT_LENGTH: String(contextLength) } : {})
+    },
+    buildArgs: (o) => piArgs({ extensionPath, model, ...o })
+  };
 }
 
 /**
