@@ -50,6 +50,13 @@ const manifest: WorkspaceManifest = {
 };
 
 describe('applyContainerEdit', () => {
+  it('keeps how a local workspace launches: WSL launcher, agent and renderer', async () => {
+    const local = { kind: 'local' as const, harness: 'pi', launcher: { mode: 'wsl', distro: 'Ubuntu' }, terminalRenderer: 'dom' };
+    const { api, createInput } = makeFakeApi({ ...manifest, ...local });
+    await applyContainerEdit(api, { id: 'ws-1', containerId: 'ws-1' });
+    expect(createInput()).toMatchObject(local);
+  });
+
   it('recreates the container from the saved manifest so image/env edits take effect', async () => {
     const { api, calls, createInput } = makeFakeApi(manifest);
 

@@ -163,6 +163,10 @@ describe('resolveCaptureTarget', () => {
     expect(await resolveCaptureTarget('r1', d)).toBeNull();
     expect(d.containerRunning).not.toHaveBeenCalled();
   });
+  it('never captures a Pi workspace (claude cannot resume its sessions)', async () => {
+    const readManifest = async () => ({ id: 'p1', kind: 'local', workspaceRoot: '/repo', harness: 'pi' }) as never;
+    expect(await resolveCaptureTarget('p1', { ...deps(new Set()), readManifest })).toBeNull();
+  });
   it('treats a failed container-state lookup (daemon down) as not running', async () => {
     expect(await resolveCaptureTarget('c1', { ...deps(new Set()), containerRunning: async () => { throw new Error('daemon down'); } })).toBeNull();
   });

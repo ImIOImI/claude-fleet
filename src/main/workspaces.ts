@@ -75,6 +75,9 @@ export function sanitizeRemote(r: unknown): RemoteBookmark | undefined {
 /** Authentication mode for the workspace's `claude` invocation. */
 export type AuthMode = 'oauth' | 'apikey' | 'endpoint';
 
+/** The coding agent a workspace's tabs run. */
+export type Harness = 'claude-code' | 'pi';
+
 /**
  * Legacy; migrated into the vault at startup and written empty.
  */
@@ -201,6 +204,8 @@ export interface WorkspaceSpec {
    *  (<userData>/endpoints.json). A REFERENCE — resolved live at container
    *  create / local spawn, so registry edits apply on next start (#250). */
   endpointId?: string;
+  /** Which coding agent runs here; absent = claude-code. 'pi' needs kind 'local' + authMode 'endpoint'. */
+  harness?: Harness;
   /** Local workspaces only (#253): how `claude` is invoked. Absent ⇒ native
    *  direct spawn. 'wsl' is win32-only (validated by sanitizeLauncher). */
   launcher?: WorkspaceLauncher;
@@ -281,6 +286,12 @@ function sanitizeAccessibility(a: unknown): AccessibilityConfig | undefined {
  *  a read/write round-trip and could leave a pane unable to paint. */
 function sanitizeTerminalRenderer(v: unknown): TerminalRenderer | undefined {
   return v === 'dom' || v === 'canvas' || v === 'webgl' ? v : undefined;
+}
+
+/** The manifest's agent choice, or undefined for claude-code. Pi is only wired
+ *  for local workspaces on a model endpoint; anything else falls back. */
+export function sanitizeHarness(h: unknown, ws: { kind?: unknown; authMode?: unknown }): Harness | undefined {
+  return h === 'pi' && ws.kind === 'local' && ws.authMode === 'endpoint' ? 'pi' : undefined;
 }
 
 /** Strict-allowlist launcher validation (#253). 'wsl' additionally requires
@@ -381,6 +392,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
         : parsed.authMode === 'endpoint' ? 'endpoint'
         : 'oauth',
       endpointId: typeof parsed.endpointId === 'string' && parsed.endpointId ? parsed.endpointId : undefined,
+      harness: sanitizeHarness(parsed.harness, { kind, authMode: parsed.authMode }),
       launcher: sanitizeLauncher(parsed.launcher),
       terminalRenderer: sanitizeTerminalRenderer(parsed.terminalRenderer),
       env: {

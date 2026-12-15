@@ -18,6 +18,10 @@ export interface WorkspaceManifest {
   image?: string;
   authMode: string;
   endpointId?: string;
+  harness?: string;
+  /** Local only: how the agent is launched; dropping it would turn a WSL workspace native. */
+  launcher?: unknown;
+  terminalRenderer?: string;
   env: unknown;
   resources?: unknown;
   mounts?: ExtraMount[];
@@ -75,6 +79,9 @@ export async function applyContainerEdit(
     image: spec.image,
     authMode: spec.authMode,
     endpointId: spec.endpointId,
+    harness: spec.harness,
+    launcher: spec.launcher,
+    terminalRenderer: spec.terminalRenderer,
     env: spec.env,
     resources: spec.resources,
     mounts: spec.mounts,

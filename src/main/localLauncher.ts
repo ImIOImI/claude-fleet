@@ -145,14 +145,15 @@ export function wslPassKeys(env: NodeJS.ProcessEnv, extraKeys: string[]): string
  *   'echo $$ > <pidfile>; exec <claudePath> <args…>'`. The pty's own cwd must
  *   be a valid WINDOWS dir (`opts.windowsCwd`) — the Linux cwd goes via --cd.
  *   The inner spawn's `file` (host claude) is ignored; the manifest-cached
- *   in-distro claudePath is used instead.
+ *   in-distro claudePath is used instead, or `opts.wslBinary` (looked up on the
+ *   login shell's PATH) for another agent.
  * - custom: `{claude}`/`{args}` substitution, run via the platform shell from
  *   the original (host) cwd.
  */
 export function wrapSpawnForLauncher(
   launcher: WorkspaceLauncher,
   inner: SpawnPty,
-  opts: { workspaceId: string; platform: NodeJS.Platform; windowsCwd?: string; passEnvKeys?: string[] }
+  opts: { workspaceId: string; platform: NodeJS.Platform; windowsCwd?: string; passEnvKeys?: string[]; wslBinary?: string }
 ): SpawnPty {
   if (launcher.mode === 'native') return inner;
 
@@ -169,7 +170,7 @@ export function wrapSpawnForLauncher(
       const pidFile = wslPidFile(opts.workspaceId, sessionId);
       const cmd =
         `echo $$ > ${posixQuote(pidFile)}; ` +
-        `exec ${[launcher.claudePath, ...spawnOpts.args].map(posixQuote).join(' ')}`;
+        `exec ${[opts.wslBinary ?? launcher.claudePath, ...spawnOpts.args].map(posixQuote).join(' ')}`;
       // Forward workspace env keys + fleet's own vars across the boundary.
       // opts.passEnvKeys carries any non-prefixed per-workspace keys (e.g. a
       // custom MYAPP_TOKEN in the workspace env) that the caller knows should

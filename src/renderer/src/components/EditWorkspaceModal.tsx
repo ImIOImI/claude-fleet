@@ -124,6 +124,7 @@ export function containerLevelChanged(
 ): boolean {
   if (before.authMode !== after.authMode) return true;
   if ((before.endpointId ?? '') !== (after.endpointId ?? '')) return true;
+  if ((before.harness ?? 'claude-code') !== (after.harness ?? 'claude-code')) return true;
   if ((before.image ?? '') !== (after.image ?? '')) return true;
   if (after.vaultEdits.length > 0) return true;
   const beforeRes = before.resources;

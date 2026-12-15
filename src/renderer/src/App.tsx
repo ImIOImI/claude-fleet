@@ -84,6 +84,7 @@ function makeLifecycleApi(): WorkspaceLifecycleApi {
 export type WorkspaceState = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 export type WorkspaceKind = 'container' | 'local' | 'remote';
 export type AuthMode = 'oauth' | 'apikey' | 'endpoint';
+export type Harness = 'claude-code' | 'pi';
 
 export interface WorkspaceColor {
   hue: number;
@@ -162,6 +163,8 @@ export interface WorkspaceSummary {
   authMode: AuthMode;
   /** authMode 'endpoint' only — id into the app-level model-endpoint registry (#250). */
   endpointId?: string;
+  /** Which coding agent runs here; absent = claude-code. */
+  harness?: Harness;
   env: WorkspaceEnv;
   resources?: WorkspaceResources;
   /** kind 'container' only: extra host folders bound into the container. */
@@ -1286,6 +1289,7 @@ export function App() {
         image: submit.image,
         authMode: submit.authMode,
         endpointId: submit.endpointId,
+        harness: submit.harness,
         env: { plain: {}, secretKeys: [] },
         resources: submit.resources,
         mounts: submit.mounts,
@@ -1346,6 +1350,7 @@ export function App() {
       image: submit.image,
       authMode: submit.authMode,
       endpointId: submit.endpointId,
+      harness: submit.harness,
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
@@ -1417,6 +1422,7 @@ export function App() {
       image: submit.image,
       authMode: submit.authMode,
       endpointId: submit.endpointId,
+      harness: submit.harness,
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
@@ -1451,6 +1457,7 @@ export function App() {
       image: submit.image,
       authMode: submit.authMode,
       endpointId: submit.endpointId,
+      harness: submit.harness,
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
@@ -1499,6 +1506,7 @@ export function App() {
       image: source.image,
       authMode: source.authMode,
       endpointId: source.endpointId,
+      harness: source.harness,
       // A form submit's unsaved edits ride on top of its saved source's lines.
       copyVaultFrom: vaultSource && sourceKind(vaultSource) !== 'remote' ? vaultSource : undefined,
       vaultEdits: isSummary ? [] : source.vaultEdits,

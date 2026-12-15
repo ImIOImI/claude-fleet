@@ -129,6 +129,7 @@ import {
   touchWorkspaceUsed,
   writeWorkspaceManifest,
   findWorkspaceByName,
+  sanitizeHarness,
   sanitizeLauncher,
   type Workspace,
   type WorkspaceSpec,
@@ -637,6 +638,8 @@ interface WorkspaceCreatePayload {
   authMode: AuthMode;
   /** authMode 'endpoint' only: id into the app-level model-endpoint registry (#250). */
   endpointId?: string;
+  /** Which coding agent runs here (sanitized server-side). */
+  harness?: unknown;
   /** Local workspaces only (#253): how `claude` is invoked (sanitized server-side). */
   launcher?: unknown;
   /** Per-workspace xterm renderer override (#268); sanitized server-side. */
@@ -1485,6 +1488,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         image: ws.image,
         authMode: input.authMode,
         endpointId: input.endpointId,
+        harness: sanitizeHarness(input.harness, { kind, authMode: input.authMode }),
         launcher,
         // Sanitized here too: the create path builds the spec field by field,
         // so an unlisted field is silently dropped rather than persisted.
@@ -1773,6 +1777,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         launcher: incomingLauncher,
         mounts,
         publish,
+        harness: sanitizeHarness(spec.harness, spec),
         env: manifestEnvOnWrite(await vault.isMigrated(), existing?.env),
         remote: undefined
       });
