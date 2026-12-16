@@ -1470,6 +1470,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         mounts,
         authMode: input.authMode,
         endpointId: input.endpointId,
+        harness: sanitizeHarness(input.harness, { kind, authMode: input.authMode }),
         kind,
         workspaceRoot: input.workspaceRoot,
         knowledgeCapture

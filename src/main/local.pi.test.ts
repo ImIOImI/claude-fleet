@@ -122,9 +122,10 @@ describe('harness in the manifest', () => {
   it('round-trips', async () => {
     expect((await readWorkspaceManifest(WS_ID))?.harness).toBe('pi');
   });
-  it('is kept only for local workspaces on an endpoint', () => {
+  it('is kept only for local and container workspaces on an endpoint', () => {
     expect(sanitizeHarness('pi', { kind: 'local', authMode: 'endpoint' })).toBe('pi');
-    expect(sanitizeHarness('pi', { kind: 'container', authMode: 'endpoint' })).toBeUndefined();
+    expect(sanitizeHarness('pi', { kind: 'container', authMode: 'endpoint' })).toBe('pi');
+    expect(sanitizeHarness('pi', { kind: 'remote', authMode: 'endpoint' })).toBeUndefined();
     expect(sanitizeHarness('pi', { kind: 'local', authMode: 'oauth' })).toBeUndefined();
     expect(sanitizeHarness('nope', { kind: 'local', authMode: 'endpoint' })).toBeUndefined();
   });

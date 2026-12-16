@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       ripgrep \
+      fd-find \
       jq \
       less \
       socat \
@@ -47,6 +48,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Remote session attribution relies on this version's `attribution` setting and inline
 # --settings; src/host/attributionClaude.test.ts re-checks both against the installed claude.
 RUN npm install -g @anthropic-ai/claude-code@2.1.281
+
+# Pi: the other agent a workspace can pick (model endpoints only). The broker runs
+# it when the container is created with CLAUDE_FLEET_BROKER_CLAUDE=pi. Pinned:
+# fleet's extension (src/main/pi/) uses its extension API. PI_OFFLINE stops its
+# startup calls to pi.dev; the tools it would otherwise download are ripgrep and fd-find above.
+RUN npm install -g @earendil-works/pi-coding-agent@1.10.0
+ENV PI_OFFLINE=1
 
 # claude's fullscreen TUI (`/tui fullscreen`, or an org's managed
 # remote-settings.json) switches to the alternate screen and turns on SGR

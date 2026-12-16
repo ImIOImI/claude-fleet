@@ -204,7 +204,7 @@ export interface WorkspaceSpec {
    *  (<userData>/endpoints.json). A REFERENCE — resolved live at container
    *  create / local spawn, so registry edits apply on next start (#250). */
   endpointId?: string;
-  /** Which coding agent runs here; absent = claude-code. 'pi' needs kind 'local' + authMode 'endpoint'. */
+  /** Which coding agent runs here; absent = claude-code. 'pi' needs kind 'local' or 'container', and authMode 'endpoint'. */
   harness?: Harness;
   /** Local workspaces only (#253): how `claude` is invoked. Absent ⇒ native
    *  direct spawn. 'wsl' is win32-only (validated by sanitizeLauncher). */
@@ -289,9 +289,9 @@ function sanitizeTerminalRenderer(v: unknown): TerminalRenderer | undefined {
 }
 
 /** The manifest's agent choice, or undefined for claude-code. Pi is only wired
- *  for local workspaces on a model endpoint; anything else falls back. */
+ *  for local and container workspaces on a model endpoint; anything else falls back. */
 export function sanitizeHarness(h: unknown, ws: { kind?: unknown; authMode?: unknown }): Harness | undefined {
-  return h === 'pi' && ws.kind === 'local' && ws.authMode === 'endpoint' ? 'pi' : undefined;
+  return h === 'pi' && (ws.kind === 'local' || ws.kind === 'container') && ws.authMode === 'endpoint' ? 'pi' : undefined;
 }
 
 /** Strict-allowlist launcher validation (#253). 'wsl' additionally requires
