@@ -100,7 +100,12 @@ describe('probeEndpoint', () => {
   it('reports unreachable endpoints without throwing', async () => {
     const r = await probeEndpoint('http://127.0.0.1:1', 'test-model', null);
     expect(r.ok).toBe(false);
-    expect(r.message.toLowerCase()).toContain('unreachable');
+    expect(r.message).toContain("The model server isn't running");
+  });
+
+  it('explains a mistyped address', async () => {
+    const r = await probeEndpoint('http://127.0.0.1.8099', 'test-model', null);
+    expect(r.message).toContain('the port goes after a colon');
   });
 });
 

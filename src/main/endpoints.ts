@@ -76,6 +76,10 @@ export function compileEndpointEnv(ep: ModelEndpoint, apiKey: string | null): Re
   };
 }
 
+function badUrlMessage(baseUrl: string): string {
+  return `${baseUrl} isn't a valid address. Check for a typo: the port goes after a colon, as in http://127.0.0.1:8099.`;
+}
+
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** An endpoint on this computer, as a container reaches it: inside a container
@@ -128,6 +132,7 @@ export async function saveEndpoint(
   const modelId = input.modelId?.trim();
   if (!name) throw new Error('Endpoint name is required');
   if (!baseUrl || !/^https?:\/\//.test(baseUrl)) throw new Error('Base URL must start with http:// or https://');
+  if (!URL.canParse(baseUrl)) throw new Error(badUrlMessage(baseUrl));
   if (!modelId) throw new Error('Model id is required');
   const all = await read();
   const existing = input.id ? all.find((e) => e.id === input.id) : undefined;
@@ -194,6 +199,7 @@ export async function probeEndpoint(
   apiKey: string | null
 ): Promise<{ ok: boolean; status?: number; message: string }> {
   const url = `${baseUrl.replace(/\/+$/, '')}/v1/messages`;
+  if (!URL.canParse(url)) return { ok: false, message: badUrlMessage(baseUrl) };
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -217,6 +223,13 @@ export async function probeEndpoint(
         `See docs/local-models.md. Response: ${body}`
     };
   } catch (err) {
-    return { ok: false, message: `Endpoint unreachable: ${(err as Error).message}` };
+    const { name, message, cause } = err as Error & { cause?: { code?: string } };
+    if (name === 'TimeoutError') {
+      return { ok: false, message: `${baseUrl} accepted the request but didn't reply within 60 seconds. The model may still be loading.` };
+    }
+    return {
+      ok: false,
+      message: `Nothing is answering at ${baseUrl}. The model server isn't running, or the address is wrong. (${cause?.code ?? message})`
+    };
   }
 }

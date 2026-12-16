@@ -2626,6 +2626,7 @@ label.setting-title { display: block; cursor: pointer; }
 }
 .endpoint-server:hover { color: var(--ink-1); background: var(--bg); }
 .endpoint-server:disabled { cursor: default; }
+.endpoint-server-action { padding-left: 8px; border-left: 1px solid var(--rule); color: var(--ink); }
 .endpoint-server-dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--ink-2); }
 .endpoint-server.awake .endpoint-server-dot { background: var(--ok); border-color: var(--ok); }
 .endpoint-server.asleep .endpoint-server-dot { background: var(--ink-3); }

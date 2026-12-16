@@ -4,7 +4,7 @@
 // new containers and on the next restart of existing ones) — plus the
 // hardware-acceleration toggle (applied at the next app launch).
 
-import { EndpointServerControl } from './EndpointServerControl';
+import { EndpointServerControl, ipcErrorText } from './EndpointServerControl';
 import { useEffect, useState } from 'react';
 import type { PerfStatusPayload, UsageBudgetPreset, UiPrefs } from '../../../preload';
 import { clampDailyCap, DAILY_CAP_DEFAULT } from '../../../preload/captureSettings';
@@ -143,6 +143,8 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
   const [endpoints, setEndpoints] = useState<ModelEndpoint[]>([]);
   const [endpointsLoaded, setEndpointsLoaded] = useState(false);
   const [wslDistros, setWslDistros] = useState<string[]>([]);
+  /** Remounts the form's server button after a start it didn't make, so it re-reads the state at once. */
+  const [serverRuns, setServerRuns] = useState(0);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<EndpointFormState>(blankForm());
   const [epBusy, setEpBusy] = useState(false);
@@ -334,13 +336,14 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
     }
   };
 
-  const saveEndpoint = async () => {
-    if (epBusy) return;
+  /** Save the form without closing it; null when it can't be saved (the error is shown). */
+  const persistForm = async (): Promise<ModelEndpoint | null> => {
+    if (epBusy) return null;
     const start = form.serverStart.trim();
     const stop = form.serverStop.trim();
     if (!start !== !stop) {
       setEpError('Fill in both the start and stop commands, or leave both empty.');
-      return;
+      return null;
     }
     setEpBusy(true);
     setEpError(null);
@@ -362,14 +365,34 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
         await window.api.endpoints.setApiKey(saved.id, form.apiKey.trim());
       }
       await refreshEndpoints();
-      setShowForm(false);
-      setForm(blankForm());
-      setProbeResult(null);
+      return saved;
     } catch (err) {
-      setEpError(String(err));
+      setEpError(ipcErrorText(err));
+      return null;
     } finally {
       setEpBusy(false);
     }
+  };
+
+  const saveEndpoint = async () => {
+    if (await persistForm()) cancelForm();
+  };
+
+  /** The start button runs the saved commands, so save what's on screen first. */
+  const saveForStart = async (): Promise<ModelEndpoint | null> => {
+    const saved = await persistForm();
+    if (!saved) return null;
+    setProbeResult(null);
+    setForm((prev) => ({ ...prev, id: saved.id, apiKey: '' }));
+    return saved;
+  };
+
+  const startUnsaved = async () => {
+    const saved = await saveForStart();
+    if (!saved) return;
+    const run = window.api.endpoints.serverRun(saved.id, 'start');
+    setServerRuns((n) => n + 1);
+    await run.catch((e: unknown) => setEpError(ipcErrorText(e)));
   };
 
   const deleteEndpoint = async (ep: ModelEndpoint) => {
@@ -1057,10 +1080,25 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
                     className="btn"
                     onClick={() => void testConnection()}
                     disabled={epBusy || probeInFlight}
-                    style={{ marginRight: 'auto' }}
                   >
                     {probeInFlight ? 'Testing…' : 'Test connection'}
                   </button>
+                  {form.id && endpoints.find((e) => e.id === form.id)?.server ? (
+                    <EndpointServerControl
+                      key={serverRuns}
+                      endpointId={form.id}
+                      onError={setEpError}
+                      beforeStart={async () => (await saveForStart()) !== null}
+                    />
+                  ) : (
+                    form.serverStart.trim() &&
+                    form.serverStop.trim() && (
+                      <button type="button" className="btn" onClick={() => void startUnsaved()} disabled={epBusy}>
+                        Save &amp; start server
+                      </button>
+                    )
+                  )}
+                  <span className="modal-footer-spacer" />
                   <button type="button" className="btn" onClick={cancelForm} disabled={epBusy}>
                     Cancel
                   </button>

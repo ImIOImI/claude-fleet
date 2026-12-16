@@ -9,6 +9,7 @@ import { REPO_ROOT } from './_helpers.js';
 test.skip(process.platform === 'win32', 'the stand-in server uses POSIX shell commands');
 
 test('Model server: configure, start, see it sleep, stop', async () => {
+  test.setTimeout(90_000);
   const dir = mkdtempSync(path.join(tmpdir(), 'fleet-epserver-'));
   const port = 20_000 + Math.floor(Math.random() * 20_000);
   const argFile = path.join(dir, 'idle.txt');
@@ -59,12 +60,33 @@ require('http').createServer((q, r) => r.end(JSON.stringify({ is_sleeping: fs.ex
     await expect(window.locator('.error-text')).toContainText('both the start and stop');
     await window.getByLabel('Stop command').fill(`kill $(cat '${pidFile}'); sleep 0.5`);
     await window.getByLabel(/Unload after/).fill('10');
+
+    // Not running yet: the test says so, and the server can be started right here.
+    const footer = window.locator('.settings-modal .modal-footer');
+    await window.getByRole('button', { name: 'Test connection' }).click();
+    await expect(window.getByText("The model server isn't running")).toBeVisible();
+    await footer.getByRole('button', { name: 'Save & start server' }).click();
+    await expect(footer.locator('.endpoint-server')).toHaveText(/qwen · awake\s*Stop/, { timeout: 10_000 });
+    await expect(window.getByText("The model server isn't running")).toHaveCount(0);
+    await window.getByRole('button', { name: 'Test connection' }).click();
+    await expect(window.getByText('Endpoint speaks the Anthropic Messages API.')).toBeVisible();
+    await window.screenshot({ path: path.join(tmpdir(), 'fleet-epform.png') });
+    await footer.locator('.endpoint-server').click();
+    await expect(footer.locator('.endpoint-server')).toHaveText(/qwen · stopped\s*Start/, { timeout: 10_000 });
+
+    // A typo in the address is caught on save.
+    const url = window.getByPlaceholder('http://host.docker.internal:11434');
+    const good = await url.inputValue();
+    await url.fill('http://127.0.0.1.8099');
+    await window.getByRole('button', { name: 'Update' }).click();
+    await expect(window.locator('.error-text')).toContainText('the port goes after a colon');
+    await url.fill(good);
     await window.getByRole('button', { name: 'Update' }).click();
 
     const inList = window.locator('.endpoint-row .endpoint-server');
-    await expect(inList).toHaveText('qwen · stopped');
+    await expect(inList).toHaveText(/qwen · stopped\s*Start/);
     await inList.click();
-    await expect(inList).toHaveText('qwen · awake', { timeout: 10_000 });
+    await expect(inList).toHaveText(/qwen · awake\s*Stop/, { timeout: 10_000 });
     expect(readFileSync(argFile, 'utf8')).toBe('600');
     await window.getByRole('button', { name: 'Close', exact: true }).first().click();
 
@@ -75,10 +97,10 @@ require('http').createServer((q, r) => r.end(JSON.stringify({ is_sleeping: fs.ex
     await window.locator('.ws-chip', { hasText: 'ep-ws' }).click();
     writeFileSync(sleepFile, '');
     const inPane = window.locator('.terminal-pane:not([aria-hidden="true"]) .endpoint-server');
-    await expect(inPane).toHaveText('qwen · asleep', { timeout: 15_000 });
+    await expect(inPane).toHaveText(/qwen · asleep\s*Stop/, { timeout: 15_000 });
     await window.screenshot({ path: path.join(tmpdir(), 'fleet-epserver.png') });
     await inPane.click();
-    await expect(inPane).toHaveText('qwen · stopped', { timeout: 10_000 });
+    await expect(inPane).toHaveText(/qwen · stopped\s*Start/, { timeout: 10_000 });
   } finally {
     await app.close();
     try { process.kill(Number(readFileSync(pidFile, 'utf8'))); } catch { /* already stopped */ }

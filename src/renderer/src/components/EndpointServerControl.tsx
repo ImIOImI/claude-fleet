@@ -7,7 +7,14 @@ interface Status {
   idleMinutes?: number;
 }
 
+/** The message main threw, without Electron's IPC prefix. */
+export function ipcErrorText(e: unknown): string {
+  return (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
 const POLL_MS = 10_000;
+/** While starting or stopping, which may have been triggered from another button. */
+const BUSY_POLL_MS = 1_000;
 
 const TITLES: Record<State, string> = {
   stopped: 'The model server is off. Click to start it.',
@@ -22,14 +29,19 @@ const TITLES: Record<State, string> = {
 export function EndpointServerControl({
   endpointId,
   active = true,
-  onError
+  onError,
+  beforeStart
 }: {
   endpointId: string;
   /** Polls only while true, so hidden panes stay quiet. */
   active?: boolean;
   onError: (message: string) => void;
+  /** Runs before a start; resolving false cancels it (the form saves its edits here). */
+  beforeStart?: () => Promise<boolean>;
 }): JSX.Element | null {
   const [status, setStatus] = useState<Status | null>(null);
+
+  const busy = status?.state === 'starting' || status?.state === 'stopping';
 
   const refresh = useCallback(async () => {
     const next = await window.api.endpoints.serverStatus(endpointId).catch(() => null);
@@ -39,21 +51,21 @@ export function EndpointServerControl({
   useEffect(() => {
     if (!active) return;
     void refresh();
-    const t = setInterval(() => void refresh(), POLL_MS);
+    const t = setInterval(() => void refresh(), busy ? BUSY_POLL_MS : POLL_MS);
     return () => clearInterval(t);
-  }, [active, refresh]);
+  }, [active, busy, refresh]);
 
   if (!status) return null;
   const { state, modelId, idleMinutes } = status;
   const off = state === 'stopped';
-  const busy = state === 'starting' || state === 'stopping';
 
   const toggle = async (): Promise<void> => {
+    if (off && beforeStart && !(await beforeStart())) return;
     setStatus({ ...status, state: off ? 'starting' : 'stopping' });
     try {
       await window.api.endpoints.serverRun(endpointId, off ? 'start' : 'stop');
     } catch (e) {
-      onError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      onError(ipcErrorText(e));
     }
     await refresh();
   };
@@ -70,6 +82,7 @@ export function EndpointServerControl({
     >
       <span className="endpoint-server-dot" aria-hidden="true" />
       {modelId} · {state}
+      {!busy && <span className="endpoint-server-action">{off ? 'Start' : 'Stop'}</span>}
     </button>
   );
 }
