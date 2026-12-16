@@ -1829,6 +1829,8 @@ export function App() {
                   remoteName={w.name}
                   visible={(!inboxOpen && selectedId === w.id) || (inboxOpen && inboxSection === 'sessions' && w.id === roleWsId)}
                   workspaceId={w.id}
+                  endpointId={w.authMode === 'endpoint' ? w.endpointId : undefined}
+                  onEndpointError={(m) => pushToast(m, 'Model server', 10_000, 'error')}
                   mirrorDefault={w.mirror.default}
                   cleanupDefault={w.mirror.cleanup}
                   containerId={w.containerId!}

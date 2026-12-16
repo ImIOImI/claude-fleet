@@ -4,6 +4,7 @@
 // new containers and on the next restart of existing ones) — plus the
 // hardware-acceleration toggle (applied at the next app launch).
 
+import { EndpointServerControl } from './EndpointServerControl';
 import { useEffect, useState } from 'react';
 import type { PerfStatusPayload, UsageBudgetPreset, UiPrefs } from '../../../preload';
 import { clampDailyCap, DAILY_CAP_DEFAULT } from '../../../preload/captureSettings';
@@ -40,6 +41,7 @@ interface ModelEndpoint {
   contextLength?: number;
   hasApiKey: boolean;
   notes?: string;
+  server?: { start: string; stop: string; wslDistro?: string; idleMinutes?: number };
 }
 
 interface EndpointFormState {
@@ -51,10 +53,14 @@ interface EndpointFormState {
   contextLength: string;
   notes: string;
   apiKey: string;
+  serverStart: string;
+  serverStop: string;
+  serverDistro: string;
+  serverIdle: string;
 }
 
 function blankForm(): EndpointFormState {
-  return { name: '', baseUrl: '', modelId: '', smallFastModelId: '', contextLength: '', notes: '', apiKey: '' };
+  return { name: '', baseUrl: '', modelId: '', smallFastModelId: '', contextLength: '', notes: '', apiKey: '', serverStart: '', serverStop: '', serverDistro: '', serverIdle: '' };
 }
 
 function formFromEndpoint(ep: ModelEndpoint): EndpointFormState {
@@ -66,7 +72,11 @@ function formFromEndpoint(ep: ModelEndpoint): EndpointFormState {
     smallFastModelId: ep.smallFastModelId ?? '',
     contextLength: ep.contextLength != null ? String(ep.contextLength) : '',
     notes: ep.notes ?? '',
-    apiKey: '' // never prefilled — vault secret
+    apiKey: '', // never prefilled — vault secret
+    serverStart: ep.server?.start ?? '',
+    serverStop: ep.server?.stop ?? '',
+    serverDistro: ep.server?.wslDistro ?? '',
+    serverIdle: ep.server?.idleMinutes != null ? String(ep.server.idleMinutes) : ''
   };
 }
 
@@ -132,6 +142,7 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
   // ── Model Endpoints tab state ───────────────────────────────────────────
   const [endpoints, setEndpoints] = useState<ModelEndpoint[]>([]);
   const [endpointsLoaded, setEndpointsLoaded] = useState(false);
+  const [wslDistros, setWslDistros] = useState<string[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<EndpointFormState>(blankForm());
   const [epBusy, setEpBusy] = useState(false);
@@ -209,6 +220,12 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
       live = false;
     };
   }, [activeTab, endpointsLoaded]);
+
+  // Windows only: where a server's start/stop commands run.
+  useEffect(() => {
+    if (!showForm) return;
+    void window.api.local.listWslDistros().then((r) => setWslDistros(r.distros), () => {});
+  }, [showForm]);
 
   async function refreshEndpoints(): Promise<void> {
     const list = await (window.api.endpoints.list() as Promise<ModelEndpoint[]>);
@@ -319,6 +336,12 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
 
   const saveEndpoint = async () => {
     if (epBusy) return;
+    const start = form.serverStart.trim();
+    const stop = form.serverStop.trim();
+    if (!start !== !stop) {
+      setEpError('Fill in both the start and stop commands, or leave both empty.');
+      return;
+    }
     setEpBusy(true);
     setEpError(null);
     try {
@@ -329,7 +352,10 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
         modelId: form.modelId.trim(),
         smallFastModelId: form.smallFastModelId.trim() || undefined,
         contextLength: form.contextLength.trim() ? Number(form.contextLength.trim()) : undefined,
-        notes: form.notes.trim() || undefined
+        notes: form.notes.trim() || undefined,
+        server: start
+          ? { start, stop, wslDistro: form.serverDistro || undefined, idleMinutes: Number(form.serverIdle) || undefined }
+          : undefined
       };
       const saved = await (window.api.endpoints.save(input) as Promise<ModelEndpoint>);
       if (form.apiKey.trim()) {
@@ -838,6 +864,7 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
                             {ep.baseUrl} · {ep.modelId}
                           </div>
                         </div>
+                        {ep.server && <EndpointServerControl endpointId={ep.id} onError={setEpError} />}
                         <span className={`endpoint-key-badge${ep.hasApiKey ? ' on' : ''}`}>
                           {ep.hasApiKey ? 'key set' : 'no key'}
                         </span>
@@ -947,6 +974,69 @@ export function SettingsModal({ onClose, onSaved, initialTab, names = {}, worksp
                       disabled={epBusy}
                     />
                   </div>
+                </div>
+
+                <div className="settings-section">
+                  <div className="settings-section-header">Server control (optional)</div>
+                  <p className="form-hint">
+                    For a model server on this computer. Adds a start/stop button here and on workspaces that use this
+                    endpoint.
+                  </p>
+                  <div className="form-row">
+                    <label htmlFor="ep-serverStart">Start command</label>
+                    <input
+                      id="ep-serverStart"
+                      value={form.serverStart}
+                      onChange={(e) => updateField('serverStart', e.target.value)}
+                      placeholder="my-server start {idleSeconds}"
+                      disabled={epBusy}
+                    />
+                  </div>
+                  <div className="form-row">
+                    <label htmlFor="ep-serverStop">Stop command</label>
+                    <input
+                      id="ep-serverStop"
+                      value={form.serverStop}
+                      onChange={(e) => updateField('serverStop', e.target.value)}
+                      placeholder="my-server stop"
+                      disabled={epBusy}
+                    />
+                  </div>
+                  {wslDistros.length > 0 && (
+                    <div className="form-row">
+                      <label htmlFor="ep-serverDistro">Run commands in</label>
+                      <select
+                        id="ep-serverDistro"
+                        value={form.serverDistro}
+                        onChange={(e) => updateField('serverDistro', e.target.value)}
+                        disabled={epBusy}
+                      >
+                        <option value="">Windows</option>
+                        {wslDistros.map((d) => (
+                          <option key={d} value={d}>
+                            WSL: {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className="form-row">
+                    <label htmlFor="ep-serverIdle">Unload after (minutes idle)</label>
+                    <input
+                      id="ep-serverIdle"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={form.serverIdle}
+                      onChange={(e) => updateField('serverIdle', e.target.value)}
+                      placeholder="never"
+                      disabled={epBusy}
+                    />
+                  </div>
+                  <p className="form-hint">
+                    <code>{'{idleSeconds}'}</code> in the start command is replaced with this limit. The server does the
+                    unloading and reloads on the next message. A change applies the next time you start it.
+                  </p>
                 </div>
 
                 {/* Probe result */}

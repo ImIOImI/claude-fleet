@@ -2606,6 +2606,35 @@ label.setting-title { display: block; cursor: pointer; }
   box-shadow: 0 0 5px var(--ok, #5aa9e6);
 }
 
+/* Start/stop + state of a model server (terminal toolbar, endpoint list). */
+.endpoint-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.endpoint-server:hover { color: var(--ink-1); background: var(--bg); }
+.endpoint-server:disabled { cursor: default; }
+.endpoint-server-dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--ink-2); }
+.endpoint-server.awake .endpoint-server-dot { background: var(--ok); border-color: var(--ok); }
+.endpoint-server.asleep .endpoint-server-dot { background: var(--ink-3); }
+.endpoint-server.starting .endpoint-server-dot,
+.endpoint-server.stopping .endpoint-server-dot { background: var(--warn); border-color: var(--warn); }
+/* Both sit at the right edge: the first one takes the free space. */
+.session-tab-strip .endpoint-server { margin-left: auto; }
+.endpoint-server + .session-mirror-toggle { margin-left: 8px; }
+
 /* Stacked session containers — only the active one is visible, but all
    stay mounted so PTYs persist and scrollback is preserved across tab
    switches. overflow:hidden + min-height:0 keep the stack at exactly

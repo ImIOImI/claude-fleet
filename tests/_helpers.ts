@@ -283,6 +283,7 @@ export async function mockMainIpc(app: ElectronApplication, opts: MockOpts = {})
       'loadouts:refreshSource',
       'loadouts:setSourceCredential',
       'endpoints:list',
+      'endpoints:serverStatus',
       'identity:status',
       'identity:signInStart',
       'identity:signInPoll',
@@ -582,6 +583,7 @@ export async function mockMainIpc(app: ElectronApplication, opts: MockOpts = {})
     // Endpoint registry mock (#256). Returns the caller's endpoints list
     // (defaults to []) so workspace-form tests can exercise endpoint selection.
     ipcMain.handle('endpoints:list', () => opts.endpoints ?? []);
+    ipcMain.handle('endpoints:serverStatus', () => null);
 
     // Cost endpoints used by the sessions table and detail views;
     // return zeroed data for tests that don't care.
