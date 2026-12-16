@@ -13,6 +13,7 @@
 // actual PTYs are still re-spawned fresh on relaunch in PR1 — in-memory
 // context is lost; PR2's in-container broker is what preserves that.
 
+import { EndpointServerControl } from './EndpointServerControl';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteBlockKind, RemoteDrain, RemoteLiveSession, RemoteTier } from '../../../preload';
@@ -69,6 +70,9 @@ interface Props {
   remoteName?: string;
   /** ULID — used for sessions.json path and observability lookups. */
   workspaceId: string;
+  /** Set for workspaces on a model endpoint: shows its server control. */
+  endpointId?: string;
+  onEndpointError?: (message: string) => void;
   /** The workspace's durable-mirror defaults (manifest). New tabs inherit
    *  `mirrorDefault`; the close-time modal pre-selects `cleanupDefault`. */
   mirrorDefault: MirrorSetting;
@@ -228,6 +232,8 @@ export function TerminalPane({
   ssoUrl,
   remoteName,
   workspaceId,
+  endpointId,
+  onEndpointError,
   mirrorDefault,
   cleanupDefault,
   paused,
@@ -959,6 +965,9 @@ export function TerminalPane({
           >
             Join…
           </button>
+        )}
+        {endpointId && (
+          <EndpointServerControl endpointId={endpointId} active={visible} onError={(m) => onEndpointError?.(m)} />
         )}
         {/* Per-session durable-mirror toggle for the active tab. */}
         {!rules.remote && (

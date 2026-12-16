@@ -2,7 +2,8 @@
 // (/v1/messages) endpoints that workspaces with authMode 'endpoint' point
 // claude-code at. Non-secret fields persist to <userData>/endpoints.json;
 // the optional API key lives in the vault under scope `endpoint:<id>`.
-// Fleet CONSUMES endpoints — it never manages inference (spec non-goal).
+// Fleet consumes endpoints; the most it does to a server is run the user's own
+// start/stop commands (endpointServer.ts).
 
 import { app } from 'electron';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { getSecret, setSecret, deleteAllForWorkspace, deleteSecret } from './vault.js';
 import { ENDPOINT_VAULT_PREFIX } from './vaultScopes.js';
+import { parseEndpointServer, type EndpointServer } from './endpointServer.js';
 
 export interface ModelEndpoint {
   id: string;
@@ -24,6 +26,8 @@ export interface ModelEndpoint {
   /** True iff a key is stored in the vault (the key itself never lives here). */
   hasApiKey: boolean;
   notes?: string;
+  /** Set when fleet may start and stop the server behind this endpoint. */
+  server?: EndpointServer;
 }
 
 export const ENDPOINT_VAULT_KEY = 'ANTHROPIC_AUTH_TOKEN';
@@ -52,7 +56,8 @@ export function parseEndpoints(raw: unknown): ModelEndpoint[] {
           ? Math.round(o.contextLength)
           : undefined,
       hasApiKey: o.hasApiKey === true,
-      notes: typeof o.notes === 'string' && o.notes ? o.notes : undefined
+      notes: typeof o.notes === 'string' && o.notes ? o.notes : undefined,
+      server: parseEndpointServer(o.server)
     });
   }
   return out;
@@ -119,7 +124,8 @@ export async function saveEndpoint(
     smallFastModelId: input.smallFastModelId?.trim() || undefined,
     contextLength: input.contextLength,
     hasApiKey: existing?.hasApiKey ?? false,
-    notes: input.notes?.trim() || undefined
+    notes: input.notes?.trim() || undefined,
+    server: parseEndpointServer(input.server)
   };
   await write(existing ? all.map((e) => (e.id === ep.id ? ep : e)) : [...all, ep]);
   return ep;
@@ -164,8 +170,8 @@ export function _resetEndpointsCacheForTests(): void {
  * One cheap POST {baseUrl}/v1/messages with max_tokens:1 (spec §A). Success
  * ⇒ the endpoint speaks the Anthropic Messages API. Deliberately does NOT
  * touch /v1/messages/count_tokens — Ollama 404s it and claude-code copes.
- * 10s timeout: LAN endpoints answer fast; a cold local model may need to
- * load, but the probe is a format check, not a health check.
+ * 60s timeout: a local server whose model was unloaded while idle loads it
+ * before answering. An unreachable host still fails fast (connect timeout).
  */
 export async function probeEndpoint(
   baseUrl: string,
@@ -183,7 +189,7 @@ export async function probeEndpoint(
         'anthropic-version': '2023-06-01'
       },
       body: JSON.stringify({ model: modelId, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }),
-      signal: AbortSignal.timeout(10_000)
+      signal: AbortSignal.timeout(60_000)
     });
     if (res.ok) return { ok: true, status: res.status, message: 'Endpoint speaks the Anthropic Messages API.' };
     const body = (await res.text()).slice(0, 300);

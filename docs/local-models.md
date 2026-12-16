@@ -68,6 +68,19 @@ llama-server -m <model>.gguf --alias qwen4-35b --jinja \
 - `--cors-origins localhost` stops web pages you visit from calling the server.
 - On Windows, a server running in WSL is normally reachable from fleet at the same `127.0.0.1` address.
 
+### Start, stop and unload it from fleet
+
+Add `--sleep-idle-seconds <n>` to `llama-server` and it frees its GPU memory after `n` seconds without a request, then reloads on the next one. Freezing the process or its container instead would not help: a paused process keeps its GPU memory.
+
+To control the server from fleet, fill in **Server control** on the endpoint:
+
+- **Start command**: anything that launches the server in the background and then exits, for example a wrapper script `my-server start {idleSeconds}`. Redirect the server's output to a file, or the command never finishes.
+- **Stop command**: for example `my-server stop`.
+- **Run commands in**: your WSL distro, if the server lives there. Commands run in a login `sh`, not your usual shell, so use full paths if one isn't found.
+- **Unload after**: replaces `{idleSeconds}`. Changing it applies at the next start.
+
+A button showing the model's state then appears on the endpoint and on each workspace that uses it. *Asleep* means your next message loads the model again. *Stopped* stays off until you click it, and messages fail until then.
+
 ## Using the Pi agent for small models
 
 claude-code's first request is large (about 15,000 to 35,000 tokens depending on your setup), which can take a minute or more to read on a local model. **Local** workspaces, including WSL ones, can run [Pi](https://github.com/earendil-works/pi) instead, whose first request is about 2,000 tokens.
@@ -139,6 +152,6 @@ Fleet **consumes** endpoints; it does not manage them. The scope out:
 
 - No model downloads or weight management.
 - No GPU scheduling or resource allocation.
-- No inference container lifecycle (create, restart, stop).
+- No inference container lifecycle (create, restart, stop). Fleet can run start/stop commands that you write yourself, and nothing more.
 
 Endpoints are external services that you provision and operate separately. The compose fixture is a dev/test convenience, not a production feature.

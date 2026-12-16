@@ -532,6 +532,8 @@ App-level settings persist to `<userData>/config.json`: `{ fleetRoot?: string, d
 App-level registry of custom model endpoints (`<userData>/endpoints.json`). API keys stored in vault under scope `endpoint:<id>`, key `ANTHROPIC_AUTH_TOKEN`.
 - `endpoints:list()` → `ModelEndpoint[]` — all registered endpoints.
 - `endpoints:save(input)` → `ModelEndpoint` — create or update an endpoint. Input: `Omit<ModelEndpoint, 'id' | 'hasApiKey'> & { id?: string }` (id generated as UUID via `crypto.randomUUID()` if absent).
+- `endpoints:serverStatus(id)` → `{ state: 'stopped' | 'starting' | 'awake' | 'asleep' | 'stopping', modelId, idleMinutes? } | null` — state of a server fleet can control; `null` when the endpoint has no `server` block. Reads only `GET /health` and `GET /props`, which llama.cpp exempts from its idle timer, so polling neither wakes a sleeping model nor keeps an awake one loaded.
+- `endpoints:serverRun(id, 'start' | 'stop')` → `void` — run the endpoint's configured command to completion (5-minute limit); rejects with the command's own output. Ignored while another run for that endpoint is in flight.
 - `endpoints:delete(id)` → `void` — remove an endpoint and its stored API key.
 - `endpoints:setApiKey(id, value)` → `void` — store or clear the API key for an endpoint (value `null` clears it).
 - `endpoints:probe(baseUrl, modelId, apiKey?)` → `{ ok: boolean; status?: number; message: string }` — test whether an endpoint speaks the Anthropic Messages API (one test POST with max_tokens:1).
@@ -1309,6 +1311,12 @@ interface ModelEndpoint {
   contextLength?: number; // display metadata only — the server owns the real limit
   hasApiKey: boolean;    // true iff a key is stored in the vault (the key itself is never serialised here)
   notes?: string;
+  server?: {             // set when fleet may start/stop the server; both commands required
+    start: string;       // shell command; {idleSeconds} → idleMinutes*60, or -1 for never
+    stop: string;
+    wslDistro?: string;  // Windows: run in this distro (wsl.exe --exec sh -lc); absent = cmd.exe
+    idleMinutes?: number;
+  };
 }
 ```
 
@@ -2081,6 +2089,7 @@ A dev server (Vite, Next, a Python server, …) started inside a workspace conta
 
 ### Model endpoint workspace (#250)
 1. **Register an endpoint.** User opens Settings → **Model Endpoints** tab. Clicks **Add endpoint**, fills Name, Base URL (must start with `http://` or `https://`), Model ID, optional Small/Fast Model ID, optional Context Length (display only), optional Notes, optional API key. The **Test** button fires `endpoints:probe(baseUrl, modelId, apiKey?)` — a one-shot `POST /v1/messages` with `max_tokens:1`; the response badge shows OK or the error message. Clicking **Save** (or **Add**) calls `endpoints:save(...)` (persists to `<userData>/endpoints.json`) and, if an API key was provided, calls `endpoints:setApiKey(id, value)` (stores under vault scope `endpoint:<id>`, key `ANTHROPIC_AUTH_TOKEN`). The list refreshes. Deleting an endpoint via **Remove** calls `endpoints:delete(id)` — removes the registry entry and purges the vault scope.
+   - **Server control (optional).** For a model server on the user's own machine the form also takes a start command, a stop command, where to run them (Windows or a WSL distro) and **Unload after (minutes idle)**. `EndpointServerControl` then shows `<model> · <state>` with a status dot on the endpoint's list row and in the terminal toolbar of every workspace on that endpoint; clicking it starts or stops the server. It polls every 10 s while visible. Fleet only runs the commands (`endpointServer.ts`); unloading while idle and reloading on the next message are done by the server (llama.cpp's `--sleep-idle-seconds`), so a message sent to an *asleep* model just takes longer. A *stopped* server is never started implicitly: opening a tab or restoring the app must not load a model onto the GPU.
 2. **Create an endpoint workspace.** In the **New workspace** modal the **Model** combobox lists registered endpoints below Claude; the user picks one. Auth switches automatically to a passive note (no radio choice needed — the endpoint supplies its own token). With an empty registry the list is just Claude + "＋ Add endpoint…" — there is no locked dead-end state. The remaining form fields (image, name, env vars, resources) work identically to OAuth workspaces.
 3. **Container create / local spawn.** `workspace:create` (or `local spawn`) calls `endpointEnv(endpointId)`, which resolves the registry entry live and retrieves the API key from the vault. It compiles five env vars — `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CF_SUMMARY_MODEL` — and spreads them **first** in the container env, so explicit workspace env vars (from `vault.resolveWorkspaceEnv`) override them. No OAuth credentials file is bind-mounted. If the endpoint id is unknown (deleted after the workspace was created), `endpointEnv` returns `{}` and warns; the workspace starts and claude surfaces the auth failure itself. Registry edits and key rotation take effect on next create/recreate (not in a running container). For **local** endpoint workspaces specifically, `buildEnv` strips the inherited host `ANTHROPIC_API_KEY` (present in dev when using the `ANTHROPIC_API_KEY=sk-…` fallback) before assembling the env, so the real Anthropic key is never forwarded to a third-party endpoint's process; an explicit `ANTHROPIC_API_KEY` set in the workspace's own env restores it.
 4. **Observability.** Identical to other workspaces — JSONL → SQLite pipeline, cost read from `events` rows grouped by `(model, service_tier)`. For models not in `src/main/pricing.ts` the USD field renders **`—`** (zero in the DB, not surfaced as `$0.00`) — the pricing table covers only Anthropic's own models; custom/org endpoints are unpriced by design.

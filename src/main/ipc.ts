@@ -112,6 +112,7 @@ import { registerRemoteAutomationsIpc } from './federation/remoteAutomationsIpc.
 import { createRemoteChangeForwarder } from './federation/remoteChanges.js';
 import type { RemoteNotifier } from './federation/remoteNotices.js';
 import { assertNotRemoteSpec, confirmText, registerRemoteIpc, type RemoteConfirm } from './remoteIpc.js';
+import { EndpointServerController, probeServerState } from './endpointServer.js';
 import { listEndpoints, saveEndpoint, deleteEndpoint, setEndpointApiKey, probeEndpoint, getEndpoint, type ModelEndpoint } from './endpoints.js';
 import * as fs from './fs.js';
 import * as imageLibrary from './imageLibrary.js';
@@ -2238,10 +2239,21 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   }));
 
   // ── Model-endpoint registry (#250) ─────────────────────────────────────
+  const endpointServers = new EndpointServerController({
+    platform: process.platform,
+    // Loading a large model from a cold disk cache can take minutes.
+    exec: (file, args) => execFileAsync(file, args, { timeout: 300_000, windowsHide: true }),
+    probe: probeServerState
+  });
   ipcMain.handle('endpoints:list', () => listEndpoints());
   ipcMain.handle('endpoints:save', (_e, input: Omit<ModelEndpoint, 'id' | 'hasApiKey'> & { id?: string }) =>
     saveEndpoint(input)
   );
+  ipcMain.handle('endpoints:serverStatus', async (_e, id: string) => endpointServers.status(await getEndpoint(id)));
+  ipcMain.handle('endpoints:serverRun', async (_e, id: string, action: unknown) => {
+    if (action !== 'start' && action !== 'stop') throw new Error('Unknown server action');
+    await endpointServers.run(await getEndpoint(id), action);
+  });
   ipcMain.handle('endpoints:delete', (_e, id: string) => deleteEndpoint(id));
   ipcMain.handle('endpoints:setApiKey', (_e, id: string, value: string | null) => setEndpointApiKey(id, value));
   ipcMain.handle('endpoints:probe', (_e, baseUrl: string, modelId: string, apiKey?: string | null) =>

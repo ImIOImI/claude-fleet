@@ -926,6 +926,11 @@ const api = {
     list: (): Promise<unknown[]> => ipcRenderer.invoke('endpoints:list'),
     save: (input: unknown): Promise<unknown> => ipcRenderer.invoke('endpoints:save', input),
     delete: (id: string): Promise<void> => ipcRenderer.invoke('endpoints:delete', id),
+    /** State of a server fleet can control; null when the endpoint has no commands. */
+    serverStatus: (id: string): Promise<unknown> => ipcRenderer.invoke('endpoints:serverStatus', id),
+    /** Run the endpoint's start/stop command; resolves when it finishes. */
+    serverRun: (id: string, action: 'start' | 'stop'): Promise<void> =>
+      ipcRenderer.invoke('endpoints:serverRun', id, action),
     setApiKey: (id: string, value: string | null): Promise<void> =>
       ipcRenderer.invoke('endpoints:setApiKey', id, value),
     probe: (baseUrl: string, modelId: string, apiKey?: string | null): Promise<unknown> =>
