@@ -76,6 +76,21 @@ export function compileEndpointEnv(ep: ModelEndpoint, apiKey: string | null): Re
   };
 }
 
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** An endpoint on this computer, as a container reaches it: inside a container
+ *  loopback is the container itself. Any other URL is returned unchanged. */
+export function containerEndpointUrl(baseUrl: string): string {
+  try {
+    const u = new URL(baseUrl);
+    if (!LOOPBACK.has(u.hostname)) return baseUrl;
+    u.hostname = 'host.docker.internal';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return baseUrl;
+  }
+}
+
 function endpointsPath(): string {
   return join(app.getPath('userData'), 'endpoints.json');
 }

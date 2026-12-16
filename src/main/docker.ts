@@ -18,6 +18,7 @@ import { dirname } from 'node:path';
 import { Writable, type Duplex } from 'node:stream';
 import {
   assertValidWorkspaceId,
+  encodeClaudeProjectDir,
   sharedClaudeCredentialsPath,
   sharedRemoteSettingsPath,
   workspaceBrokerDir,
@@ -26,7 +27,7 @@ import {
   workspaceClaudeJsonPath,
   workspaceStateDir
 } from './paths.js';
-import type { AuthMode, Workspace, WorkspaceEnv, WorkspaceResources, WorkspaceKind } from './workspaces.js';
+import type { AuthMode, Harness, Workspace, WorkspaceEnv, WorkspaceResources, WorkspaceKind } from './workspaces.js';
 import { FACTORY_MIRROR } from './workspaces.js';
 import { effectiveCaptureSettings, type CaptureSettings } from '../preload/captureSettings.js';
 import { ensureContainerRetention } from './claims/retention.js';
@@ -51,7 +52,15 @@ import { logError } from './errorLog.js';
 import { learnMapping as learnMirrorMapping } from './mirrorPolicy.js';
 import { resolveWorkspaceEnv } from './vault.js';
 import { recordEnvApplied } from './envApplied.js';
-import { endpointEnv } from './endpoints.js';
+import { containerEndpointUrl, endpointEnv, getEndpoint } from './endpoints.js';
+import {
+  CONTAINER_PI_DIR,
+  PI_NOT_IN_IMAGE_MESSAGE,
+  containerRunsPi,
+  ensurePiExtension,
+  piContainerArgs,
+  piContainerEnv
+} from './pi/piLaunch.js';
 import { claudeCreateArgs } from './claudeArgs.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { perfSpan, perfSpanAsync, perfSetSpanContext } from './perf.js';
@@ -157,6 +166,8 @@ export interface CreateWorkspaceInput {
    *  (<userData>/endpoints.json). A REFERENCE — resolved live at container
    *  create / local spawn, so registry edits apply on next start (#250). */
   endpointId?: string;
+  /** The agent the container's broker runs; absent = claude-code. */
+  harness?: Harness;
   /**
    * Workspace kind. The Docker backend only ever sees `'container'`; the local
    * backend (#16) uses `'local'`. Optional + defaulted so existing callers and
@@ -585,6 +596,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   // the vault's workspace env still overrides it. Resolved live — registry
   // edits/key rotation apply on next create.
   const backendVars = spec.authMode === 'endpoint' ? await endpointEnv(spec.endpointId) : {};
+  if (backendVars.ANTHROPIC_BASE_URL) backendVars.ANTHROPIC_BASE_URL = containerEndpointUrl(backendVars.ANTHROPIC_BASE_URL);
   const workspaceEnv = await resolveWorkspaceEnv(spec.id);
   const resolvedEnv = { ...backendVars, ...workspaceEnv };
   const envArr = ['HOME=/home/fleet', ...Object.entries(resolvedEnv).map(([k, v]) => `${k}=${v}`)];
@@ -595,6 +607,12 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   // In-container cwd. Reused for the WorkingDir below and for seeding the
   // trust acceptance in ~/.claude.json (claude keys trust by directory).
   const workingDir = `/workspace/${spec.workspaceSubdir}`.replace(/\/$/, '') || '/workspace';
+
+  const isPi = spec.harness === 'pi';
+  if (isPi) {
+    const contextLength = spec.endpointId ? (await getEndpoint(spec.endpointId))?.contextLength : undefined;
+    envArr.push(...piContainerEnv({ workingDir, contextLength, encode: encodeClaudeProjectDir }));
+  }
 
   const binds: string[] = [
     // Private per-container working dir. Only this container gets it mounted,
@@ -630,6 +648,9 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   const mcpDir = mcpWorkspaceSocketDir(app.getPath('userData'), spec.id);
   await mkdir(mcpDir, { recursive: true });
   binds.push(mcpWorkspaceBind(app.getPath('userData'), spec.id));
+
+  // The dir, not the file: an app update replaces the file (new inode).
+  if (isPi) binds.push(`${dirname(await ensurePiExtension(app.getPath('userData')))}:${CONTAINER_PI_DIR}:ro`);
 
   // Persist + pre-complete onboarding. ~/.claude.json lives in $HOME,
   // outside the .claude bind, so without this every new container re-runs
@@ -681,6 +702,10 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     // ones that were running when the daemon went away come back.
     RestartPolicy: { Name: 'unless-stopped' }
   };
+  // Docker Desktop resolves this name itself; plain Linux Docker needs it mapped.
+  if (process.platform === 'linux' && resolvedEnv.ANTHROPIC_BASE_URL?.includes('//host.docker.internal')) {
+    hostCfg.ExtraHosts = ['host.docker.internal:host-gateway'];
+  }
   if (spec.resources?.cpus) hostCfg.NanoCpus = Math.round(spec.resources.cpus * 1e9);
   if (spec.resources?.memoryMb) hostCfg.Memory = spec.resources.memoryMb * 1024 * 1024;
   // Windows: publish the broker's TCP port to the host loopback only — the
@@ -713,6 +738,11 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   await recordEnvAppliedQuietly(spec.id, workspaceEnv);
 
   await created.start();
+  // An older or custom image would otherwise only fail inside the terminal.
+  if (isPi && (await runInWorkspace(spec.id, 'command -v pi')).exitCode !== 0) {
+    await created.remove({ force: true });
+    throw new Error(PI_NOT_IN_IMAGE_MESSAGE);
+  }
   const info = await created.inspect();
   const createdAt = Date.parse(info.Created);
   return {
@@ -971,6 +1001,10 @@ export async function committeePost(
 const HEADLESS_CHANNEL = 7;
 
 export async function spawnHeadless(workspaceId: string, sessionId: string, args: string[]): Promise<void> {
+  const container = await docker.getContainer(containerNameFor(workspaceId)).inspect();
+  if (containerRunsPi(container.Config.Env)) {
+    throw new Error("This workspace runs Pi; an automation can only start a fresh session in a Claude Code workspace.");
+  }
   const client = new BrokerClient(await brokerEndpoint(workspaceId));
   try {
     await client.ready();
@@ -1142,11 +1176,17 @@ async function attachPtyInner(
     }
     learnMirrorMapping(workspaceId, sessionId, claudeSessionId);
     if (resumeOf) recordResumeUsageQuietly(workspaceId, resumeOf);
+    const agentEnv = info.Config.Env ?? [];
+    let createArgs = claudeCreateArgs(resumeOf, claudeSessionId);
+    if (containerRunsPi(agentEnv)) {
+      createArgs = piContainerArgs(agentEnv, claudeSessionId);
+      await ensurePiExtension(app.getPath('userData')); // this app version's copy
+    }
     const createResp = await client.createSession(
       sessionId,
       cols,
       rows,
-      claudeCreateArgs(resumeOf, claudeSessionId)
+      createArgs
     );
     if (!createResp.ok) {
       stream.destroy();

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { agentPath, piArgs, piTranscriptDir, resolvePi } from './piLaunch.js';
+import { agentPath, containerRunsPi, piArgs, piContainerArgs, piContainerEnv, piTranscriptDir, resolvePi } from './piLaunch.js';
 import { wrapSpawnForLauncher, type WorkspaceLauncher } from '../localLauncher.js';
 
 const wsl: WorkspaceLauncher = {
@@ -52,5 +52,23 @@ describe('wsl', () => {
     for (const k of ['CLAUDE_FLEET_TRANSCRIPT_DIR', 'CLAUDE_FLEET_MCP_CONFIG', 'ANTHROPIC_MODEL']) {
       expect(call.env.WSLENV).toContain(`${k}/u`);
     }
+  });
+});
+
+describe('containers', () => {
+  const env = piContainerEnv({ workingDir: '/workspace/app', contextLength: 65536, encode: (p) => p.replace(/\//g, '-') });
+  it('keeps transcripts and Pi state under the mounted ~/.claude', () => {
+    expect(env).toContain('CLAUDE_FLEET_TRANSCRIPT_DIR=/home/fleet/.claude/projects/-workspace-app');
+    expect(env).toContain('PI_CODING_AGENT_DIR=/home/fleet/.claude/pi');
+    expect(env).toContain('CLAUDE_FLEET_CONTEXT_LENGTH=65536');
+  });
+  it("reads the agent and model from the container's own env", () => {
+    expect(containerRunsPi(env)).toBe(true);
+    expect(containerRunsPi(['ANTHROPIC_MODEL=m'])).toBe(false);
+    expect(containerRunsPi(undefined)).toBe(false);
+    expect(piContainerArgs([...env, 'ANTHROPIC_MODEL=qwen'], 's1')).toEqual([
+      '--session-id', 's1', '-e', '/usr/local/lib/claude-fleet-pi/fleet-extension.mjs', '--provider', 'claude-fleet', '--model', 'qwen'
+    ]);
+    expect(() => piContainerArgs(env, 's1')).toThrow(/no model/);
   });
 });

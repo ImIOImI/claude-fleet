@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { parseEndpoints, compileEndpointEnv, probeEndpoint, type ModelEndpoint } from './endpoints.js';
+import { parseEndpoints, compileEndpointEnv, containerEndpointUrl, probeEndpoint, type ModelEndpoint } from './endpoints.js';
 
 const ep: ModelEndpoint = {
   id: 'abc',
@@ -112,5 +112,18 @@ describe('backend env precedence', () => {
     expect(merged.CF_SUMMARY_MODEL).toBe('haiku');          // user wins
     expect(merged.ANTHROPIC_BASE_URL).toBe(ep.baseUrl);     // endpoint fills the rest
     expect(merged.MY_VAR).toBe('1');
+  });
+});
+
+describe('containerEndpointUrl', () => {
+  it('points loopback at the host, keeping port and path', () => {
+    expect(containerEndpointUrl('http://127.0.0.1:8099')).toBe('http://host.docker.internal:8099');
+    expect(containerEndpointUrl('http://localhost:11434/api')).toBe('http://host.docker.internal:11434/api');
+    expect(containerEndpointUrl('http://[::1]:8099')).toBe('http://host.docker.internal:8099');
+  });
+  it('leaves every other address alone', () => {
+    for (const u of ['http://10.0.0.5:8000', 'https://llm.example.com', 'http://localhost.example.com', 'http://host.docker.internal:1']) {
+      expect(containerEndpointUrl(u)).toBe(u);
+    }
   });
 });

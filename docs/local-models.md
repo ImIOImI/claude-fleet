@@ -61,11 +61,12 @@ CPU-only Ollama is functionally correct but slow — expect 1–2 minutes per ro
 ```bash
 llama-server -m <model>.gguf --alias qwen4-35b --jinja \
   --host 127.0.0.1 --port 8099 -c 65536 -ngl 99 --n-cpu-moe 40 \
-  --cors-origins localhost
+  --cors-origins http://127.0.0.1:8099,http://host.docker.internal:8099
 ```
 
-- Register `http://127.0.0.1:8099` with model id `qwen4-35b` and context length 65536. In a container workspace use `http://host.docker.internal:8099`, and bind the server to an address the container can reach.
-- `--cors-origins localhost` stops web pages you visit from calling the server.
+- Register `http://127.0.0.1:8099` with model id `qwen4-35b` and context length 65536. The same entry works for local and container workspaces: fleet gives containers the `host.docker.internal` address instead.
+- `--cors-origins` lists those two addresses so that web pages you visit can't call the server. llama-server also checks the `Host` header against the list, so `--cors-origins localhost` would reject containers with a 403.
+- With Docker Desktop, containers reach a server bound to `127.0.0.1`. With plain Docker on Linux they don't: bind it to the Docker bridge address instead (usually `--host 172.17.0.1`).
 - On Windows, a server running in WSL is normally reachable from fleet at the same `127.0.0.1` address.
 
 ### Start, stop and unload it from fleet
@@ -83,10 +84,12 @@ A button showing the model's state then appears on the endpoint and on each work
 
 ## Using the Pi agent for small models
 
-claude-code's first request is large (about 15,000 to 35,000 tokens depending on your setup), which can take a minute or more to read on a local model. **Local** workspaces, including WSL ones, can run [Pi](https://github.com/earendil-works/pi) instead, whose first request is about 2,000 tokens.
+claude-code's first request is large (about 15,000 to 35,000 tokens depending on your setup), which can take a minute or more to read on a local model. Local workspaces (including WSL) and container workspaces can run [Pi](https://github.com/earendil-works/pi) instead, whose first request is about 2,000 tokens.
 
-1. Install it where the workspace runs (inside the distro for WSL): `npm install -g @earendil-works/pi-coding-agent`.
-2. In the workspace form pick **Local**, choose your endpoint under **Model**, then set **Agent** to **Pi**.
+1. For a local workspace, install it where the workspace runs (inside the distro for WSL): `npm install -g @earendil-works/pi-coding-agent`. Container images from claude-fleet already include it.
+2. In the workspace form choose your endpoint under **Model**, then set **Agent** to **Pi**.
+
+A container can talk to the model but can't start or stop its server; only the app can.
 
 Sessions, search, token counts, resume and fleet's MCP tools work as they do with claude-code. Knowledge capture, transcript retention and the needs-input indicator do not. Set the endpoint's context length: Pi uses it to decide when to compact, and assumes 32768 when it is empty.
 

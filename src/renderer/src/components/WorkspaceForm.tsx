@@ -494,7 +494,7 @@ export function WorkspaceForm({
       image: kind === 'container' ? image.trim() : undefined,
       authMode,
       endpointId,
-      harness: kind === 'local' && authMode === 'endpoint' && harness === 'pi' ? 'pi' : undefined,
+      harness: authMode === 'endpoint' && harness === 'pi' ? 'pi' : undefined,
       vaultEdits: isRemote ? [] : staged.edits,
       copyVaultFrom: isRemote ? undefined : initial?.copyVaultFrom,
       resources,
@@ -1025,14 +1025,14 @@ export function WorkspaceForm({
         </div>
       )}
 
-      {model.kind === 'endpoint' && kind === 'local' && (
+      {model.kind === 'endpoint' && (
         <div className="form-row" aria-label="Coding agent">
           <label>Agent</label>
           <div className="kind-radios" role="radiogroup">
             {(
               [
                 ['claude-code', 'Claude Code', 'full feature set, long prompts'],
-                ['pi', 'Pi', 'short prompts, suits small local models; must be installed']
+                ['pi', 'Pi', `short prompts, suits small local models${kind === 'local' ? '; must be installed' : ''}`]
               ] as const
             ).map(([value, label, help]) => (
               <label key={value} className={`kind-radio ${harness === value ? 'active' : ''}`}>
