@@ -80,7 +80,7 @@ To control the server from fleet, fill in **Server control** on the endpoint:
 - **Run commands in**: your WSL distro, if the server lives there. Commands run in a login `sh`, not your usual shell, so use full paths if one isn't found.
 - **Unload after**: replaces `{idleSeconds}`. Changing it applies at the next start.
 
-A button showing the model's state then appears on the endpoint and on each workspace that uses it. *Asleep* means your next message loads the model again. *Stopped* stays off until you click it, and messages fail until then.
+A button showing the model's state, with **Start** or **Stop**, then appears beside **Test connection**, in the endpoint list, and on each workspace that uses the endpoint. Saving an endpoint doesn't start the server. *Asleep* means your next message loads the model again. *Stopped* stays off until you click it, and messages fail until then.
 
 ## Using the Pi agent for small models
 
