@@ -14,6 +14,8 @@ export const PUBLISH_BACKOFF_MS = [5_000, 15_000, 60_000, 300_000] as const;
 export const PUBLISH_SIGNED_OUT_MS = 300_000;
 /** The wait after a 429 without Retry-After. */
 export const PUBLISH_BUSY_RETRY_MS = 1_000;
+/** At most one `publish-summary` line per this interval. */
+export const PUBLISH_SUMMARY_MS = 600_000;
 /** The host will refuse this batch every time: skip it rather than block the cursor. */
 const SKIP_STATUSES = new Set([400, 409, 413]);
 
@@ -85,12 +87,18 @@ interface PairState {
   marks: [number, number];
   /** Ids above `marks[0]` already sent or reported, so a sweep's re-scan doesn't repeat them. */
   seen: Set<number>;
+  /** Sessions with a batch that failed and hasn't been accepted since. */
+  pending: Set<string>;
 }
 
-/** Bounds `seen`; past it a re-scan re-sends, which the host's dedup makes a no-op. */
+/**
+ * Bounds `seen`. Past it the oldest half is forgotten and the floor raised over it: assumes a late commit never
+ * trails this many newer rows of its workspace.
+ */
 const SEEN_MAX = 20_000;
 
-export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweepMs?: number; page?: number } = {}): Publisher {
+export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweepMs?: number; page?: number; seenMax?: number } = {}): Publisher {
+  const seenMax = o.seenMax ?? SEEN_MAX;
   const now = d.now ?? Date.now;
   const schedule = d.schedule ?? ((fn: () => void, ms: number) => {
     const t = setTimeout(fn, ms);
@@ -103,6 +111,8 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
   const held = new Map<string, number>();
   let stopped = false;
   const halted = (ws: string): boolean => stopped || held.has(ws);
+  let summaryAt = -Infinity;
+  const stats = { batches: 0, lines: 0, deduped: 0, dedupedSessions: new Set<string>() };
 
   async function pairs(only?: string): Promise<Pair[]> {
     const all = await d.manifests();
@@ -130,12 +140,43 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
   function reset(st: PairState, p: Pick<Pair, 'since' | 'from'>): void {
     Object.assign(st, { since: p.since, from: p.from, retryAt: 0, attempt: 0, failing: null, pos: null, marks: [0, 0] });
     st.seen.clear();
+    st.pending.clear();
   }
 
-  function fail(st: PairState, ws: string, type: string, message: string, waitMs: number): void {
+  function fail(st: PairState, ws: string, type: string, message: string, waitMs: number, o: { status?: string; quiet?: boolean } = {}): void {
     st.retryAt = now() + waitMs;
     if (st.failing !== type) d.log({ level: 'warn', type, message, workspaceId: ws });
+    if (!o.quiet) d.log({ level: 'info', type: 'publish-backoff', message: `${type} (${o.status ?? 'error'}: ${message}); retry in ${Math.round(waitMs / 1000)}s`, workspaceId: ws });
     st.failing = type;
+  }
+
+  /** Forgets the oldest half of an over-full `seen` and raises the floor over it; true when the floor moved. */
+  function trim(st: PairState): boolean {
+    if (st.seen.size <= seenMax) return false;
+    const ids = [...st.seen].sort((a, b) => a - b);
+    const drop = ids.slice(0, ids.length - Math.floor(seenMax / 2));
+    for (const id of drop) st.seen.delete(id);
+    const top = drop[drop.length - 1];
+    if (top <= st.marks[0]) return false;
+    st.marks = [top, Math.max(st.marks[1], top)];
+    return true;
+  }
+
+  function summarize(): void {
+    if (now() - summaryAt < PUBLISH_SUMMARY_MS) return;
+    const pairsPending = [...states.values()].filter((st) => st.pending.size);
+    const pending = pairsPending.reduce((n, st) => n + st.pending.size, 0);
+    if (!pending && !stats.batches) return;
+    summaryAt = now();
+    const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+    d.log({
+      level: 'info',
+      type: 'publish-summary',
+      message: `${n(pending, 'session')} pending republish across ${n(pairsPending.length, 'target')}; since the last summary `
+        + `${n(stats.batches, 'batch', 'batches')} (${n(stats.lines, 'line')}) accepted, ${stats.deduped} with inserted 0 (${n(stats.dedupedSessions.size, 'session')})`
+    });
+    Object.assign(stats, { batches: 0, lines: 0, deduped: 0 });
+    stats.dedupedSessions.clear();
   }
 
   const backoff = (st: PairState): number => PUBLISH_BACKOFF_MS[Math.min(st.attempt++, PUBLISH_BACKOFF_MS.length - 1)];
@@ -190,14 +231,13 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
           const batch = b.batch;
           const pair = p;
           // One span for idle(): a withhold or opt-out that lands before idle() snapshots it is either seen here or awaited.
-          const step = (async (): Promise<'gone' | 'withheld' | 'sent'> => {
+          const step = (async (): Promise<'gone' | 'withheld' | PublishAck> => {
             if (!(await current(pair))) return 'gone';
             if ((await d.withheld(ws)).has(batch.sessionId)) return 'withheld';
-            await d.publish(pair.url, batch);
-            return 'sent';
+            return d.publish(pair.url, batch);
           })();
           st.sending = step.then(() => undefined, () => undefined);
-          let outcome: 'gone' | 'withheld' | 'sent' | 'refused';
+          let outcome: 'gone' | 'withheld' | PublishAck | 'refused';
           try {
             outcome = await step;
           } catch (err) {
@@ -208,7 +248,9 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
               const wait = signedOut ? PUBLISH_SIGNED_OUT_MS
                 : e?.status === 429 ? Math.min(e.retryAfterMs ?? PUBLISH_BUSY_RETRY_MS, PUBLISH_SIGNED_OUT_MS)
                 : Math.max(backoff(st), e?.retryAfterMs ?? 0);
-              return fail(st, ws, 'publish-failed', (err as Error).message, wait);
+              st.pending.add(batch.sessionId);
+              const status = e ? `${e.status ?? e.kind}` : 'error';
+              return fail(st, ws, 'publish-failed', (err as Error).message, wait, { status, quiet: e?.status === 429 });
             }
             d.log({ level: 'warn', type: 'publish-batch-refused', message: `the host refused a batch (${e.status}); skipped: ${e.message}`, workspaceId: ws });
             outcome = 'refused';
@@ -216,7 +258,20 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
             st.sending = null;
           }
           if (outcome === 'gone') return reset(st, st);
-          if (outcome !== 'withheld') for (const r of fresh.slice(covered, i)) st.seen.add(r.id);
+          if (outcome !== 'withheld') {
+            st.pending.delete(batch.sessionId);
+            for (const r of fresh.slice(covered, i)) st.seen.add(r.id);
+          }
+          if (typeof outcome === 'object') {
+            stats.batches++;
+            stats.lines += batch.events.length;
+            if (outcome.inserted === 0) {
+              stats.deduped++;
+              stats.dedupedSessions.add(batch.sessionId);
+            }
+          }
+          // Accepted progress must survive a restart or a later failure in this pass.
+          if (trim(st) && (await current(p))) await d.setCursor(ws, p.target, st.marks[0]);
         }
         st.pos = Math.max(st.pos, b.lastId);
       }
@@ -225,9 +280,10 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
       if (rows.length < page) break;
     }
     if (kind === 'sweep') {
-      st.marks = [st.marks[1], capture];
+      // Never below a floor `trim` raised: the ids under it are no longer in `seen`.
+      st.marks = [st.marks[1], Math.max(capture, st.marks[1])];
       for (const id of st.seen) if (id <= st.marks[0]) st.seen.delete(id);
-      if (st.seen.size > SEEN_MAX) st.seen.clear();
+      trim(st);
       // The next sweep's floor, so a restart re-covers the window. A revoked pair must not get its cursor back.
       if (await current(p)) await d.setCursor(ws, p.target, st.marks[0]);
     }
@@ -239,7 +295,7 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
   function run(p: Pair, kind: Kind): Promise<void> {
     const key = `${p.spec.id}>${p.target}`;
     let st = states.get(key);
-    if (!st) states.set(key, (st = { since: p.since, from: p.from, running: null, sending: null, again: null, retryAt: 0, attempt: 0, failing: null, pos: null, marks: [0, 0], seen: new Set() }));
+    if (!st) states.set(key, (st = { since: p.since, from: p.from, running: null, sending: null, again: null, retryAt: 0, attempt: 0, failing: null, pos: null, marks: [0, 0], seen: new Set(), pending: new Set() }));
     if (st.running) {
       // Rows ingested after the running pass read its last page would otherwise wait for the next sweep.
       if (kind === 'sweep' || !st.again) st.again = kind;
@@ -276,6 +332,7 @@ export function startPublisher(d: PublisherDeps, o: { debounceMs?: number; sweep
 
   async function sweep(): Promise<void> {
     for (const p of await pairs()) await run(p, 'sweep');
+    summarize();
   }
 
   const sweepMs = o.sweepMs ?? PUBLISH_SWEEP_MS;
