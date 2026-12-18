@@ -54,6 +54,7 @@ describe('HostIngest scan', () => {
       const id = `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`;
       writeFileSync(join(projects, '-workspace', `${id}.jsonl`), line(`u${i}`));
     }
+    const logs: string[] = [];
     let active = 0;
     let peak = 0;
     const ingest = vi.fn(async () => {
@@ -66,13 +67,17 @@ describe('HostIngest scan', () => {
       projectsDir: projects,
       workspaceId: WS,
       offsetsRead: {} as HostIngestOptions['offsetsRead'],
-      log: createLogger(() => undefined),
+      log: createLogger((l) => logs.push(l)),
       ingest: ingest as unknown as HostIngestOptions['ingest'],
       scanConcurrency: 3
     });
     await h.scan();
     expect(ingest).toHaveBeenCalledTimes(12);
     expect(peak).toBe(3);
+    const scans = logs.map((l) => JSON.parse(l)).filter((l) => l.msg === 'transcript scan');
+    expect(scans).toEqual([expect.objectContaining({ first: true, files: 12, filesIngested: 12, ingestedBytes: expect.any(Number) })]);
+    await h.scan();
+    expect(logs.filter((l) => l.includes('transcript scan'))).toHaveLength(1);
     await h.stop();
   });
 });

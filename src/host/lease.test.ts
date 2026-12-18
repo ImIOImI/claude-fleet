@@ -346,3 +346,26 @@ describe('LeaseManager lost reason', () => {
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+describe('LeaseManager.diagnostics', () => {
+  it('reports time since the last confirmation and a step stuck in flight', async () => {
+    let mono = 0;
+    let release!: (v: boolean) => void;
+    const store: LeaseStore = {
+      tryAcquire: async () => 1,
+      renew: () => new Promise<boolean>((r) => (release = r)),
+      release: async () => undefined
+    };
+    const m = new LeaseManager({ holder: 'h', store, monotonic: () => mono, renewMs: 10, ttlMs: 30 });
+    expect(m.diagnostics()).toEqual({ sinceConfirmMs: null, stepInFlightMs: null, overDeadlineMs: null });
+    await m.tick();
+    mono = 5;
+    const renewing = m.tick();
+    mono = 12;
+    expect(m.diagnostics()).toEqual({ sinceConfirmMs: 12, stepInFlightMs: 7, overDeadlineMs: -8 });
+    release(true);
+    await renewing;
+    expect(m.diagnostics().stepInFlightMs).toBeNull();
+    await m.stop();
+  });
+});

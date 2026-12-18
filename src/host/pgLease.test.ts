@@ -270,3 +270,23 @@ describe.skipIf(!isPg)('postgresLeaseStore + leaseFence', () => {
     for (const tk of takeovers) expect(rows.filter((r) => r.epoch < tk.epoch && r.seq > tk.seq)).toEqual([]);
   }, 60_000);
 });
+
+describe('postgresLeaseStore.inFlight', () => {
+  it('names the op and phase of a call that has not finished', async () => {
+    let t = 0;
+    let enter!: () => void;
+    const connected = new Promise<void>((r) => (enter = r));
+    const trx = { executeQuery: async () => ({ rows: [], numAffectedRows: 1n }) };
+    const k = {
+      transaction: () => ({ execute: async (cb: (x: unknown) => Promise<unknown>) => { await connected; return cb(trx); } })
+    } as unknown as Parameters<typeof postgresLeaseStore>[0];
+    const s = postgresLeaseStore(k, 'w', { now: () => t });
+    expect(s.inFlight()).toBeNull();
+    const renewing = s.renew('h', 1, 0, 30_000).catch(() => undefined);
+    t = 4_000;
+    expect(s.inFlight()).toEqual({ op: 'renew', phase: 'connect', ms: 4_000, phaseMs: 4_000 });
+    enter();
+    await renewing;
+    expect(s.inFlight()).toBeNull();
+  });
+});

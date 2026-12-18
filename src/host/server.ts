@@ -22,6 +22,10 @@ import { dispatchRpc, type RpcRegistry } from './rpc.js';
 
 export const MAX_RPC_BODY = 64 * 1024;
 export const MAX_RPC_PER_IDENTITY = 8;
+/** An RPC still running after this logs a warning (once). */
+export const RPC_STALL_MS = 15_000;
+/** At most one 'rpc slots full' warning per identity per window. */
+export const RPC_FULL_LOG_MS = 60_000;
 export const MAX_PUBLISH_BODY = PUBLISH_MAX_BODY;
 export const REVERIFY_MS = 60_000;
 /** A viewer this far behind is dropped rather than buffered without bound. */
@@ -204,7 +208,9 @@ export function createHostServer(deps: HostServerDeps): HostServer {
   const perAddress = new UnauthLimiter({ ...(limits.perAddress ?? UNAUTH_LIMIT), now });
   let inFlight = 0;
   let halted = false;
-  const rpcByIdentity = new Map<string, number>();
+  const rpcByIdentity = new Map<string, Map<number, { channel: string; started: number }>>();
+  const rpcFullLogged = new Map<string, number>();
+  let rpcSeq = 0;
   const knownGood = new Map<string, number>();
   const tokenKey = (t: string): string => createHash('sha256').update(t).digest('hex');
   function isKnownGood(key: string): boolean {
@@ -341,27 +347,49 @@ export function createHostServer(deps: HostServerDeps): HostServer {
       });
     } else {
       const key = ownerKey(auth.identity);
-      const n = rpcByIdentity.get(key) ?? 0;
-      if (n >= (deps.maxRpcPerIdentity ?? MAX_RPC_PER_IDENTITY)) {
+      const channel = path.slice('/rpc/'.length);
+      const slots = rpcByIdentity.get(key) ?? new Map<number, { channel: string; started: number }>();
+      if (slots.size >= (deps.maxRpcPerIdentity ?? MAX_RPC_PER_IDENTITY)) {
+        const t = Date.now();
+        if (t - (rpcFullLogged.get(key) ?? 0) >= RPC_FULL_LOG_MS) {
+          rpcFullLogged.set(key, t);
+          deps.log.log('warn', 'rpc slots full', {
+            login, channel, inFlight: [...slots.values()].map((v) => ({ channel: v.channel, ageMs: t - v.started }))
+          });
+        }
         sendJson(res, 429, { ok: false, error: 'too many concurrent requests' }, { 'Retry-After': '1' });
-        return { login };
+        return { login, reason: 'rpc-slots-full' };
       }
-      rpcByIdentity.set(key, n + 1);
+      const id = ++rpcSeq;
+      const started = Date.now();
+      slots.set(id, { channel, started });
+      rpcByIdentity.set(key, slots);
       let held = true;
+      let abandoned = false;
       const release = (): void => {
         if (!held) return;
         held = false;
-        const left = (rpcByIdentity.get(key) ?? 1) - 1;
-        if (left > 0) rpcByIdentity.set(key, left);
-        else rpcByIdentity.delete(key);
+        slots.delete(id);
+        if (slots.size === 0 && rpcByIdentity.get(key) === slots) rpcByIdentity.delete(key);
       };
       // A handler that never settles (a hung DB call) frees its slot once the caller gives up.
-      res.once('close', release);
+      const onClose = (): void => {
+        if (!res.writableFinished) {
+          abandoned = true;
+          deps.log.log('warn', 'rpc abandoned by caller; slot freed', { login, channel, ms: Date.now() - started });
+        }
+        release();
+      };
+      res.once('close', onClose);
+      const stall = setTimeout(() => deps.log.log('warn', 'rpc still running', { login, channel, ms: Date.now() - started }), RPC_STALL_MS);
+      stall.unref();
       try {
         await handleRpc(req, res, path, auth);
       } finally {
-        res.off('close', release);
+        clearTimeout(stall);
+        res.off('close', onClose);
         release();
+        if (abandoned) deps.log.log('info', 'abandoned rpc settled', { login, channel, ms: Date.now() - started });
       }
     }
     return { login };

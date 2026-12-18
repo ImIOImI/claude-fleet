@@ -610,9 +610,14 @@ describe('connection limits', () => {
       method: 'POST', signal: ctrl.signal, headers: { 'Content-Type': 'application/json', ...bearer(`${TOKEN}x`) }, body: '{"args":[]}'
     }).catch(() => undefined);
     await vi.waitFor(async () => expect((await rpc(r, 'sessions:stop', [], `${TOKEN}x`)).status).toBe(429));
+    const full = r.logs.map((l) => JSON.parse(l)).filter((l) => l.msg === 'rpc slots full');
+    expect(full).toHaveLength(1);
+    expect(full[0].inFlight).toEqual([{ channel: 'sessions:start', ageMs: expect.any(Number) }]);
+    expect(r.logs.some((l) => JSON.parse(l).reason === 'rpc-slots-full')).toBe(true);
     ctrl.abort();
     await hung;
     await vi.waitFor(async () => expect((await rpc(r, 'sessions:stop', [], `${TOKEN}x`)).status).toBe(200));
+    expect(r.logs.some((l) => JSON.parse(l).msg === 'rpc abandoned by caller; slot freed')).toBe(true);
   });
 
   it('sets explicit request and header timeouts, and keep-alive above the ALB and Envoy idle timeouts', async () => {
