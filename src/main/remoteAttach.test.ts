@@ -241,6 +241,19 @@ describe('attachRemotePty', () => {
       (sock as WebSocket | null)?.terminate();
     });
 
+    it('reports an abnormal drop after attach as a dropped end, so the tab re-attaches (#681)', async () => {
+      let sock: WebSocket | null = null;
+      const c = await wsHost((ws) => {
+        sock = ws;
+        ws.send(encodeJSONFrame(FrameType.ATTACHED, { channel: 1, ok: true }));
+      });
+      const h = await attachRemotePty({ client: c, sessionId: 's', cols: 80, rows: 24, canCreate: true });
+      const out = collect(h);
+      (sock as WebSocket | null)?.terminate();
+      await expect.poll(() => out.ended()).toBe(true);
+      expect(h.endReason?.()).toBe('dropped');
+    });
+
     it('redacts the token from a host error it echoes', async () => {
       const c = await wsHost((ws, token) => ws.send(encodeJSONFrame(FrameType.ATTACHED, { channel: 1, ok: false, error: `nope ${token}` })));
       const err = (await attachRemotePty({ client: c, sessionId: 's', cols: 80, rows: 24, canCreate: true }).catch((e: unknown) => e)) as Error;

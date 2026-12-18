@@ -150,8 +150,15 @@ export async function attachRemotePty(o: RemoteAttachOptions): Promise<PtyHandle
   if (!r.ok) fail(`host refused to attach: ${await hostSays(r.error)}`);
   return {
     stream,
-    endReason: () =>
-      closing ? undefined : endedWith === 'restarted' ? 'restarted' : closedWith === 4401 ? 'unauthorized' : closedWith === 4403 ? 'forbidden' : undefined,
+    endReason: () => {
+      if (closing) return undefined;
+      if (endedWith === 'restarted') return 'restarted';
+      if (closedWith === null) return undefined;
+      const k = closeKind(closedWith);
+      if (k === 'unauthorized' || k === 'forbidden') return k;
+      // No ENDED for the channel: the link died, not the session, so the tab can re-attach.
+      return endedWith === null && closedWith !== 1000 && k !== 'protocol' ? 'dropped' : undefined;
+    },
     onRestarted: (fn) => (onRestarted = fn),
     resize: async (cols, rows) => broker.sendResize(CHANNEL, cols, rows),
     detach: () => {

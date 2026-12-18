@@ -76,7 +76,17 @@ export function remoteEndKind(restarting: boolean, block: RemoteBlockKind | null
   if (blocked && isSignInBlock(block)) return { kind: 'remote', block };
   if (restarting) return { kind: 'restarting' };
   if (blocked) return { kind: 'remote', block };
+  // The block push usually lands after the socket drops; without this the tab stays dead.
+  if (reason === 'dropped') return { kind: 'remote', block: 'unreachable' };
   return reason ? { kind: 'natural', authEnd: true } : { kind: 'natural' };
+}
+
+export const DROP_REATTACH_GAP_MS = 15_000;
+
+/** A dropped /attach socket with no block up yet re-attaches once per gap; a block up waits for it to clear. */
+export function reattachAfterDrop(o: { remote: boolean; reason?: PtyEndReason; block: RemoteBlockKind | null; attaching: boolean; lastAt: number | null; now: number }): boolean {
+  if (!o.remote || o.reason !== 'dropped' || o.block !== null || o.attaching) return false;
+  return o.lastAt === null || o.now - o.lastAt >= DROP_REATTACH_GAP_MS;
 }
 
 /** A sign-in tag from an attach that a sign-in overtook: the card would never clear, so attach again. */
