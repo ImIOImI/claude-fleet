@@ -104,6 +104,7 @@ import { registerIdentityIpc } from './identityIpc.js';
 import { createRemoteBackend } from './remote.js';
 import type { RecoverVerdict } from './remoteClient.js';
 import { createRemoteAuthMonitor, eventsDisconnect, ssoLink } from './remoteAuth.js';
+import { createStaleHandleTracker, type StaleOp } from './staleHandles.js';
 import { createFederatedReader, type FederatedReader } from './federation/federatedReader.js';
 import { createSummaryRelay } from './federation/summaryRelay.js';
 import { createDrainRelay } from './remoteDrain.js';
@@ -484,6 +485,7 @@ const remoteAuth = createRemoteAuthMonitor({
   },
   notify: (n) => signedOutNotifier?.(n),
   reconnect: () => remoteBackend.reconnect(),
+  recovered: (id) => staleHandles.reconnected(id),
   ssoUrl: () => remoteSso(),
   log: (e) => logError({ source: 'main', type: 'remote-auth', level: e.level, message: e.message, extra: e.extra })
 });
@@ -557,6 +559,7 @@ async function backendFor(idOrContainerId: string): Promise<Backend> {
 }
 
 const ptySessions = new Map<string, PtyHandle>();
+const staleHandles = createStaleHandleTracker();
 // ptyHandleId → the size we last successfully pushed to that PTY. The sweep
 // below compares it against what the PTY reports actually holding (#268): the
 // two can drift apart with no failed call anywhere, because a resize can be
@@ -2501,6 +2504,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         (w) => w.containerId === containerId || w.id === containerId
       );
       if (owner) handleWorkspaceId.set(ptyHandleId, owner.id);
+      staleHandles.minted(ptyHandleId, owner?.id ?? null);
       const signalOwner = owner && hostRunsSignals(owner.kind) ? owner : null;
       handleBrokerSessionId.set(ptyHandleId, brokerSessionId);
       // No-op unless CLAUDE_FLEET_CAPTURE_PTY is set (ptyCapture.ts, #268).
@@ -2572,7 +2576,9 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         }
       });
       handle.stream.on('end', () => {
-        win?.webContents.send(`pty:end:${ptyHandleId}`, { reason: handle.endReason?.() });
+        const reason = handle.endReason?.();
+        staleHandles.ended(ptyHandleId, reason ?? 'ended');
+        win?.webContents.send(`pty:end:${ptyHandleId}`, { reason });
         ptySessions.delete(ptyHandleId);
         handleWantedSize.delete(ptyHandleId);
         widthMonitor.forget(ptyHandleId);
@@ -2604,9 +2610,27 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     }
   );
 
+  const logStaleHandle = (sessionId: string, op: StaleOp, extra: Record<string, unknown>): void => {
+    const r = staleHandles.unknown(sessionId, op);
+    if (!r) return;
+    logError({
+      source: 'main',
+      type: 'pty-stale-handle',
+      level: 'warn',
+      workspaceId: r.workspaceId ?? undefined,
+      message: `pty:${op} for unknown handle (ended=${r.endedWith ?? 'never-seen'}, reconnected=${r.reconnectedSinceMint}, live=${ptySessions.size})`,
+      extra: { ...r, ...extra, live: ptySessions.size }
+    });
+  };
+
   ipcMain.handle('pty:input', (_e, sessionId: string, data: string, ts?: number) => {
     perfSetSpanContext({ workspaceId: handleWorkspaceId.get(sessionId) });
-    ptySessions.get(sessionId)?.stream.write(data);
+    const live = ptySessions.get(sessionId);
+    if (!live) {
+      logStaleHandle(sessionId, 'input', { bytes: data.length });
+      return;
+    }
+    live.stream.write(data);
     // Renderer stamps only while recording (perf:state gate); skip missing
     // or future-skewed stamps rather than recording zeros. Also skip once
     // the handle's maps are cleared (typing into an ended session would
@@ -2639,13 +2663,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // the next line's first columns, corrupting scrollback permanently.
       const handle = ptySessions.get(sessionId);
       if (!handle) {
-        logError({
-          source: 'main',
-          type: 'pty-resize-dropped',
-          level: 'warn',
-          message: `pty:resize ${cols}x${rows} for unknown handle (live=${ptySessions.size})`,
-          extra: { ptyHandleId: sessionId, cols, rows, reason: 'unknown-handle', live: ptySessions.size }
-        });
+        logStaleHandle(sessionId, 'resize', { cols, rows });
         return { ok: false, cols, rows, reason: 'unknown-handle' };
       }
       try {
@@ -2686,6 +2704,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
 
   const detachHandle = (sessionId: string): void => {
     const present = ptySessions.has(sessionId);
+    staleHandles.ended(sessionId, 'detached');
     ptySessions.get(sessionId)?.detach();
     ptySessions.delete(sessionId);
     handleWantedSize.delete(sessionId);

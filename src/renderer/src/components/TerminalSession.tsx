@@ -29,6 +29,7 @@ import { refreshVia } from './refreshQueue';
 import {
   attachErrorBlock,
   isSignInBlock,
+  reattachAfterDrop,
   reattachJitterMs,
   reattachOnAuthChange,
   remoteCard,
@@ -217,6 +218,7 @@ export function TerminalSession({
   const endedInDrainRef = useRef(false);
   // When this tab last re-attached by itself after a 4401; bounds that to one per AUTO_REATTACH_GAP_MS.
   const lastAutoReattachRef = useRef<number | null>(null);
+  const lastDropReattachRef = useRef<number | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   // Bumped when the user clicks "Start new session" / "Retry" after a
@@ -486,6 +488,8 @@ export function TerminalSession({
     // retried instead of being remembered as sent (#268). Seeded from the
     // attach so a redundant first resize is suppressed too.
     let resizePusher: ResizePusher | null = null;
+    // Main forgets a handle once its stream ends; nothing may address it after (#681).
+    let handleDead = false;
     // Renderer-side record of the last size we *reacted* to. Deliberately
     // separate from the pusher's delivery latch: the repaint and the Ctrl+L
     // nudge are local effects that should fire once per real size change,
@@ -737,6 +741,8 @@ export function TerminalSession({
           }
         });
         unsubEnd = window.api.pty.onEnd(sid, ({ reason }) => {
+          handleDead = true;
+          resizePusher?.dispose();
           if (reason === 'restarted') {
             term.writeln('\r\n[restarting claude…]');
             if (disposed) return;
@@ -770,6 +776,13 @@ export function TerminalSession({
             endedRef.current = end;
             setEndedReason(end);
             onLifecycleChange?.(sessionId, 'ended');
+            const now = Date.now();
+            if (end.kind === 'remote' && reattachAfterDrop({ remote: remoteRef.current, reason, block: remoteBlockRef.current, attaching: attachingRef.current, lastAt: lastDropReattachRef.current, now })) {
+              lastDropReattachRef.current = now;
+              setTimeout(() => {
+                if (!disposed && endedRef.current && !attachingRef.current) setSessionEpoch((e) => e + 1);
+              }, reattachJitterMs(sessionId));
+            }
             // Diagnostic: distinguish "claude /exit" from "broker
             // disconnected mid-session" cases. Both currently fire the
             // same natural-ended overlay; this log captures session id
@@ -783,7 +796,7 @@ export function TerminalSession({
           }
         });
         term.onData((data) => {
-          if (readOnlyRef.current) return;
+          if (readOnlyRef.current || handleDead) return;
           // First user keystroke ⇒ they're interacting; cancel any pending
           // repaint nudge so we never inject Ctrl+L into an active session.
           disarmNudge();
@@ -891,7 +904,7 @@ export function TerminalSession({
             nudgeTimer = null;
             const handle = ptyHandleId;
             disarmNudge();
-            if (handle && !readOnlyRef.current) {
+            if (handle && !readOnlyRef.current && !handleDead) {
               try {
                 window.api.pty.input(handle, '\x0c');
               } catch {

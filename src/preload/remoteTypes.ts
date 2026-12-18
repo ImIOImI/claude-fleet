@@ -2,8 +2,8 @@
 
 export type RemoteTier = 'read' | 'steer' | 'session';
 
-/** The host closed a live remote socket (4401 `unauthorized`, 4403 `forbidden`), or restarted its session (`restarted`). */
-export type PtyEndReason = 'unauthorized' | 'forbidden' | 'restarted';
+/** The host closed a live remote socket (4401 `unauthorized`, 4403 `forbidden`), restarted its session (`restarted`), or the socket dropped without a host verdict (`dropped`). */
+export type PtyEndReason = 'unauthorized' | 'forbidden' | 'restarted' | 'dropped';
 
 /** Payload of `pty:end:<id>`. */
 export interface PtyEndInfo {

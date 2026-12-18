@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_REMOTE_AUTH, remoteAttachTag, type RemoteAuthState } from '../../preload/remoteAuth';
-import { attachErrorBlock, blockFor, retryStaleSignInAttach, REATTACH_JITTER_MS, reattachJitterMs, reattachOnAuthChange, remoteCard, remoteEndKind, shouldReattach, shownRemoteBlock, signedOutBanner, SIGNED_OUT_BANNER, skipAttach } from './signedOutView';
+import { attachErrorBlock, blockFor, DROP_REATTACH_GAP_MS, retryStaleSignInAttach, REATTACH_JITTER_MS, reattachAfterDrop, reattachJitterMs, reattachOnAuthChange, remoteCard, remoteEndKind, shouldReattach, shownRemoteBlock, signedOutBanner, SIGNED_OUT_BANNER, skipAttach } from './signedOutView';
 
 const W = '01JC0000000000000000000000';
 const out = (reason: 'not-signed-in' | 'expired'): RemoteAuthState => ({ ...EMPTY_REMOTE_AUTH, signedOut: { reason, since: 1 } });
@@ -142,6 +142,31 @@ describe('reattachJitterMs', () => {
     expect(d.every((x) => x >= 0 && x < REATTACH_JITTER_MS)).toBe(true);
     expect(reattachJitterMs('tab-3')).toBe(d[3]);
     expect(new Set(d).size).toBeGreaterThan(10);
+  });
+});
+
+describe('dropped /attach socket (#681)', () => {
+  it('ends on the unreachable card, not a dead natural end, unless a drain or sign-in block explains it', () => {
+    expect(remoteEndKind(false, null, 'dropped')).toEqual({ kind: 'remote', block: 'unreachable' });
+    expect(shownRemoteBlock(true, remoteEndKind(false, null, 'dropped'), null)).toBe('unreachable');
+    expect(remoteEndKind(true, null, 'dropped')).toEqual({ kind: 'restarting' });
+    expect(remoteEndKind(false, 'expired', 'dropped')).toEqual({ kind: 'remote', block: 'expired' });
+  });
+
+  it('the cleared unreachable block re-attaches a dropped tab', () => {
+    const ended = remoteEndKind(false, 'unreachable', 'dropped');
+    expect(reattachOnAuthChange({ remote: true, ended, attaching: false, prev: { epoch: 0, block: 'unreachable' }, next: { epoch: 0, block: null } })).toBe(true);
+  });
+
+  it('re-attaches at once when no block is up yet, at most once per gap', () => {
+    const base = { remote: true, reason: 'dropped' as const, block: null, attaching: false, lastAt: null, now: 100_000 };
+    expect(reattachAfterDrop(base)).toBe(true);
+    expect(reattachAfterDrop({ ...base, reason: undefined })).toBe(false);
+    expect(reattachAfterDrop({ ...base, remote: false })).toBe(false);
+    expect(reattachAfterDrop({ ...base, block: 'unreachable' })).toBe(false);
+    expect(reattachAfterDrop({ ...base, attaching: true })).toBe(false);
+    expect(reattachAfterDrop({ ...base, lastAt: base.now - DROP_REATTACH_GAP_MS + 1 })).toBe(false);
+    expect(reattachAfterDrop({ ...base, lastAt: base.now - DROP_REATTACH_GAP_MS })).toBe(true);
   });
 });
 

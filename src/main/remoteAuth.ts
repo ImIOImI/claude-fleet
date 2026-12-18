@@ -56,6 +56,8 @@ export interface RemoteAuthMonitorDeps {
   send(s: RemoteAuthState): void;
   notify(n: { title: string; body: string }): void;
   reconnect(): void;
+  /** A blocked bookmark answered again. */
+  recovered?(workspaceId: string): void;
   ssoUrl?(): Promise<string | null>;
   log(e: { level: 'info' | 'warn'; message: string; extra: Record<string, unknown> }): void;
   now?: () => number;
@@ -118,6 +120,7 @@ export function createRemoteAuthMonitor(d: RemoteAuthMonitorDeps): RemoteAuthMon
           if ((await d.signedIn().catch(() => false)) && signedOut !== null && changes === seen) await signIn('observed');
         }
         if (!conns.delete(id)) return;
+        d.recovered?.(id);
         d.log({ level: 'info', message: 'remote connection ok', extra: { workspaceId: id } });
         await push();
         return;

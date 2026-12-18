@@ -111,6 +111,13 @@ describe('remote tab cards (D174–D176)', () => {
     expect(ts()).toMatch(/if \(skipAttach\(remoteRef\.current, remoteBlockRef\.current\)\)/);
   });
 
+  it('stops addressing an ended handle and re-attaches a dropped tab (#681)', () => {
+    const s = ts();
+    expect(s).toMatch(/onEnd\(sid, \(\{ reason \}\) => \{\n\s+handleDead = true;\n\s+resizePusher\?\.dispose\(\);/);
+    expect(s).toMatch(/if \(readOnlyRef\.current \|\| handleDead\) return;/);
+    expect(s).toMatch(/reattachAfterDrop\(\{ remote: remoteRef\.current, reason, block: remoteBlockRef\.current/);
+  });
+
   it('maps a tagged attach error to the remote card and pty:end through remoteEndKind with the end reason', () => {
     const s = ts();
     expect(s).toMatch(/attachErrorBlock\(err\)/);
