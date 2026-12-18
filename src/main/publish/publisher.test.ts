@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RemoteError } from '../remoteClient.js';
 import type { PublishBatch } from './protocol.js';
-import { PUBLISH_BACKOFF_MS, PUBLISH_BUSY_RETRY_MS, PUBLISH_SIGNED_OUT_MS, startPublisher, type PublisherDeps, type PublisherLog, type PublisherManifest } from './publisher.js';
+import { PUBLISH_BACKOFF_MS, PUBLISH_BUSY_RETRY_MS, PUBLISH_SUMMARY_MS, PUBLISH_SIGNED_OUT_MS, startPublisher, type PublisherDeps, type PublisherLog, type PublisherManifest } from './publisher.js';
 import type { ScrubbedLine } from './scrub.js';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/nonexistent' } }));
@@ -28,6 +28,7 @@ function rig(o: {
   manifests?: PublisherManifest[]; publish?: PublisherDeps['publish']; secrets?: PublisherDeps['secretValues'];
   withheld?: string[]; schedule?: PublisherDeps['schedule']; rows?: Row[]; page?: number; cursors?: Map<string, number>;
   setCursor?: PublisherDeps['setCursor']; eventsError?: () => Error | null; beforeWithheld?: () => Promise<void>;
+  seenMax?: number;
 } = {}) {
   const sent: Array<{ url: string; batch: PublishBatch<ScrubbedLine> }> = [];
   const cursors = o.cursors ?? new Map<string, number>();
@@ -36,6 +37,8 @@ function rig(o: {
   const reads: Array<{ after: number; n: number }> = [];
   const timers: Array<() => void> = [];
   const logs: PublisherLog[] = [];
+  /** publish-backoff and publish-summary, kept apart so the state-change log assertions stay exact. */
+  const diag: PublisherLog[] = [];
   const eventsFor: string[] = [];
   const rows = o.rows ?? [...BASE_ROWS];
   let t = 10_000;
@@ -64,13 +67,13 @@ function rig(o: {
       await o.beforeWithheld?.();
       return snapshot;
     },
-    log: (e) => void logs.push(e),
+    log: (e) => void (e.type === 'publish-backoff' || e.type === 'publish-summary' ? diag : logs).push(e),
     now: () => t,
     schedule: o.schedule ?? ((fn) => { timers.push(fn); return () => undefined; })
-  }, { page: o.page });
+  }, { page: o.page, seenMax: o.seenMax });
   const texts = () => sent.flatMap((x) => x.batch.events.map((l) => JSON.parse(l).message.content as string));
   return {
-    texts, p, sent, publish, cursors, logs, eventsFor, rows, reads, withheld, timers,
+    texts, p, sent, publish, cursors, logs, diag, eventsFor, rows, reads, withheld, timers,
     setManifests: (m: PublisherManifest[]) => void (manifests = m),
     advance: (ms: number) => void (t += ms),
     /** One bump-triggered pass, run to completion. */
@@ -306,6 +309,59 @@ describe('startPublisher', () => {
     expect(again.texts()).toEqual(['r2', 'r3', 'r6', 'late']);
   });
 
+  it('a backlog larger than the sent-id memory is sent once, and the durable floor follows it (#681)', async () => {
+    const backlog = (): Row[] => Array.from({ length: 30 }, (_, i) => ({ ws: SRC, id: i + 1, sessionId: S2, rawJsonl: msg(`r${i + 1}`), started: 6_000 }));
+    const cursors = new Map<string, number>();
+    const dedup = async (_u: string, b: PublishBatch<ScrubbedLine>) => ({ ok: true as const, accepted: b.events.length, inserted: 0 });
+    const r = rig({ cursors, rows: backlog(), page: 5, seenMax: 10, publish: dedup });
+    for (let i = 0; i < 4; i++) await r.p.sweep();
+    expect(r.texts()).toEqual(backlog().map((x) => `r${x.id}`));
+    expect(cursors.get(`${SRC}>${R1}`)).toBeGreaterThanOrEqual(20);
+    r.p.stop();
+    const again = rig({ cursors, rows: backlog(), page: 5, seenMax: 10, publish: dedup });
+    await again.p.sweep();
+    expect(again.texts().length).toBeLessThanOrEqual(10);
+  });
+
+  it('the durable floor advances during a backlog pass, so a failure partway keeps accepted progress across a restart (#681)', async () => {
+    const backlog = (): Row[] => Array.from({ length: 30 }, (_, i) => ({ ws: SRC, id: i + 1, sessionId: S2, rawJsonl: msg(`r${i + 1}`), started: 6_000 }));
+    const cursors = new Map<string, number>();
+    let calls = 0;
+    const r = rig({
+      cursors, rows: backlog(), page: 5, seenMax: 10,
+      publish: async (_u, b) => {
+        if (++calls > 4) throw new RemoteError('unreachable', 'service unavailable', 503);
+        return { ok: true, accepted: b.events.length, inserted: 0 };
+      }
+    });
+    await r.p.sweep();
+    expect(r.publish).toHaveBeenCalledTimes(5);
+    expect(cursors.get(`${SRC}>${R1}`)).toBeGreaterThanOrEqual(10);
+    expect(r.diag.find((l) => l.type === 'publish-backoff')?.message).toMatch(/503.*retry in 5s/);
+  });
+
+  it('logs a rate-limited summary of sessions pending republish and fully deduped re-sends (#681)', async () => {
+    let failing = true;
+    const r = rig({
+      publish: async (_u, b) => {
+        if (failing) throw new RemoteError('unreachable', 'down', 503);
+        return { ok: true, accepted: b.events.length, inserted: 0 };
+      }
+    });
+    await r.p.sweep();
+    const summaries = () => r.diag.filter((l) => l.type === 'publish-summary');
+    expect(summaries()).toHaveLength(1);
+    expect(summaries()[0].message).toMatch(/1 session pending/);
+    r.advance(PUBLISH_BACKOFF_MS[0]);
+    failing = false;
+    await r.p.sweep();
+    expect(summaries()).toHaveLength(1);
+    r.advance(PUBLISH_SUMMARY_MS);
+    await r.p.sweep();
+    expect(summaries()).toHaveLength(2);
+    expect(summaries()[1].message).toMatch(/0 sessions pending.*1 batch .*inserted 0/);
+  });
+
   it('skips a batch the host refuses as malformed or conflicting, once', async () => {
     for (const status of [400, 409, 413]) {
       const r = rig({ publish: async () => { throw new RemoteError('protocol', 'conflict', status); } });
@@ -370,6 +426,8 @@ describe('startPublisher', () => {
     await r.p.sweep();
     expect(r.texts()).toEqual(['uses [redacted:API_TOKEN] and [redacted]', 'second']);
     expect(r.logs.map((l) => l.type)).toEqual(['publish-failed', 'publish-recovered']);
+    expect(r.diag.filter((l) => l.type === 'publish-backoff').map((l) => /\(503: down\); retry in (\d+)s/.exec(l.message)?.[1]))
+      .toEqual(['5', '15', '60', '300', '300']);
   });
 
   it('a store error climbs the same backoff ladder', async () => {
