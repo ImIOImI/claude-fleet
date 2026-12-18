@@ -1,5 +1,6 @@
 // What only the lease holder runs: the stores, fenced by the lease epoch,
 // ingest, the transcript indexer, the automation runtime and the fleet-state MCP socket.
+import type pg from 'pg';
 import { closeDb, stateKysely } from '../main/db.js';
 import { openPgMcpReadSource } from '../main/store/pgReadSource.js';
 import { postgresKysely } from '../main/store/postgres.js';
@@ -62,6 +63,8 @@ export interface HolderOptions {
   gate?: DrainGate;
   /** Pinned-loadout script resolver (D179). */
   scripts?: LoadoutScripts;
+  /** The stores pool as soon as it opens, for the lease-lost diagnostics. */
+  onStoresPool?: (pool: pg.Pool) => void;
 }
 
 export interface Holder {
@@ -109,10 +112,23 @@ export async function startHolder(o: HolderOptions): Promise<Holder> {
       o.onLost();
     }
   });
+  const t0 = performance.now();
+  // Per-step timings: a start that outlasts the first lease renewal shows which step ate the window.
+  const timed = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
+    const at = performance.now();
+    try {
+      const r = await fn();
+      o.log.log('info', 'holder start step', { step, ms: Math.round(performance.now() - at) });
+      return r;
+    } catch (err) {
+      o.log.log('error', 'holder start step failed', { step, ms: Math.round(performance.now() - at), error: (err as Error).message });
+      throw err;
+    }
+  };
   const held = (when: string): void => {
     if (o.epoch() === null) throw new LeaseLostError(`not the holder ${when} store migrations`);
   };
-  const stores = await openPgStores(o.db, {
+  const stores = await timed('stores', () => openPgStores(o.db, {
     state: true,
     env: o.env,
     afterBeginWrite: fence,
@@ -122,10 +138,11 @@ export async function startHolder(o: HolderOptions): Promise<Holder> {
     // The advisory lock still serializes migrators.
     migrate: async (pool) => {
       held('before');
-      await migratePgStores(pool, { state: true, extraTracks: o.extraTracks });
+      await timed('migrate', () => migratePgStores(pool, { state: true, extraTracks: o.extraTracks }));
       held('after');
     }
-  });
+  }));
+  o.onStoresPool?.(stores.pool);
   // Fenced although only read: offsets are written inside ingest's chunk transaction.
   const offsetsRead = postgresKysely<HostDb>(stores.pool, { afterBeginWrite: fence });
   const ledgerK = postgresKysely<HostDb>(stores.pool, { afterBeginWrite: fence });
@@ -167,19 +184,21 @@ export async function startHolder(o: HolderOptions): Promise<Holder> {
     await stores.end();
   };
   try {
-    await ingest.start();
+    await timed('ingest offsets', () => ingest.start());
     retention = startPublishRetention({ publish, log: o.log });
     if (indexer) void indexer.backfill().catch((err: Error) => o.log.log('warn', 'index backfill failed', { error: err.message }));
-    automations = await startHostAutomations({
+    automations = await timed('automations', () => startHostAutomations({
       inbox: stores.inbox, workspace: o.workspace, ops: o.ops, owners, mcpArgs: o.mcp.args, events: o.events, log: o.log,
       ledger: pgActionLedger(ledgerK), gate: o.gate, drains, scripts: o.scripts
-    });
-    await automations.reconcile(o.automations());
+    }));
+    const started = automations;
+    await timed('reconcile', () => started.reconcile(o.automations()));
     if (o.gate) drainHooks = startHostDrain({ gate: o.gate, drains, automations, owners, log: o.log });
   } catch (err) {
     await stopAll();
     throw err;
   }
+  o.log.log('info', 'holder started', { ms: Math.round(performance.now() - t0) });
   // Last, so no session call lands on a half-built runtime; a failed start retries and never ends the holder.
   mcp.start();
   let stopping: Promise<void> | null = null;

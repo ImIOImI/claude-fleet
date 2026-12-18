@@ -11,18 +11,41 @@ const ms = (n: number) => sql`${n} * interval '1 millisecond'`;
  * `k` must be unfenced. clock_timestamp(), not now(): a statement that waited on the row lock judges expiry at grant time.
  * `lockTimeoutMs` must be under the LeaseManager's store-call timeouts, so a held row lock fails the call instead of hanging it.
  */
-export function postgresLeaseStore(k: Kysely<HostDb>, workspaceId: string, o: { lockTimeoutMs?: number } = {}): LeaseStore {
+/** Where the in-flight store call is: `connect` covers pool wait, connect and BEGIN. */
+export type LeaseCallPhase = 'connect' | 'statement' | 'commit';
+export interface LeaseCallState { op: 'acquire' | 'renew' | 'release'; phase: LeaseCallPhase; ms: number; phaseMs: number }
+
+export type PgLeaseStore = LeaseStore & {
+  /** The call in flight, for diagnosing a renewal that missed its deadline. */
+  inFlight(): LeaseCallState | null;
+};
+
+export function postgresLeaseStore(k: Kysely<HostDb>, workspaceId: string, o: { lockTimeoutMs?: number; now?: () => number } = {}): PgLeaseStore {
   const lockMs = String(o.lockTimeoutMs ?? 10_000);
-  const inTx = <R>(f: (trx: Transaction<HostDb>) => Promise<R>): Promise<R> =>
-    k.transaction().execute(async (trx) => {
+  const clock = o.now ?? (() => performance.now());
+  let cur: { op: LeaseCallState['op']; phase: LeaseCallPhase; at: number; phaseAt: number } | null = null;
+  const enter = (phase: LeaseCallPhase): void => {
+    if (cur) cur = { ...cur, phase, phaseAt: clock() };
+  };
+  const inTx = <R>(op: LeaseCallState['op'], f: (trx: Transaction<HostDb>) => Promise<R>): Promise<R> => {
+    const at = clock();
+    const mine = { op, phase: 'connect' as LeaseCallPhase, at, phaseAt: at };
+    cur = mine;
+    return k.transaction().execute(async (trx) => {
+      enter('statement');
       await sql`SELECT set_config('lock_timeout', ${lockMs}, true)`.execute(trx);
-      return f(trx);
+      const r = await f(trx);
+      enter('commit');
+      return r;
+    }).finally(() => {
+      if (cur?.at === mine.at && cur.op === op) cur = null;
     });
+  };
   // FOR UPDATE conflicts with the fence's FOR KEY SHARE: a takeover or release waits for in-flight fenced writes.
   // renew is a non-key UPDATE, which doesn't, so fenced writes can't starve it.
   const exclusive = (trx: Transaction<HostDb>) => sql`SELECT 1 FROM host_lease WHERE workspace_id = ${workspaceId} FOR UPDATE`.execute(trx);
   return {
-    tryAcquire: (holder, _now, ttlMs) => inTx(async (trx) => {
+    tryAcquire: (holder, _now, ttlMs) => inTx('acquire', async (trx) => {
       await exclusive(trx);
       const r = await sql<{ epoch: number }>`
         INSERT INTO host_lease AS l (workspace_id, holder, epoch, expires_at)
@@ -33,18 +56,23 @@ export function postgresLeaseStore(k: Kysely<HostDb>, workspaceId: string, o: { 
         RETURNING epoch`.execute(trx);
       return r.rows[0]?.epoch ?? null;
     }),
-    renew: (holder, epoch, _now, ttlMs) => inTx(async (trx) => {
+    renew: (holder, epoch, _now, ttlMs) => inTx('renew', async (trx) => {
       const r = await sql`
         UPDATE host_lease SET expires_at = clock_timestamp() + ${ms(ttlMs)}
          WHERE workspace_id = ${workspaceId} AND holder = ${holder} AND epoch = ${epoch}`.execute(trx);
       return r.numAffectedRows === 1n;
     }),
-    release: (holder, epoch) => inTx(async (trx) => {
+    release: (holder, epoch) => inTx('release', async (trx) => {
       await exclusive(trx);
       await sql`
         UPDATE host_lease SET holder = NULL, expires_at = clock_timestamp()
          WHERE workspace_id = ${workspaceId} AND holder = ${holder} AND epoch = ${epoch}`.execute(trx);
-    })
+    }),
+    inFlight() {
+      if (!cur) return null;
+      const t = clock();
+      return { op: cur.op, phase: cur.phase, ms: Math.round(t - cur.at), phaseMs: Math.round(t - cur.phaseAt) };
+    }
   };
 }
 

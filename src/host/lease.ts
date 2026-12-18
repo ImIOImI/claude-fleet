@@ -82,6 +82,8 @@ export class LeaseManager extends EventEmitter {
   private deadlineTimer: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
   private ticking: Promise<void> | null = null;
+  private stepAt: number | null = null;
+  private confirmedAt: number | null = null;
   private stopped = false;
   private readonly now: () => number;
   private readonly mono: () => number;
@@ -119,8 +121,24 @@ export class LeaseManager extends EventEmitter {
 
   /** One acquire-or-renew step. Concurrent calls share one in-flight step. */
   tick(): Promise<void> {
-    this.ticking ??= this.step().finally(() => (this.ticking = null));
+    if (!this.ticking) {
+      this.stepAt = this.mono();
+      this.ticking = this.step().finally(() => {
+        this.ticking = null;
+        this.stepAt = null;
+      });
+    }
     return this.ticking;
+  }
+
+  /** For the lease-lost log: how stale the last confirmation is and whether a step is stuck. */
+  diagnostics(): { sinceConfirmMs: number | null; stepInFlightMs: number | null; overDeadlineMs: number | null } {
+    const m = this.mono();
+    return {
+      sinceConfirmMs: this.confirmedAt === null ? null : Math.round(m - this.confirmedAt),
+      stepInFlightMs: this.stepAt === null ? null : Math.round(m - this.stepAt),
+      overDeadlineMs: this.confirmedAt === null ? null : Math.round(m - this.deadline)
+    };
   }
 
   private async step(): Promise<void> {
@@ -156,6 +174,7 @@ export class LeaseManager extends EventEmitter {
   }
 
   private extend(from: number): void {
+    this.confirmedAt = from;
     this.deadline = from + this.ttlMs - this.renewMs;
     this.armDeadline();
   }

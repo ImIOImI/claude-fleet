@@ -25,7 +25,8 @@ import { historyRpcChannels } from './historyRpc.js';
 import { hostMcpArgs } from './hostMcp.js';
 import { LEASE_RENEW_MS, LEASE_TTL_MS, LeaseManager, memoryLeaseStore, type LeaseStore, type LostReason } from './lease.js';
 import { postgresLeaseStore } from './pgLease.js';
-import { createLogger, type LogSink } from './log.js';
+import { createLogger, type Logger, type LogSink } from './log.js';
+import type pg from 'pg';
 import { brokerRpcChannels } from './rpc.js';
 import { restartRpcChannels } from './restartRpc.js';
 import { MESH_WAIT_MS, waitForMesh, type MeshState } from './mesh.js';
@@ -48,6 +49,26 @@ const PG_CONN_ERRNO = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOST
 const NO_MESH = 'no Istio sidecar: credential and MCP ports stay closed; broker connections are plaintext and a STRICT peer will refuse them';
 
 /** Connection-level failures (network, server shutdown, pool connect timeout), not SQL or code errors. */
+/** Logs each time the event loop was blocked past `thresholdMs`, when it happened. */
+export function watchEventLoop(log: Logger, o: { tickMs?: number; thresholdMs?: number; now?: () => number } = {}): { stop(): void } {
+  const tickMs = o.tickMs ?? EVENT_LOOP_TICK_MS;
+  const now = o.now ?? (() => performance.now());
+  let last = now();
+  const t = setInterval(() => {
+    const at = now();
+    const blockedMs = Math.round(at - last - tickMs);
+    last = at;
+    if (blockedMs >= (o.thresholdMs ?? EVENT_LOOP_BLOCKED_MS)) log.log('warn', 'event loop blocked', { ms: blockedMs });
+  }, tickMs);
+  t.unref();
+  return { stop: () => clearInterval(t) };
+}
+
+export const EVENT_LOOP_TICK_MS = 500;
+export const EVENT_LOOP_BLOCKED_MS = 2_000;
+
+const poolStats = (p: pg.Pool | null | undefined) => (p ? { total: p.totalCount, idle: p.idleCount, waiting: p.waitingCount } : null);
+
 export function isDbUnavailable(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && (PG_CONN_ERRNO.has(code) || /^(08|57P0)/.test(code))) return true;
@@ -239,6 +260,8 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
   // Reported on lease loss: a blocked event loop misses renewals while the DB looks idle.
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   loopDelay.enable();
+  const loopWatch = watchEventLoop(log);
+  let storesPool: pg.Pool | null = null;
   const server = createHostServer({
     workspace: () => ({ ...config.workspace, id: workspaceId as string }),
     auth: () => auth,
@@ -321,6 +344,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
       clearInterval(poller);
       clearInterval(pruner);
       loopDelay.disable();
+      loopWatch.stop();
       gate.stop();
       stopWatch();
       onHup = () => undefined;
@@ -353,7 +377,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
     if (config.db) {
       const h = await openHostDbRetrying(config.db, { env: procEnv, log, signal: startAbort.signal });
       hostDb = h;
-      dbHealth = startDbHealth(h.ping, { log });
+      dbHealth = startDbHealth(h.ping, { log, context: () => ({ hostPool: poolStats(h.pool), storesPool: poolStats(storesPool) }) });
       id = await resolveHostWorkspaceId(h.k, env.stateDir, config.workspace.id, log);
     } else {
       id = await resolveWorkspaceId(env.stateDir, config.workspace.id);
@@ -362,12 +386,22 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
     const renewMs = opts.leaseRenewMs ?? LEASE_RENEW_MS;
     const ttlMs = opts.leaseTtlMs ?? LEASE_TTL_MS;
     workspaceId = id;
-    const m = new LeaseManager({
+    const pgStore = hostDb ? postgresLeaseStore(hostDb.k, id, { lockTimeoutMs: Math.floor((ttlMs - renewMs) / 2) }) : null;
+    // What a missed renewal was waiting on: the store call's phase, pool saturation, or a blocked event loop.
+    const leaseDiag = () => ({
+      ...m.diagnostics(),
+      call: pgStore?.inFlight() ?? null,
+      hostPool: poolStats(hostDb?.pool),
+      storesPool: poolStats(storesPool),
+      loopDelayMaxMs: Math.round(loopDelay.max / 1e6),
+      loopDelayP99Ms: Math.round(loopDelay.percentile(99) / 1e6)
+    });
+    const m: LeaseManager = new LeaseManager({
       holder: holderId,
-      store: opts.leaseStore ?? (hostDb ? postgresLeaseStore(hostDb.k, id, { lockTimeoutMs: Math.floor((ttlMs - renewMs) / 2) }) : memoryLeaseStore()),
+      store: opts.leaseStore ?? pgStore ?? memoryLeaseStore(),
       renewMs,
       ttlMs,
-      onError: (err) => log.log('warn', 'lease store error', { error: err.message })
+      onError: (err) => log.log('warn', 'lease store error', { error: err.message, ...leaseDiag() })
     });
     leaseMgr = m;
     lease = m;
@@ -396,7 +430,8 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
         embedDir: env.embedDir,
         embedder: opts.embedder,
         gate,
-        scripts
+        scripts,
+        onStoresPool: (p) => (storesPool = p)
       })
         .catch((err: Error) => {
           log.log('error', 'holder start failed; giving up the lease', { error: err.message });
@@ -410,11 +445,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
         });
     });
     m.on('lost', (reason: LostReason) => {
-      log.log('error', 'lease lost; exiting', {
-        reason,
-        loopDelayMaxMs: Math.round(loopDelay.max / 1e6),
-        loopDelayP99Ms: Math.round(loopDelay.percentile(99) / 1e6)
-      });
+      log.log('error', 'lease lost; exiting', { reason, ...leaseDiag() });
       void shutdown(reason === 'unreachable' ? EXIT_DB_UNAVAILABLE : 1);
     });
     m.start();

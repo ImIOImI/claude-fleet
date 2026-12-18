@@ -96,11 +96,12 @@ export interface DbHealth {
 
 export function startDbHealth(
   ping: () => Promise<void>,
-  o: { log: Logger; intervalMs?: number; maxAgeMs?: number; timeoutMs?: number; now?: () => number }
+  o: { log: Logger; intervalMs?: number; maxAgeMs?: number; timeoutMs?: number; now?: () => number; context?: () => Record<string, unknown> }
 ): DbHealth {
   const now = o.now ?? Date.now;
   let lastOk: number | null = null;
   let failing = false;
+  let failedAt = 0;
   let running: Promise<void> | null = null;
   const tick = (): Promise<void> => {
     running ??= (async () => {
@@ -113,10 +114,13 @@ export function startDbHealth(
           })
         ]);
         lastOk = now();
-        if (failing) o.log.log('info', 'host db reachable again');
+        if (failing) o.log.log('info', 'host db reachable again', { downMs: now() - failedAt });
         failing = false;
       } catch (err) {
-        if (!failing) o.log.log('warn', 'host db ping failed', { error: (err as Error).message });
+        if (!failing) {
+          failedAt = now();
+          o.log.log('warn', 'host db ping failed', { error: (err as Error).message, ...o.context?.() });
+        }
         failing = true;
       } finally {
         clearTimeout(timer);

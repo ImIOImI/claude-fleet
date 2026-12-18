@@ -9,7 +9,8 @@ import WebSocket from 'ws';
 import { FrameType, encodeFrame } from '../main/broker.js';
 import { IdentityError, type IdentityProvider } from '../main/identity/types.js';
 import { memoryLeaseStore, type LeaseStore } from './lease.js';
-import { isDbUnavailable, runHost, SHUTDOWN_DEADLINE_MS, type RunHostOptions } from './main.js';
+import { isDbUnavailable, runHost, SHUTDOWN_DEADLINE_MS, watchEventLoop, type RunHostOptions } from './main.js';
+import { createLogger } from './log.js';
 import { fakeBroker, person, TOKEN } from './testFakes.js';
 
 const ID_A = '01JC0000000000000000000000';
@@ -659,5 +660,24 @@ describe('host pod shutdown (D154)', () => {
     expect(await create('n1')).toMatchObject({ ok: false, error: 'draining: the workspace is restarting' });
     expect(r.broker.created.map((c) => c.id)).toEqual(['u1']);
     ws.close();
+  });
+});
+
+describe('watchEventLoop', () => {
+  it('logs a tick that arrived late by the threshold or more', () => {
+    vi.useFakeTimers();
+    try {
+      let t = 0;
+      const lines: string[] = [];
+      const w = watchEventLoop(createLogger((l) => lines.push(l)), { tickMs: 500, thresholdMs: 2_000, now: () => t });
+      t = 500;
+      vi.advanceTimersByTime(500);
+      t = 3_500;
+      vi.advanceTimersByTime(500);
+      w.stop();
+      expect(lines.map((l) => JSON.parse(l))).toEqual([expect.objectContaining({ level: 'warn', msg: 'event loop blocked', ms: 2_500 })]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

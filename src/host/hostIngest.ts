@@ -24,6 +24,8 @@ export const MAX_CHUNK_BYTES = 1024 * 1024;
 export const INGEST_STATEMENT_TIMEOUT = '5s';
 /** Files a scan ingests at once: an unbounded scan over a backlog starves the event loop, and lease renewal with it. */
 export const SCAN_CONCURRENCY = 4;
+/** A scan at least this slow is logged with its backlog. */
+export const SLOW_SCAN_MS = 5_000;
 
 export interface HostIngestOptions {
   projectsDir: string;
@@ -56,6 +58,9 @@ export class HostIngest {
   private watcher: FSWatcher | null = null;
   private timer: NodeJS.Timeout | null = null;
   private scanning = false;
+  private scans = 0;
+  private readBytes = 0;
+  private readFiles = 0;
   private stopped = false;
   private projectsReal: string | null = null;
   private readonly unreadable = new Set<string>();
@@ -93,6 +98,9 @@ export class HostIngest {
 
   /** Enqueues every transcript and subagent transcript, and waits for them. */
   async scan(): Promise<void> {
+    const at = performance.now();
+    const [bytes0, files0] = [this.readBytes, this.readFiles];
+    const first = this.scans++ === 0;
     const files: string[] = [];
     for (const proj of await readdir(this.o.projectsDir, { withFileTypes: true }).catch(() => [])) {
       if (!proj.isDirectory()) continue;
@@ -110,6 +118,12 @@ export class HostIngest {
       while (next < files.length) await this.enqueue(files[next++]);
     };
     await Promise.all(Array.from({ length: Math.min(this.o.scanConcurrency ?? SCAN_CONCURRENCY, files.length) }, worker));
+    const ms = Math.round(performance.now() - at);
+    // Counters include watch-triggered reads that overlapped the scan.
+    const ingestedBytes = this.readBytes - bytes0;
+    if (ms >= SLOW_SCAN_MS || (first && ingestedBytes > 0)) {
+      this.o.log.log('info', 'transcript scan', { first, files: files.length, filesIngested: this.readFiles - files0, ingestedBytes, ms });
+    }
   }
 
   async stop(): Promise<void> {
@@ -168,10 +182,15 @@ export class HostIngest {
       let offset = prev?.offset ?? 0;
       // Replaced or shrunk (compaction): re-read; dedup keys keep existing rows.
       if ((prev?.ino != null && prev.ino !== ino) || size < offset) offset = 0;
+      const from = offset;
       while (offset < size && !this.stopped) {
         const next = await this.readFrom(fh, path, ino, offset, size, sessionId);
         if (next === offset) break;
         offset = next;
+      }
+      if (offset > from) {
+        this.readBytes += offset - from;
+        this.readFiles++;
       }
     } finally {
       await fh.close();
