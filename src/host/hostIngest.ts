@@ -22,6 +22,8 @@ export const MAX_LINE_BYTES = 64 * 1024 * 1024;
 export const MAX_CHUNK_BYTES = 1024 * 1024;
 /** A slow chunk aborts and is retried on the next change or rescan. */
 export const INGEST_STATEMENT_TIMEOUT = '5s';
+/** Files a scan ingests at once: an unbounded scan over a backlog starves the event loop, and lease renewal with it. */
+export const SCAN_CONCURRENCY = 4;
 
 export interface HostIngestOptions {
   projectsDir: string;
@@ -34,6 +36,7 @@ export interface HostIngestOptions {
   maxReadBytes?: number;
   maxLineBytes?: number;
   maxChunkBytes?: number;
+  scanConcurrency?: number;
   /** After a chunk's transaction commits. */
   onIngested?: (sessionId: string) => void;
   /** After a chunk commits, with the token usage of its newly inserted events. */
@@ -52,6 +55,7 @@ export class HostIngest {
   private readonly ingest: typeof ingestBatch;
   private watcher: FSWatcher | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private scanning = false;
   private stopped = false;
   private projectsReal: string | null = null;
   private readonly unreadable = new Set<string>();
@@ -75,9 +79,16 @@ export class HostIngest {
     } catch (err) {
       this.o.log.log('warn', 'transcript watch unavailable; rescans only', { error: (err as Error).message });
     }
-    this.timer = setInterval(() => void this.scan(), this.o.rescanMs ?? RESCAN_MS);
+    this.timer = setInterval(() => this.rescan(), this.o.rescanMs ?? RESCAN_MS);
     this.timer.unref();
-    void this.scan();
+    this.rescan();
+  }
+
+  /** A tick while a scan still runs is skipped: the running one covers it. */
+  private rescan(): void {
+    if (this.scanning) return;
+    this.scanning = true;
+    void this.scan().finally(() => (this.scanning = false));
   }
 
   /** Enqueues every transcript and subagent transcript, and waits for them. */
@@ -94,7 +105,11 @@ export class HostIngest {
         }
       }
     }
-    await Promise.all(files.map((f) => this.enqueue(f)));
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < files.length) await this.enqueue(files[next++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(this.o.scanConcurrency ?? SCAN_CONCURRENCY, files.length) }, worker));
   }
 
   async stop(): Promise<void> {

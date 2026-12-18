@@ -347,12 +347,21 @@ export function createHostServer(deps: HostServerDeps): HostServer {
         return { login };
       }
       rpcByIdentity.set(key, n + 1);
-      try {
-        await handleRpc(req, res, path, auth);
-      } finally {
+      let held = true;
+      const release = (): void => {
+        if (!held) return;
+        held = false;
         const left = (rpcByIdentity.get(key) ?? 1) - 1;
         if (left > 0) rpcByIdentity.set(key, left);
         else rpcByIdentity.delete(key);
+      };
+      // A handler that never settles (a hung DB call) frees its slot once the caller gives up.
+      res.once('close', release);
+      try {
+        await handleRpc(req, res, path, auth);
+      } finally {
+        res.off('close', release);
+        release();
       }
     }
     return { login };

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { hostname } from 'node:os';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { AttachHub } from './attachHub.js';
 import { automationRpcChannels, runtimeOf } from './automationRpc.js';
 import { buildAuthContext, githubProviderFactory, type AuthContext, type ProviderFactory } from './auth.js';
@@ -235,6 +236,9 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
   let workspaceId: string | null = null;
   let leaseMgr: LeaseManager | null = null;
   let started = false;
+  // Reported on lease loss: a blocked event loop misses renewals while the DB looks idle.
+  const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+  loopDelay.enable();
   const server = createHostServer({
     workspace: () => ({ ...config.workspace, id: workspaceId as string }),
     auth: () => auth,
@@ -316,6 +320,7 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
       startAbort.abort();
       clearInterval(poller);
       clearInterval(pruner);
+      loopDelay.disable();
       gate.stop();
       stopWatch();
       onHup = () => undefined;
@@ -405,7 +410,11 @@ export async function runHost(opts: RunHostOptions = {}): Promise<RunningHost> {
         });
     });
     m.on('lost', (reason: LostReason) => {
-      log.log('error', 'lease lost; exiting', { reason });
+      log.log('error', 'lease lost; exiting', {
+        reason,
+        loopDelayMaxMs: Math.round(loopDelay.max / 1e6),
+        loopDelayP99Ms: Math.round(loopDelay.percentile(99) / 1e6)
+      });
       void shutdown(reason === 'unreachable' ? EXIT_DB_UNAVAILABLE : 1);
     });
     m.start();

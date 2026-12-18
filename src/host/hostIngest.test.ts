@@ -46,6 +46,37 @@ describe.skipIf(process.getuid?.() === 0)('HostIngest unreadable transcript', ()
   });
 });
 
+describe('HostIngest scan', () => {
+  it('ingests at most scanConcurrency files at once', async () => {
+    const projects = mkdtempSync(join(tmpdir(), 'proj-'));
+    mkdirSync(join(projects, '-workspace'));
+    for (let i = 0; i < 12; i++) {
+      const id = `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`;
+      writeFileSync(join(projects, '-workspace', `${id}.jsonl`), line(`u${i}`));
+    }
+    let active = 0;
+    let peak = 0;
+    const ingest = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return [];
+    });
+    const h = new HostIngest({
+      projectsDir: projects,
+      workspaceId: WS,
+      offsetsRead: {} as HostIngestOptions['offsetsRead'],
+      log: createLogger(() => undefined),
+      ingest: ingest as unknown as HostIngestOptions['ingest'],
+      scanConcurrency: 3
+    });
+    await h.scan();
+    expect(ingest).toHaveBeenCalledTimes(12);
+    expect(peak).toBe(3);
+    await h.stop();
+  });
+});
+
 describe.skipIf(!isPg)('HostIngest', () => {
   const running: HostIngest[] = [];
   afterEach(async () => {

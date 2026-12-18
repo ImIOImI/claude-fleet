@@ -600,6 +600,21 @@ describe('connection limits', () => {
     other.close();
   });
 
+  it('frees an RPC slot when the caller gives up on a handler that never settles', async () => {
+    const r = await start([
+      ['sessions:start', { tier: 'session', handle: () => new Promise(() => undefined) }],
+      ['sessions:stop', { tier: 'session', handle: async () => 'ok' }]
+    ], { maxRpcPerIdentity: 1 });
+    const ctrl = new AbortController();
+    const hung = fetch(`${r.url}/rpc/sessions:start`, {
+      method: 'POST', signal: ctrl.signal, headers: { 'Content-Type': 'application/json', ...bearer(`${TOKEN}x`) }, body: '{"args":[]}'
+    }).catch(() => undefined);
+    await vi.waitFor(async () => expect((await rpc(r, 'sessions:stop', [], `${TOKEN}x`)).status).toBe(429));
+    ctrl.abort();
+    await hung;
+    await vi.waitFor(async () => expect((await rpc(r, 'sessions:stop', [], `${TOKEN}x`)).status).toBe(200));
+  });
+
   it('sets explicit request and header timeouts, and keep-alive above the ALB and Envoy idle timeouts', async () => {
     const r = await start();
     expect([r.host.server.requestTimeout, r.host.server.headersTimeout]).toEqual([30_000, 10_000]);
