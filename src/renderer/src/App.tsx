@@ -975,9 +975,13 @@ export function App() {
       setEnvDismissed(clearOnVaultChange);
       refresh();
     });
+    const offAws = window.api.aws.onChanged((c) => {
+      if (c.cause === 'roles') refresh();
+    });
     return () => {
       clearInterval(t);
       offVault();
+      offAws();
     };
   }, [apiReady]);
 

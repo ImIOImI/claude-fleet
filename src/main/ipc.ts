@@ -2881,7 +2881,16 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   // fields escape the fold (privacy contract lives in planUsage.ts).
   ipcMain.handle('observability:planUsage', (_e, opts?: { windowS?: number; at?: number }) => computePlanUsage(opts));
   setPlanUsageHandler((opts) => computePlanUsage(opts));
-  registerAwsRolesIpc(ipcMain, getAwsRolesService());
+  const awsRoles = getAwsRolesService();
+  // Role writes change workspace:list rows (awsRoles, awsEnvMissing).
+  const thenInvalidate = <A extends unknown[]>(fn: (...a: A) => Promise<void>) => (...a: A) =>
+    fn(...a).finally(invalidateWorkspaceList);
+  registerAwsRolesIpc(ipcMain, {
+    ...awsRoles,
+    putRole: thenInvalidate(awsRoles.putRole),
+    deleteRole: thenInvalidate(awsRoles.deleteRole),
+    setWorkspaceRoles: thenInvalidate(awsRoles.setWorkspaceRoles)
+  });
   installAwsCredentials();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
