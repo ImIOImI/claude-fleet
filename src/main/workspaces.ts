@@ -346,6 +346,8 @@ export interface Workspace extends WorkspaceSpec {
   lastKnownState?: 'running' | 'paused' | 'stopped' | 'deleted';
   /** Set by `workspace:list` only: env applied at create/spawn differs from the vault's current resolution. */
   envStale?: boolean;
+  /** Set by `workspace:list` only: has AWS roles, but its container predates AWS_CONFIG_FILE. */
+  awsEnvMissing?: boolean;
 }
 
 /**

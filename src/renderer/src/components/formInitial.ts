@@ -33,6 +33,7 @@ export function workspaceToFormInitial(
     harness: w.harness,
     resources: w.resources,
     mounts: w.mounts,
+    awsRoles: w.kind === 'container' ? w.awsRoles ?? [] : undefined,
     mirror: w.mirror,
     accessibility: w.accessibility,
     inbox: w.inbox,

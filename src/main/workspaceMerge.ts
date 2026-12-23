@@ -69,6 +69,7 @@ export async function mergeWorkspaces(opts: MergeOptions): Promise<Workspace[]> 
       env: m?.env ?? w.env,
       resources: m?.resources,
       mounts: m?.mounts,
+      awsRoles: m?.awsRoles,
       publish: m?.publish,
       mirror: m?.mirror ?? factoryMirror,
       installedLoadouts: m?.installedLoadouts ?? [],

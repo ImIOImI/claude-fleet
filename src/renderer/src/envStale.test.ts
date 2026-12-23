@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction } from './envStale';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptReason } from './envStale';
 
 describe('startAction', () => {
   it('prompts only for a stopped container whose env is stale', () => {
@@ -36,6 +36,26 @@ describe('recreateBanner', () => {
     expect(recreateBanner({ ...c, envStale: false }, none, none)).toBeNull();
     expect(recreateBanner(c, none, new Set(['a']))).toBeNull();
     expect(recreateBanner({ ...c, kind: 'remote' }, none, none)).toBeNull();
+    expect(recreateBanner({ ...c, state: 'stopped' }, none, none)).toBeNull();
+  });
+});
+
+describe('AWS_CONFIG_FILE missing', () => {
+  const none = new Set<string>();
+  const c = { id: 'a', kind: 'container' as const, state: 'running' as const, awsEnvMissing: true };
+
+  it('prompts a stopped container to recreate, with the AWS reason unless the env is also stale', () => {
+    expect(startAction({ ...c, state: 'stopped' })).toBe('prompt');
+    expect(startPromptReason({ awsEnvMissing: true })).toBe('aws');
+    expect(startPromptReason({ awsEnvMissing: true, envStale: true })).toBe('env');
+  });
+
+  it('a live container gets the AWS recreate banner; a stale env or an edit wins; dismiss hides it', () => {
+    expect(recreateBanner(c, none, none)).toBe('aws-container');
+    expect(recreateBanner({ ...c, state: 'paused' }, none, none)).toBe('aws-container');
+    expect(recreateBanner({ ...c, envStale: true }, none, none)).toBe('env-container');
+    expect(recreateBanner(c, new Set(['a']), none)).toBe('edit');
+    expect(recreateBanner(c, none, new Set(['a']))).toBeNull();
     expect(recreateBanner({ ...c, state: 'stopped' }, none, none)).toBeNull();
   });
 });

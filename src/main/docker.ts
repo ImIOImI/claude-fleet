@@ -131,6 +131,16 @@ export async function brokerEndpoint(workspaceId: string): Promise<BrokerEndpoin
   return brokerEndpointFromInfo(workspaceId, info);
 }
 
+/** Whether a container's env sets `key`; null when it can't be inspected. */
+export async function containerEnvHas(containerId: string, key: string): Promise<boolean | null> {
+  try {
+    const info = await docker.getContainer(containerId).inspect();
+    return (info.Config.Env ?? []).some((e) => e.startsWith(`${key}=`));
+  } catch {
+    return null;
+  }
+}
+
 /** Human-readable form of a broker endpoint, for error messages. */
 function describeEndpoint(ep: BrokerEndpoint): string {
   return typeof ep === 'string' ? ep : `tcp ${ep.host}:${ep.port}`;

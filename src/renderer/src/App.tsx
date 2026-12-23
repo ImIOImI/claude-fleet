@@ -27,7 +27,7 @@ import {
   type WorkspaceManifest
 } from './workspaceLifecycle';
 import { contextBarSummary } from './contextBarSource';
-import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction } from './envStale';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptReason } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
@@ -63,6 +63,10 @@ import { InboxChip } from './components/InboxChip';
 import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
+import type { AwsStatus } from '../../preload';
+import { awsSignInFlow } from './awsSignInFlowInstance';
+import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
+import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
 
 /** Outcome of the stale-env start prompt; 'cancelled' = superseded by a newer prompt. */
 type StartOutcome = 'start' | 'recreated' | 'cancelled' | 'failed';
@@ -139,6 +143,8 @@ export interface WorkspaceSummary {
   lastKnownState?: 'running' | 'paused' | 'stopped' | 'deleted';
   /** Vault env changed since the container was created / local sessions spawned. */
   envStale?: boolean;
+  /** Has AWS roles, but the container was created without AWS_CONFIG_FILE. */
+  awsEnvMissing?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;
@@ -169,6 +175,8 @@ export interface WorkspaceSummary {
   resources?: WorkspaceResources;
   /** kind 'container' only: extra host folders bound into the container. */
   mounts?: ExtraMount[];
+  /** kind 'container' only: AWS catalog profile names; index 0 is the default. */
+  awsRoles?: string[];
   /** Local and container only: remote workspaces this one publishes to (main sets `since`). */
   publish?: WorkspacePublish;
   mirror: WorkspaceMirror;
@@ -302,6 +310,21 @@ export function App() {
   useEffect(() => {
     if (!remoteAuth.signedOut) signInFlow.reset();
   }, [remoteAuth.signedOut]);
+  const [awsStatus, setAwsStatus] = useState<AwsStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = (refresh: boolean): Promise<void> =>
+      window.api.aws.status({ refresh }).then((s) => { if (live) setAwsStatus(s); }, () => undefined);
+    const off = window.api.aws.onChanged(() => void load(false));
+    void load(false).then(() => load(true));
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  useEffect(() => {
+    if (awsStatus?.signedIn) awsSignInFlow.reset();
+  }, [awsStatus?.signedIn]);
   // A pushed status is newer than the fetched one. main broadcasts
   // inbox:changed when the Postgres store becomes ready.
   const [storeStatus, setStoreStatus] = useState<StoreStatus | null>(null);
@@ -344,7 +367,7 @@ export function App() {
     [workspaces]
   );
   const [createOpen, setCreateOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<null | 'settings' | 'endpoints' | 'notifications'>(null);
+  const [settingsTab, setSettingsTab] = useState<null | 'settings' | 'endpoints' | 'notifications' | 'account'>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
   // Observability rail collapse, persisted across restarts (pure UI pref —
   // localStorage, not the main-side config.json).
@@ -390,6 +413,7 @@ export function App() {
   const [closeTargetId, setCloseTargetId] = useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
+  const [editFocus, setEditFocus] = useState<'aws' | undefined>(undefined);
   const [renameRemoteId, setRenameRemoteId] = useState<string | null>(null);
   // When the user clicks Clone (Saved-row footer, chip menu, or
   // EditWorkspaceModal), the source spec lands here and the modal
@@ -402,7 +426,7 @@ export function App() {
   const [restartBannerIds, setRestartBannerIds] = useState<Set<string>>(new Set());
   const [envDismissed, setEnvDismissed] = useState<Set<string>>(new Set());
   const [restartSessionsReq, setRestartSessionsReq] = useState<Record<string, number>>({});
-  const [startPrompt, setStartPrompt] = useState<{ name: string; resolve: (c: StartChoice) => void } | null>(null);
+  const [startPrompt, setStartPrompt] = useState<{ name: string; reason: 'env' | 'aws'; resolve: (c: StartChoice) => void } | null>(null);
   const startPromptRef = useRef<{ resolve: (c: StartChoice) => void } | null>(null);
   // Bound each render; lets the stable handleResumeSession reach prepareStart.
   const prepareStartRef = useRef<(w: WorkspaceSummary) => Promise<StartOutcome>>(async () => 'start');
@@ -1259,6 +1283,12 @@ export function App() {
     if (submit.vaultEdits.length) await window.api.vault.applyWorkspaceEdits(id, submit.vaultEdits);
   };
 
+  /** workspace:writeManifest ignores awsRoles; aws:setWorkspaceRoles owns them. */
+  const applyAwsRoles = async (id: string, submit: WorkspaceFormSubmit, before: string[] | undefined): Promise<void> => {
+    if (submit.kind !== 'container' || submit.awsRoles === undefined || sameRoles(before, submit.awsRoles)) return;
+    await window.api.aws.setWorkspaceRoles(id, submit.awsRoles);
+  };
+
   /** Applies the form's vault edits against the minted id, then calls `workspace:create`. */
   const handleCreate = async (
     submit: WorkspaceFormSubmit,
@@ -1300,6 +1330,11 @@ export function App() {
       const manifest = await window.api.workspace.getManifest(id).catch(() => undefined);
       if (manifest === null) await window.api.vault.deleteAllForWorkspace(id).catch(() => undefined);
       throw err;
+    }
+    try {
+      await applyAwsRoles(id, submit, undefined);
+    } catch (err) {
+      pushToast(`${submit.name} was created, but its AWS roles weren't saved: ${String(err)}`, 'AWS roles', 8000, 'error');
     }
     focusWorkspaceWhenWarm(id);
     if (assignRoleOnCreate && kind === 'container') {
@@ -1359,6 +1394,7 @@ export function App() {
       createdAt: Date.now(),
       lastUsedAt: Date.now()
     });
+    await applyAwsRoles(id, submit, workspaces.find((w) => w.id === id)?.awsRoles);
 
     // Resume-time image refresh: if a newer image landed for this stopped
     // container, recreate it so the resume runs the new image (rather than
@@ -1469,6 +1505,7 @@ export function App() {
       createdAt: before.createdAt,
       lastUsedAt: Date.now()
     });
+    await applyAwsRoles(id, submit, before.awsRoles);
 
     const containerEdit = containerLevelChanged(before, submit);
     if (containerEdit && (before.state === 'running' || before.state === 'paused')) {
@@ -1512,6 +1549,7 @@ export function App() {
       vaultEdits: isSummary ? [] : source.vaultEdits,
       resources: source.resources,
       mounts: source.mounts,
+      awsRoles: source.kind === 'container' ? source.awsRoles : undefined,
       mirror: source.mirror
     };
     setCloneSource(clone);
@@ -1561,11 +1599,11 @@ export function App() {
     });
   };
 
-  const askStart = (name: string): Promise<StartChoice> => {
+  const askStart = (name: string, reason: 'env' | 'aws'): Promise<StartChoice> => {
     startPromptRef.current?.resolve(null);
     return new Promise((resolve) => {
       startPromptRef.current = { resolve };
-      setStartPrompt({ name, resolve });
+      setStartPrompt({ name, reason, resolve });
     });
   };
 
@@ -1584,7 +1622,7 @@ export function App() {
   /** Every renderer start path runs this first: a stale stopped container asks. */
   const prepareStart = async (w: WorkspaceSummary): Promise<StartOutcome> => {
     if (startAction(w) !== 'prompt' || !w.containerId) return 'start';
-    const choice = await askStart(w.name);
+    const choice = await askStart(w.name, startPromptReason(w));
     if (choice === 'as-is') return 'start';
     if (choice === 'recreate') return (await restartFromBanner(w.id, w.containerId)) ? 'recreated' : 'failed';
     return 'cancelled';
@@ -1641,7 +1679,8 @@ export function App() {
   const remoteBanner = unreachableBanner(unreachableRemoteNames(workspaces));
   const storeBanner = storeBannerText(storeStatus);
   const signedOutText = signedOutBanner(remoteAuth, workspaces.filter((w) => w.kind === 'remote').length);
-  const hasBanners = backendReady === false || !!remoteBanner || !!storeBanner || !!signedOutText;
+  const awsSignedOutText = awsSignedOutBanner(awsStatus, workspaces);
+  const hasBanners = backendReady === false || !!remoteBanner || !!storeBanner || !!signedOutText || !!awsSignedOutText;
   const selectedRemotePane = selected ? remotePane(selected) : null;
 
   return (
@@ -1667,7 +1706,10 @@ export function App() {
         onNewWorkspace={() => setCreateOpen(true)}
         onOpenSettings={() => setSettingsTab('settings')}
         onCloseWorkspace={(w) => setCloseTargetId(w.id)}
-        onEditWorkspace={(w) => setEditTargetId(w.id)}
+        onEditWorkspace={(w) => {
+          setEditFocus(undefined);
+          setEditTargetId(w.id);
+        }}
         onCloneWorkspace={(w) => openCloneFrom(w)}
         onDeleteWorkspace={(w) => setDeleteTargetId(w.id)}
         onRefresh={refresh}
@@ -1702,6 +1744,7 @@ export function App() {
             </div>
           )}
           {signedOutText && <SignedOutBanner text={signedOutText} />}
+          {awsSignedOutText && <AwsSignedOutBanner text={awsSignedOutText} />}
         </div>
       )}
 
@@ -1904,6 +1947,13 @@ export function App() {
           onKillPort={killServingPort}
           sessionNames={servingSessionNames}
           onFocusSession={focusServingSession}
+          awsStatus={awsStatus}
+          onManageAws={(id) => {
+            setEditFocus('aws');
+            setEditTargetId(id);
+          }}
+          onAwsToast={(m, kind) => pushToast(m, 'AWS', kind === 'error' ? 6000 : 4000, kind)}
+          onAwsChanged={refresh}
         />
       </div>
 
@@ -1957,7 +2007,11 @@ export function App() {
             workspace={target}
             workspaces={workspaces}
             vaultAvailable={vaultAvailable}
-            onClose={() => setEditTargetId(null)}
+            onClose={() => {
+              setEditTargetId(null);
+              setEditFocus(undefined);
+            }}
+            focusSection={editFocus}
             onSave={handleEditSave}
             onClone={async (submit) => openCloneFrom(submit)}
             onDeleted={() => {
@@ -2026,6 +2080,7 @@ export function App() {
       {startPrompt && (
         <EnvStaleStartDialog
           name={startPrompt.name}
+          reason={startPrompt.reason}
           onChoose={(c) => {
             startPrompt.resolve(c);
             startPromptRef.current = null;
