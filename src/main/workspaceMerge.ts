@@ -70,6 +70,7 @@ export async function mergeWorkspaces(opts: MergeOptions): Promise<Workspace[]> 
       resources: m?.resources,
       mounts: m?.mounts,
       awsRoles: m?.awsRoles,
+      githubAccess: m?.githubAccess,
       publish: m?.publish,
       mirror: m?.mirror ?? factoryMirror,
       installedLoadouts: m?.installedLoadouts ?? [],
