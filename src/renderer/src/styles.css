@@ -4007,6 +4007,22 @@ button.switch { padding: 0; cursor: pointer; }
 .aws-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 14px; margin-top: 10px; }
 .aws-settings-grid input { min-width: 0; }
 .aws-settings-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.aws-roles-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.aws-roles-toolbar .settings-section-header { flex: 1; margin: 0; }
+.aws-roles-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--r-md); }
+table.aws-roles-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 12px; }
+.aws-roles-table th { text-align: left; font: 600 10px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); padding: 8px 10px; border-bottom: 1px solid var(--rule); background: var(--bg-1); }
+.aws-roles-table td { padding: 8px 10px; border-bottom: 1px solid var(--rule-soft); color: var(--ink-1); vertical-align: middle; }
+.aws-roles-table tr:last-child td { border-bottom: 0; }
+.aws-role-name { font-family: var(--font-mono); font-weight: 600; color: var(--ink); }
+.aws-role-arn { font-family: var(--font-mono); font-size: 11px; color: var(--ink-2); word-break: break-all; }
+.aws-role-arn b { color: var(--ink-1); font-weight: 400; }
+.aws-role-num { font-variant-numeric: tabular-nums; }
+.aws-role-used.zero { color: var(--ink-3); }
+.aws-role-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.aws-role-edit td { background: var(--bg-1); }
+.aws-role-edit input { width: 100%; box-sizing: border-box; background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 5px 7px; color: var(--ink); font: 11px var(--font-mono); }
+.aws-roles-empty { color: var(--ink-2); text-align: center; }
 
 /* Settings › Vault */
 .vault-tab { display: flex; flex-direction: column; gap: 10px; }

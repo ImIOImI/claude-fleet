@@ -13,8 +13,8 @@ export type {
 } from './inboxTypes';
 import type { AccountStatus, IdentityChange, SignInStart, SignInPoll } from './identityTypes';
 import type { GithubClientIdSetting } from './githubClientId';
-import type { AwsChange, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus } from './awsTypes';
-export type { AwsChange, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus } from './awsTypes';
+import type { AwsChange, AwsRoleUsageView, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus, AwsWorkspaceRoleView } from './awsTypes';
+export type { AwsChange, AwsRoleUsageView, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus, AwsWorkspaceRoleView } from './awsTypes';
 export type { GithubClientIdSetting, GithubClientIdSource } from './githubClientId';
 export type { AccountStatus, AccountIdentity, AccountSso, SignInStart, SignInPoll } from './identityTypes';
 import type { OwnerCostRow, SessionOwner } from './sessionOwner';
@@ -858,6 +858,17 @@ const api = {
     getSettings: (): Promise<AwsSettingsView> => ipcRenderer.invoke('aws:getSettings'),
     /** Validates and saves the sign-in fields; a new start URL or region signs out. */
     putSettings: (s: AwsSignInSettings): Promise<AwsSettingsView> => ipcRenderer.invoke('aws:putSettings', s),
+    /** The role catalog with each role's workspace count. */
+    listRoles: (): Promise<AwsRoleUsageView[]> => ipcRenderer.invoke('aws:listRoles'),
+    /** Add a role, or edit the one named `previousName` (a rename follows into every workspace). Returns the catalog. */
+    putRole: (role: AwsRoleView, previousName?: string | null): Promise<AwsRoleUsageView[]> =>
+      ipcRenderer.invoke('aws:putRole', role, previousName ?? null),
+    /** Refused while any workspace uses the role. Returns the catalog. */
+    deleteRole: (name: string): Promise<AwsRoleUsageView[]> => ipcRenderer.invoke('aws:deleteRole', name),
+    /** A container workspace's roles, in order; the first is the default profile. */
+    setWorkspaceRoles: (workspaceId: string, roles: string[]): Promise<void> =>
+      ipcRenderer.invoke('aws:setWorkspaceRoles', workspaceId, roles),
+    workspaceRoles: (workspaceId: string): Promise<AwsWorkspaceRoleView[]> => ipcRenderer.invoke('aws:workspaceRoles', workspaceId),
     onChanged: (cb: (c: AwsChange) => void): (() => void) => {
       const h = (_e: unknown, c: AwsChange): void => cb(c);
       ipcRenderer.on('aws:changed', h);
