@@ -594,8 +594,9 @@ export class AwsSsoService implements AwsBaseSessionSource {
 
   private async fetchBase(settings: AwsSignInSettings, key: string): Promise<AwsBaseSession> {
     const gen = this.gen;
-    let s = this.usable(await this.loaded(), settings);
-    if (!s) throw new AwsSignInNeededError();
+    let s = await this.loaded();
+    if (!s || !sameSignIn(s.token, settings)) throw new AwsSignInNeededError();
+    // Also clears (and pushes `expired` for) a token that ran out with no refresh token.
     if (this.now() >= s.token.expiresAt - TOKEN_LEAD_MS) s = await this.refresh(s);
     const get = (t: Saved) => this.api.getRoleCredentials(settings.ssoRegion, t.token.accessToken, settings.baseAccountId, settings.basePermissionSet);
     let credentials: AwsCredentials;

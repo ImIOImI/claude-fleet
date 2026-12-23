@@ -101,6 +101,8 @@ import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
 import { readGithubClientId, registerGithubClientIdIpc, type GithubClientIdDeps } from './githubClientIdIpc.js';
 import { registerIdentityIpc } from './identityIpc.js';
+import { registerAwsIpc } from './awsIpc.js';
+import { getAwsSsoService } from './aws/ssoServiceInstance.js';
 import { createRemoteBackend } from './remote.js';
 import type { RecoverVerdict } from './remoteClient.js';
 import { createRemoteAuthMonitor, eventsDisconnect, ssoLink } from './remoteAuth.js';
@@ -2396,6 +2398,17 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     }
   });
   remoteAuthStarted = remoteAuth.start().catch(() => undefined);
+
+  // AWS Identity Center sign-in (aws:*). Tokens stay in the host-only vault scope identity:aws.
+  const awsSso = getAwsSsoService();
+  registerAwsIpc(ipcMain, awsSso);
+  awsSso.startRefresh().catch((err: unknown) => logError({ source: 'main', level: 'warn', type: 'aws-start-refresh', message: err instanceof Error ? err.name : 'unknown' }));
+  awsSso.onChange(({ cause }) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w.isDestroyed() || w.webContents.isDestroyed()) continue;
+      try { w.webContents.send('aws:changed', { cause }); } catch { /* mid-teardown */ }
+    }
+  });
   registerRemoteIpc(ipcMain, {
     backend: remoteBackend,
     accountStatus: () => identity.status(),

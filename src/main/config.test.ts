@@ -59,7 +59,9 @@ const {
   getStoreConfig,
   setStoreChoice,
   configUnreadablePath,
-  getUndeclaredToastAfterSec
+  getUndeclaredToastAfterSec,
+  getAwsSettings,
+  setAwsSignInSettings
 } = await import('./config.js');
 const { ConfigJsonError } = await import('./store/storeConfig.js');
 const { readGithubClientId } = await import('./githubClientIdIpc.js');
@@ -761,5 +763,31 @@ describe('ports.undeclaredToastAfterSec', () => {
     _resetConfigCacheForTests();
     expect(await getUndeclaredToastAfterSec()).toBe(30);
     expect(JSON.parse(await readFile(configPath(), 'utf8')).ports).toEqual({ undeclaredToastAfterSec: 30 });
+  });
+});
+
+describe('aws block', () => {
+  const ROLE = { name: 'tf-plan-dev', roleArn: 'arn:aws:iam::444455556666:role/fleet-ws-plan', region: 'us-east-1', durationSec: 3600 };
+  const FIELDS = { startUrl: 'https://d-1.awsapps.com/start', ssoRegion: 'us-east-1', baseAccountId: '111122223333', basePermissionSet: 'Base' };
+
+  it('is null when absent', async () => {
+    expect(await getAwsSettings()).toBeNull();
+  });
+
+  it('writing the sign-in fields keeps roles and other keys', async () => {
+    await writeFile(configPath(), JSON.stringify({ fleetRoot: '/r', aws: { ...FIELDS, basePermissionSet: 'Old', roles: [ROLE, { name: 1 }] } }));
+    await setAwsSignInSettings(FIELDS);
+    const disk = JSON.parse(await readFile(configPath(), 'utf8'));
+    expect(disk.fleetRoot).toBe('/r');
+    expect(disk.aws).toEqual({ ...FIELDS, roles: [ROLE] });
+    _resetConfigCacheForTests();
+    expect(await getAwsSettings()).toEqual({ ...FIELDS, roles: [ROLE] });
+  });
+
+  it('survives an unrelated write', async () => {
+    await setAwsSignInSettings(FIELDS);
+    await setKeepRunningInTray(true);
+    _resetConfigCacheForTests();
+    expect(await getAwsSettings()).toEqual({ ...FIELDS, roles: [] });
   });
 });

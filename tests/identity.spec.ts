@@ -18,7 +18,7 @@ test('Settings › Account offers GitHub sign-in when a client id is set', async
     await expect(field).toHaveValue('Iv1.e2eplaceholder');
     await expect(field).toHaveAttribute('readonly', '');
     await expect(tab.locator('.client-id-override')).toContainText('CLAUDE_FLEET_GITHUB_CLIENT_ID');
-    await expect(tab.getByRole('button', { name: 'Save' })).toHaveCount(0);
+    await expect(tab.locator('.client-id-block').getByRole('button', { name: 'Save' })).toHaveCount(0);
   } finally {
     await app.close();
   }

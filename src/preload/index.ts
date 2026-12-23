@@ -13,6 +13,8 @@ export type {
 } from './inboxTypes';
 import type { AccountStatus, IdentityChange, SignInStart, SignInPoll } from './identityTypes';
 import type { GithubClientIdSetting } from './githubClientId';
+import type { AwsChange, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus } from './awsTypes';
+export type { AwsChange, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus } from './awsTypes';
 export type { GithubClientIdSetting, GithubClientIdSource } from './githubClientId';
 export type { AccountStatus, AccountIdentity, AccountSso, SignInStart, SignInPoll } from './identityTypes';
 import type { OwnerCostRow, SessionOwner } from './sessionOwner';
@@ -841,6 +843,25 @@ const api = {
       const h = (_e: unknown, c: IdentityChange): void => cb(c);
       ipcRenderer.on('identity:changed', h);
       return () => ipcRenderer.removeListener('identity:changed', h);
+    }
+  },
+  aws: {
+    /** AWS IAM Identity Center sign-in (never a token or credential). `refresh` checks the session with AWS. */
+    status: (opts?: { refresh?: boolean }): Promise<AwsStatus> => ipcRenderer.invoke('aws:status', { refresh: opts?.refresh === true }),
+    /** Start the device flow. Rejects with `not-configured: …` until the sign-in settings are set. */
+    signInStart: (): Promise<AwsSignInStart> => ipcRenderer.invoke('aws:signInStart'),
+    /** One poll step; await it, then call again after `intervalMs` while `pending`. */
+    signInPoll: (): Promise<AwsSignInPoll> => ipcRenderer.invoke('aws:signInPoll'),
+    signInCancel: (): Promise<void> => ipcRenderer.invoke('aws:signInCancel'),
+    /** Forget the AWS sign-in on this computer. */
+    signOut: (): Promise<void> => ipcRenderer.invoke('aws:signOut'),
+    getSettings: (): Promise<AwsSettingsView> => ipcRenderer.invoke('aws:getSettings'),
+    /** Validates and saves the sign-in fields; a new start URL or region signs out. */
+    putSettings: (s: AwsSignInSettings): Promise<AwsSettingsView> => ipcRenderer.invoke('aws:putSettings', s),
+    onChanged: (cb: (c: AwsChange) => void): (() => void) => {
+      const h = (_e: unknown, c: AwsChange): void => cb(c);
+      ipcRenderer.on('aws:changed', h);
+      return () => ipcRenderer.removeListener('aws:changed', h);
     }
   },
   store: {

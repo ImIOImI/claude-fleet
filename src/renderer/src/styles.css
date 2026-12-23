@@ -4000,6 +4000,13 @@ button.switch { padding: 0; cursor: pointer; }
 .device-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .device-actions a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .account-notice { color: var(--warn); }
+.aws-avatar { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r-md); background: color-mix(in oklch, var(--warn) 18%, var(--bg-2)); color: var(--warn); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
+.account-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
+.account-meta { color: var(--ink-2); font-size: 11px; margin-top: 3px; font-family: var(--font-mono); }
+.aws-account .account-card { flex-wrap: wrap; }
+.aws-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 14px; margin-top: 10px; }
+.aws-settings-grid input { min-width: 0; }
+.aws-settings-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 
 /* Settings › Vault */
 .vault-tab { display: flex; flex-direction: column; gap: 10px; }
