@@ -1237,6 +1237,16 @@ describe('fleet/awsCredentials', () => {
     expect(assumeRole).not.toHaveBeenCalled();
   });
 
+  it('drops a notification without calling the handler', async () => {
+    const seen = vi.fn(async () => ({ Version: 1 }));
+    setAwsCredentialsHandler(seen);
+    const out: string[] = [];
+    dispatchLineForTests(JSON.stringify({ jsonrpc: '2.0', method: 'fleet/awsCredentials', params: { profile: 'p' } }), { write: (x: string) => { out.push(x); return true; } }, WS_A);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).not.toHaveBeenCalled();
+    expect(out).toEqual([]);
+  });
+
   it('uses the helper method name', async () => {
     const { AWS_CREDENTIALS_METHOD: helperMethod } = await import('./aws/credHelperScript.js');
     expect(AWS_CREDENTIALS_METHOD).toBe(helperMethod);

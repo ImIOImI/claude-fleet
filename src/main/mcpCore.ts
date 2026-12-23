@@ -508,6 +508,9 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
   const { id, method, params } = msg;
   // Notifications (no id) get no reply — e.g. notifications/initialized.
   const isNotification = id === undefined || id === null;
+  // Credentials never go through MCP routing, so they can't reach tools/list or a transcript.
+  const aws = method === AWS_CREDENTIALS_METHOD;
+  if (aws && isNotification) return;
   const busy = inFlight.get(sock) ?? 0;
   if (busy >= MAX_IN_FLIGHT_PER_CONNECTION) {
     if (!isNotification) {
@@ -538,12 +541,6 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
   // handleMethod may return a Promise (the committee_* tools call async backend
   // effects); Promise.resolve() funnels both sync throws and async rejections
   // through the single .catch below.
-  // Credentials never go through MCP routing, so they can't reach tools/list or a transcript.
-  const aws = method === AWS_CREDENTIALS_METHOD;
-  if (aws && isNotification) {
-    inFlight.set(sock, (inFlight.get(sock) ?? 1) - 1);
-    return;
-  }
   Promise.resolve()
     .then(() => (aws ? awsCredentials(params ?? {}, callerId) : handleMethod(method ?? '', params ?? {}, callerId)))
     .then((result) => {
