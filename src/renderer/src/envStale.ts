@@ -1,23 +1,34 @@
 // Recreate prompts for a workspace whose vault env changed after its
-// container was created / its local sessions spawned (`envStale`).
+// container was created / its local sessions spawned (`envStale`), or whose
+// container predates AWS_CONFIG_FILE while it has AWS roles (`awsEnvMissing`).
 
 type Kind = 'container' | 'local' | 'remote';
 type State = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
-export function startAction(w: { kind: Kind; state: State; envStale?: boolean }): 'start' | 'prompt' {
-  return w.kind === 'container' && w.state === 'stopped' && w.envStale === true ? 'prompt' : 'start';
+type StaleFlags = { envStale?: boolean; awsEnvMissing?: boolean };
+
+export function startAction(w: { kind: Kind; state: State } & StaleFlags): 'start' | 'prompt' {
+  return w.kind === 'container' && w.state === 'stopped' && (w.envStale === true || w.awsEnvMissing === true) ? 'prompt' : 'start';
 }
 
-export type RecreateBanner = 'edit' | 'env-container' | 'env-local';
+/** Why a stopped container's start asks first; the vault reason wins. */
+export function startPromptReason(w: StaleFlags): 'env' | 'aws' {
+  return w.envStale ? 'env' : 'aws';
+}
+
+export type RecreateBanner = 'edit' | 'env-container' | 'env-local' | 'aws-container';
 
 export function recreateBanner(
-  w: { id: string; kind: Kind; state: State; envStale?: boolean },
+  w: { id: string; kind: Kind; state: State } & StaleFlags,
   editPending: ReadonlySet<string>,
   envDismissed: ReadonlySet<string>
 ): RecreateBanner | null {
   if (editPending.has(w.id)) return 'edit';
-  if (!w.envStale || envDismissed.has(w.id)) return null;
-  if (w.kind === 'container' && (w.state === 'running' || w.state === 'paused')) return 'env-container';
+  if (envDismissed.has(w.id)) return null;
+  const liveContainer = w.kind === 'container' && (w.state === 'running' || w.state === 'paused');
+  if (liveContainer && !w.envStale && w.awsEnvMissing) return 'aws-container';
+  if (!w.envStale) return null;
+  if (liveContainer) return 'env-container';
   if (w.kind === 'local' && w.state === 'running') return 'env-local';
   return null;
 }

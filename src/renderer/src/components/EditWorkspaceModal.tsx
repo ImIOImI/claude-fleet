@@ -35,7 +35,9 @@ interface Props {
   /** Workspace was deleted — caller refreshes + closes. */
   onDeleted: () => void;
   /** Open Settings modal on a specific tab (e.g. deep-link to Model Endpoints). */
-  onOpenSettings?: (tab: 'endpoints') => void;
+  onOpenSettings?: (tab: 'endpoints' | 'account') => void;
+  /** Scroll the form to a section on open (the rail's AWS Manage…). */
+  focusSection?: 'aws';
 }
 
 export function EditWorkspaceModal({
@@ -46,7 +48,8 @@ export function EditWorkspaceModal({
   onSave,
   onClone,
   onDeleted,
-  onOpenSettings
+  onOpenSettings,
+  focusSection
 }: Props) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
@@ -101,6 +104,7 @@ export function EditWorkspaceModal({
             onClone={handleClone}
             onDelete={handleDeleteRequest}
             onOpenSettings={onOpenSettings}
+            focusSection={focusSection}
           />
         </div>
       </div>

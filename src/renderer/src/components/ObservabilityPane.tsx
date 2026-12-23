@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import type { WorkspaceObservabilitySummary, UsageBudget, ServingPort } from '../../../preload';
+import type { WorkspaceObservabilitySummary, UsageBudget, ServingPort, AwsStatus } from '../../../preload';
+import { AwsSection } from './AwsSection';
+import { hasAwsRoles } from '../awsWorkspaceView';
 import { colorFor, type WorkspaceSummary } from '../App';
 import { PortsSection } from './PortsSection';
 import { OwnerCostSection } from './OwnerCostSection';
@@ -51,6 +53,11 @@ interface Props {
   /** wsId → brokerSessionId → tab name, for Serving-row session chips. */
   sessionNames: Record<string, Record<string, string>>;
   onFocusSession: (workspaceId: string, brokerSessionId: string) => void;
+  awsStatus: AwsStatus | null;
+  /** Open the workspace's edit form at AWS roles. */
+  onManageAws: (workspaceId: string) => void;
+  onAwsToast: (message: string, kind: 'ok' | 'error') => void;
+  onAwsChanged: () => void;
 }
 
 type Scope = 'workspace' | 'fleet';
@@ -74,7 +81,11 @@ export function ObservabilityPane({
   onOpenPort,
   onKillPort,
   sessionNames,
-  onFocusSession
+  onFocusSession,
+  awsStatus,
+  onManageAws,
+  onAwsToast,
+  onAwsChanged
 }: Props) {
   const [scope, setScope] = useState<Scope>('workspace');
   // Session-graph metric (cost vs tokens). A pure UI preference, persisted to
@@ -171,6 +182,17 @@ export function ObservabilityPane({
               />
             )}
             {workspace && <WorkspaceBlock workspace={workspace} sharedDir={sharedDir} />}
+            {workspace && hasAwsRoles(workspace) && (
+              <AwsSection
+                workspaceId={workspace.id}
+                workspaceName={workspace.name}
+                assigned={workspace.awsRoles ?? []}
+                status={awsStatus}
+                onManage={() => onManageAws(workspace.id)}
+                onToast={onAwsToast}
+                onChanged={onAwsChanged}
+              />
+            )}
           </div>
         )}
       </div>

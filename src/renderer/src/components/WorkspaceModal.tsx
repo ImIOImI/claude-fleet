@@ -44,7 +44,7 @@ interface Props {
    */
   initialNewTabValues?: Partial<WorkspaceFormSubmit & { id: string }> | null;
   /** Open Settings modal on a specific tab (e.g. deep-link to Model Endpoints). */
-  onOpenSettings?: (tab: 'endpoints') => void;
+  onOpenSettings?: (tab: 'endpoints' | 'account') => void;
   /** A remote workspace was bookmarked from the New tab. */
   onRemoteAdded?: (id: string) => void;
 }

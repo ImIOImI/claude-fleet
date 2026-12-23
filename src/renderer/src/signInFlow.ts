@@ -1,6 +1,7 @@
-// One device-flow sign-in shared by the signed-out banner and every remote tab card (D173).
-// Main keeps one pending flow, so a start in Settings → Account replaces this one.
-import type { SignInPoll, SignInStart } from '../../preload/identityTypes';
+// One device-flow sign-in per provider, shared by its banner and inline prompts
+// (GitHub: D173; AWS: the rail's AWS section). Main keeps one pending flow per
+// provider, so a start in Settings → Account replaces this one.
+import type { SignInStart } from '../../preload/identityTypes';
 import { driveSignIn, parseIdentityError, type SignInRun } from './accountView';
 
 export type SignInFlowState =
@@ -9,9 +10,12 @@ export type SignInFlowState =
   | { phase: 'waiting'; userCode: string; verificationUri: string; expiresAt: number }
   | { phase: 'error'; message: string };
 
+type PollStep = { state: 'pending'; intervalMs: number } | { state: 'done'; status: unknown } | { state: 'error'; message: string };
+
 export interface SignInFlowApi {
-  start(): Promise<SignInStart>;
-  poll(): Promise<SignInPoll>;
+  /** `verificationUriComplete` (AWS) is the sign-in page with the code filled in. */
+  start(): Promise<SignInStart & { verificationUriComplete?: string | null }>;
+  poll(): Promise<PollStep>;
   cancel(): Promise<void>;
   now(): number;
   setTimer(fn: () => void, ms: number): unknown;
@@ -53,7 +57,7 @@ export function createSignInFlow(api: SignInFlowApi): SignInFlow {
       if (state.phase === 'starting' || state.phase === 'waiting') return;
       const my = ++gen;
       set({ phase: 'starting' });
-      let f: SignInStart;
+      let f: SignInStart & { verificationUriComplete?: string | null };
       try {
         f = await api.start();
       } catch (e) {
@@ -63,8 +67,8 @@ export function createSignInFlow(api: SignInFlowApi): SignInFlow {
       if (my !== gen) return;
       const r: SignInRun & { wake: () => void } = { cancelled: false, wake: () => undefined };
       run = r;
-      set({ phase: 'waiting', userCode: f.userCode, verificationUri: f.verificationUri, expiresAt: f.expiresAt });
-      const outcome = await driveSignIn(
+      set({ phase: 'waiting', userCode: f.userCode, verificationUri: f.verificationUriComplete ?? f.verificationUri, expiresAt: f.expiresAt });
+      const outcome = await driveSignIn<unknown>(
         f,
         {
           now: api.now,

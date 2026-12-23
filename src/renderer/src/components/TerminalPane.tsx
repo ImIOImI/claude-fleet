@@ -841,6 +841,11 @@ export function TerminalPane({
           <span className="restart-banner-text">
             {restartBanner === 'edit' ? (
               'Recreate to apply these changes.'
+            ) : restartBanner === 'aws-container' ? (
+              <>
+                <strong>Recreate to use AWS roles</strong>
+                <span className="restart-banner-note">This container was created before AWS roles. Rebuilds the container; /workspace, /shared and .claude are kept.</span>
+              </>
             ) : (
               <>
                 <strong>Vault env changed</strong>

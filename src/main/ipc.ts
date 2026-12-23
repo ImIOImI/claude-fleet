@@ -98,6 +98,7 @@ import { registerAwsRolesIpc } from './awsRolesIpc.js';
 import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
+import { createAwsEnvProbe } from './awsEnvMissing.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
@@ -721,6 +722,10 @@ async function listAllWorkspaces(): Promise<Workspace[]> {
 export function invalidateWorkspaceList(): void {
   workspaceListCache.invalidate();
 }
+
+const withAwsEnvMissing = createAwsEnvProbe((containerId) =>
+  MOCK_MODE ? Promise.resolve(true) : realDocker.containerEnvHas(containerId, 'AWS_CONFIG_FILE')
+);
 
 const envStaleDeps = {
   applied: readEnvApplied,
@@ -1420,7 +1425,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       all.filter((w) => w.state === 'running' && w.kind === 'container').map((w) => w.id)
     );
     mockPorts?.reconcile(all.filter((w) => w.state === 'running').map((w) => w.id));
-    return withEnvStale(all, envStaleDeps);
+    return withAwsEnvMissing(await withEnvStale(all, envStaleDeps));
   });
 
   ipcMain.handle(
@@ -2876,7 +2881,16 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   // fields escape the fold (privacy contract lives in planUsage.ts).
   ipcMain.handle('observability:planUsage', (_e, opts?: { windowS?: number; at?: number }) => computePlanUsage(opts));
   setPlanUsageHandler((opts) => computePlanUsage(opts));
-  registerAwsRolesIpc(ipcMain, getAwsRolesService());
+  const awsRoles = getAwsRolesService();
+  // Role writes change workspace:list rows (awsRoles, awsEnvMissing).
+  const thenInvalidate = <A extends unknown[]>(fn: (...a: A) => Promise<void>) => (...a: A) =>
+    fn(...a).finally(invalidateWorkspaceList);
+  registerAwsRolesIpc(ipcMain, {
+    ...awsRoles,
+    putRole: thenInvalidate(awsRoles.putRole),
+    deleteRole: thenInvalidate(awsRoles.deleteRole),
+    setWorkspaceRoles: thenInvalidate(awsRoles.setWorkspaceRoles)
+  });
   installAwsCredentials();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();

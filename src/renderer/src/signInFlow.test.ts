@@ -4,7 +4,7 @@ import { createSignInFlow, type SignInFlowApi, type SignInFlowState } from './si
 
 const START = { userCode: 'ABCD-1234', verificationUri: 'https://github.com/login/device', expiresAt: 900_000, intervalMs: 5 };
 
-function rig(polls: Array<SignInPoll | Error>, start: () => Promise<typeof START> = async () => START) {
+function rig(polls: Array<SignInPoll | Error>, start: () => Promise<typeof START & { verificationUriComplete?: string | null }> = async () => START) {
   const api: SignInFlowApi = {
     start: vi.fn(start),
     poll: vi.fn(async () => {
@@ -31,6 +31,15 @@ describe('signInFlow (D173)', () => {
     expect(r.states()).toEqual(['starting', 'waiting', 'idle']);
     expect(r.snaps[1]).toEqual({ phase: 'waiting', userCode: 'ABCD-1234', verificationUri: 'https://github.com/login/device', expiresAt: 900_000 });
     expect(JSON.stringify(r.snaps)).not.toMatch(/token/i);
+  });
+
+  it('links the prefilled sign-in page when the provider returns one (AWS)', async () => {
+    const r = rig([{ state: 'pending', intervalMs: 5 }, { state: 'done', status: {} as AccountStatus }], async () => ({
+      ...START,
+      verificationUriComplete: 'https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-1234'
+    }));
+    await r.flow.start();
+    expect(r.snaps[1]).toMatchObject({ phase: 'waiting', verificationUri: 'https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-1234' });
   });
 
   it('a cancel while main is still starting the flow never shows its code', async () => {

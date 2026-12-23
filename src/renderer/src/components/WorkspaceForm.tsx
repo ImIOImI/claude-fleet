@@ -8,7 +8,9 @@
 // place).
 
 import type { ReactNode } from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AwsRolesPicker } from './AwsRolesPicker';
+import { formAwsRoles } from '../awsWorkspaceView';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
 import type {
   AuthMode,
@@ -94,6 +96,8 @@ export interface WorkspaceFormSubmit {
   resources?: WorkspaceResources;
   /** Container kind only: extra host folders bound into the container. */
   mounts?: ExtraMount[];
+  /** Container kind only: AWS catalog profile names, default first. Saved via aws:setWorkspaceRoles, not the manifest write. */
+  awsRoles?: string[];
   /** Durable-transcript-mirror defaults for this workspace. */
   mirror: WorkspaceMirror;
   /**
@@ -181,9 +185,11 @@ interface Props {
   extraFooterLeft?: ReactNode;
   /** Opens the app Settings modal on a tab — used by "＋ Add endpoint…" and
    *  the endpoint auth note's "edit" link. Threaded from App.tsx. */
-  onOpenSettings?: (tab: 'endpoints') => void;
+  onOpenSettings?: (tab: 'endpoints' | 'account') => void;
   /** Create mode: offers the Remote kind; called with the bookmarked workspace id. */
   onRemoteAdded?: (id: string) => void;
+  /** Scroll to a section on open. */
+  focusSection?: 'aws';
 }
 
 export function WorkspaceForm({
@@ -200,7 +206,8 @@ export function WorkspaceForm({
   primaryLabel: primaryLabelOverride,
   extraFooterLeft,
   onOpenSettings,
-  onRemoteAdded
+  onRemoteAdded,
+  focusSection
 }: Props) {
   const [remoteMode, setRemoteMode] = useState(false);
   const [name, setName] = useState(initial?.name ?? '');
@@ -229,6 +236,12 @@ export function WorkspaceForm({
   );
   const [resourcesOpen, setResourcesOpen] = useState(false);
 
+  const [awsRolesOpened] = useState<string[]>(() => initial?.awsRoles ?? []);
+  const [awsRoles, setAwsRoles] = useState<string[]>(awsRolesOpened);
+  const awsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
+  }, [focusSection]);
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
   const [mountsOpen, setMountsOpen] = useState(false);
   const mountErrors = mountRowErrors(mountRows);
@@ -499,6 +512,7 @@ export function WorkspaceForm({
       copyVaultFrom: isRemote ? undefined : initial?.copyVaultFrom,
       resources,
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
+      awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,
@@ -538,7 +552,8 @@ export function WorkspaceForm({
     setStatus(null);
     setError(null);
     try {
-      await onClone(payload);
+      // A clone is a create: it carries the full role list, changed or not.
+      await onClone(kind === 'container' && !isRemote ? { ...payload, awsRoles } : payload);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -1070,6 +1085,17 @@ export function WorkspaceForm({
           cloneFrom={initial?.id ? undefined : initial?.copyVaultFrom}
           onResolvedKeysChange={setResolvedKeys}
         />
+      )}
+
+      {kind === 'container' && !isRemote && (
+        <div ref={awsRef}>
+          <AwsRolesPicker
+            value={awsRoles}
+            onChange={setAwsRoles}
+            disabled={busy}
+            onOpenSettings={onOpenSettings ? () => onOpenSettings('account') : undefined}
+          />
+        </div>
       )}
 
       {kind === 'container' && (
