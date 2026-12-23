@@ -28,6 +28,7 @@ import { normalizeCaptureSettings, type CaptureSettings } from '../preload/captu
 import { normalizeHostUrl, safeLogin } from './remoteUrl.js';
 import { sanitizeMounts, type ExtraMount } from '../preload/extraMounts.js';
 import { sanitizeAwsRoleNames } from './aws/catalog.js';
+import { withAwsRolesLock } from './awsRoles.js';
 
 export type WorkspaceState = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
@@ -470,7 +471,21 @@ export function manifestInvariant(spec: WorkspaceSpec): string | null {
   return null;
 }
 
-export async function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
+/** Writes `spec` but keeps the on-disk `awsRoles`: a writer holding an older read must not
+ *  restore a removed or renamed role. Only the aws:* role service changes them. */
+export function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
+  return withAwsRolesLock(async () => {
+    const onDisk = spec.kind === 'container' ? (await readWorkspaceManifest(spec.id))?.awsRoles : undefined;
+    await writeManifestFile({ ...spec, awsRoles: onDisk });
+  });
+}
+
+/** Writes `spec` including its `awsRoles`. Caller holds withAwsRolesLock. */
+export function writeWorkspaceManifestAwsRoles(spec: WorkspaceSpec): Promise<void> {
+  return writeManifestFile(spec);
+}
+
+async function writeManifestFile(spec: WorkspaceSpec): Promise<void> {
   // Every manifest write funnels through here — create, edit,
   // touchWorkspaceUsed, migration — which makes it the one place a violation
   // can't slip past, whichever caller produced it. The stack is the point:

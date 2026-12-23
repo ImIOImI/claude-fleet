@@ -111,6 +111,8 @@ export class AwsCredBroker {
   private readonly cache = new Map<string, AwsCredentials>();
   private readonly inFlight = new Map<string, Promise<AwsCredentials>>();
   private readonly usage = new Map<string, ProfileUsage>();
+  /** Bumped by forget(): an AssumeRole that started before it must not refill the cache. */
+  private epoch = 0;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -154,14 +156,18 @@ export class AwsCredBroker {
         creds = hit;
         outcome = 'cached';
       } else {
+        const epoch = this.epoch;
         let p = this.inFlight.get(key);
         outcome = p ? 'cached' : 'issued';
         if (!p) {
-          p = this.assume(role, ws, base, catalog.basePermissionSet).finally(() => this.inFlight.delete(key));
+          const started = this.assume(role, ws, base, catalog.basePermissionSet).finally(() => {
+            if (this.inFlight.get(key) === started) this.inFlight.delete(key);
+          });
+          p = started;
           this.inFlight.set(key, p);
         }
         creds = await p;
-        this.cache.set(key, creds);
+        if (epoch === this.epoch) this.cache.set(key, creds);
       }
       this.usage.set(`${callerId}\0${profile}`, { lastUsedAt: this.now(), credsExpireAt: creds.expiration });
       this.log({ workspaceId: callerId, profile, outcome, expiresAt: creds.expiration });
@@ -232,7 +238,8 @@ export class AwsCredBroker {
 
   /** Drop cached credentials: everything (sign-out) or one workspace (removed). */
   forget(workspaceId?: string): void {
-    for (const map of [this.cache, this.usage] as Map<string, unknown>[]) {
+    this.epoch++;
+    for (const map of [this.cache, this.usage, this.inFlight] as Map<string, unknown>[]) {
       for (const k of [...map.keys()]) if (workspaceId === undefined || k.startsWith(`${workspaceId}\0`)) map.delete(k);
     }
   }

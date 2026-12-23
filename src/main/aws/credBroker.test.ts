@@ -275,3 +275,19 @@ it('reports only the AWS error name, never its message text', async () => {
   expect(msg).toBe('claude-fleet: AWS error for role "plan": SignatureDoesNotMatch.');
   expect(JSON.stringify(h.logs)).not.toContain(BASE_SECRET);
 });
+
+it('an AssumeRole in flight across forget() does not refill the cache', async () => {
+  let release!: () => void;
+  h.assume.mockImplementationOnce(async (input: AssumeRoleInput) => {
+    await new Promise<void>((r) => (release = r));
+    return { accessKeyId: 'AKIASTALE', secretAccessKey: SECRET, sessionToken: TOKEN, expiration: h.clock.t + input.durationSeconds * 1000 };
+  });
+  const first = h.broker.credentials('W1', { profile: 'plan' });
+  await vi.waitFor(() => expect(h.assume).toHaveBeenCalledTimes(1));
+  h.broker.forget();
+  const second = h.broker.credentials('W1', { profile: 'plan' });
+  release();
+  expect((await first).AccessKeyId).toBe('AKIASTALE');
+  expect((await second).AccessKeyId).not.toBe('AKIASTALE');
+  expect((await h.broker.credentials('W1', { profile: 'plan' })).AccessKeyId).not.toBe('AKIASTALE');
+});

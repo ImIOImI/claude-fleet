@@ -95,7 +95,6 @@ import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerAwsRolesIpc } from './awsRolesIpc.js';
-import { withAwsRolesLock } from './awsRoles.js';
 import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
@@ -1511,8 +1510,6 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         env: manifestEnvOnWrite(await vault.isMigrated(), prior?.env),
         resources: input.resources,
         mounts,
-        // Recreating a deleted container workspace keeps its AWS roles.
-        awsRoles: kind === 'container' ? prior?.awsRoles : undefined,
         mirror: input.mirror ?? FACTORY_MIRROR,
         knowledgeCapture,
         // Recreating a deleted workspace keeps its opt-in; the renderer can't set it here.
@@ -1783,22 +1780,17 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // incoming spec — even set to undefined, e.g. clearing `accessibility` by
       // toggling reachability off — is authoritative and overrides existing.
       const beforeCapture = effectiveCaptureSettings(existing);
-      const envOnWrite = manifestEnvOnWrite(await vault.isMigrated(), existing?.env);
-      // awsRoles is written only by aws:setWorkspaceRoles and catalog renames; re-read under their lock.
-      await withAwsRolesLock(async () =>
-        writeWorkspaceManifest({
-          ...(existing ?? {}),
-          ...spec,
-          workspaceRoot,
-          launcher: incomingLauncher,
-          mounts,
-          publish,
-          harness: sanitizeHarness(spec.harness, spec),
-          env: envOnWrite,
-          awsRoles: (await readWorkspaceManifest(spec.id))?.awsRoles,
-          remote: undefined
-        })
-      );
+      await writeWorkspaceManifest({
+        ...(existing ?? {}),
+        ...spec,
+        workspaceRoot,
+        launcher: incomingLauncher,
+        mounts,
+        publish,
+        harness: sanitizeHarness(spec.harness, spec),
+        env: manifestEnvOnWrite(await vault.isMigrated(), existing?.env),
+        remote: undefined
+      });
       for (const id of existing?.publish?.to ?? []) if (!publish?.to.includes(id)) await deletePublishCursor(spec.id, id);
       publisher?.bump(spec.id);
       // #483 §5a: a form edit of the capture settings is logged (actor 'user')

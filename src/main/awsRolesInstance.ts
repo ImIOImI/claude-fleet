@@ -3,7 +3,7 @@
 
 import { app, BrowserWindow } from 'electron';
 import { getAwsRoles, getAwsSettings, setAwsRoles } from './config.js';
-import { listWorkspaceManifests, readWorkspaceManifest, writeWorkspaceManifest } from './workspaces.js';
+import { listWorkspaceManifests, readWorkspaceManifest, writeWorkspaceManifestAwsRoles } from './workspaces.js';
 import { writeAwsFiles } from './aws/configWriter.js';
 import { AwsCredBroker } from './aws/credBroker.js';
 import { createStsAssumeRole } from './aws/stsAssumeRole.js';
@@ -64,7 +64,7 @@ export function getAwsRolesService(): AwsRoles {
     setRoles: setAwsRoles,
     listManifests: listWorkspaceManifests,
     readManifest: readWorkspaceManifest,
-    writeManifest: writeWorkspaceManifest,
+    writeManifest: writeWorkspaceManifestAwsRoles,
     writeFiles: (id, entries) => writeAwsFiles(mcpWorkspaceSocketDir(app.getPath('userData'), id), entries, { tcpPort: MCP_TCP_PORT }),
     profileUsage: (id, p) => getAwsCredBroker().profileUsage(id, p),
     onChanged: () => broadcast({ cause: 'roles' })
