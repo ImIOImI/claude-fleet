@@ -139,6 +139,7 @@ describe('a successful request', () => {
   it('coalesces concurrent misses for one key', async () => {
     const outs = await Promise.all([1, 2, 3].map(() => h.broker.credentials('W1', { profile: 'plan' })));
     expect(h.assume).toHaveBeenCalledTimes(1);
+    expect(h.logs.filter((l) => l.outcome === 'issued')).toHaveLength(1);
     expect(new Set(outs.map((o) => o.AccessKeyId))).toEqual(new Set(['AKIA1']));
   });
 
@@ -174,9 +175,17 @@ describe('refusals', () => {
   });
 
   it('refuses a malformed profile without echoing it unbounded', async () => {
-    const msg = await refusal(h.broker.credentials('W1', { profile: 'a b\nc' }));
-    expect(msg).toMatch(/isn't assigned/);
+    expect(await refusal(h.broker.credentials('W1', { profile: 'a b\nc' }))).toBe(msgNotAssigned('a?b?c'));
+    expect(await refusal(h.broker.credentials('W1', { profile: 'x'.repeat(500) }))).toBe(msgNotAssigned('x'.repeat(64)));
     expect(await refusal(h.broker.credentials('W1', {}))).toBe(msgNotAssigned(''));
+    expect(h.logs.every((l) => l.profile.length <= 64 && !l.profile.includes('\n'))).toBe(true);
+  });
+
+  it('shows a base-session AwsSsoError by its safe message', async () => {
+    const e = new Error("Couldn't reach AWS. (TimeoutError)");
+    e.name = 'AwsSsoError';
+    h.base.mockRejectedValueOnce(e);
+    expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe("claude-fleet: AWS sign-in error: Couldn't reach AWS. (TimeoutError)");
   });
 
   it('refuses a role removed from the workspace while its credentials are cached', async () => {

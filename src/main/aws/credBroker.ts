@@ -122,9 +122,11 @@ export class AwsCredBroker {
   /** `callerId` is the listener's workspace; `params` is the untrusted request body. */
   async credentials(callerId: string, params: unknown): Promise<CredentialProcessOutput> {
     const raw = (params as { profile?: unknown } | null)?.profile;
-    const profile = typeof raw === 'string' ? raw : '';
+    const valid = typeof raw === 'string' && PROFILE_RE.test(raw);
+    // An invalid profile is echoed into the refusal and the log, so bound and clean it first.
+    const profile = valid ? raw : String(raw ?? '').replace(/[^\w.-]/g, '?').slice(0, 64);
     try {
-      if (!PROFILE_RE.test(profile)) throw new AwsCredError(msgNotAssigned(profile.slice(0, 64)));
+      if (!valid) throw new AwsCredError(msgNotAssigned(profile));
       const ws = await this.deps.readWorkspace(callerId);
       if (!ws || ws.kind !== 'container') throw new AwsCredError(MSG_NOT_CONTAINER);
       if (!ws.awsRoles?.includes(profile)) throw new AwsCredError(msgNotAssigned(profile));
@@ -153,13 +155,13 @@ export class AwsCredBroker {
         outcome = 'cached';
       } else {
         let p = this.inFlight.get(key);
+        outcome = p ? 'cached' : 'issued';
         if (!p) {
           p = this.assume(role, ws, base, catalog.basePermissionSet).finally(() => this.inFlight.delete(key));
           this.inFlight.set(key, p);
         }
         creds = await p;
         this.cache.set(key, creds);
-        outcome = 'issued';
       }
       this.usage.set(`${callerId}\0${profile}`, { lastUsedAt: this.now(), credsExpireAt: creds.expiration });
       this.log({ workspaceId: callerId, profile, outcome, expiresAt: creds.expiration });
@@ -177,6 +179,10 @@ export class AwsCredBroker {
       }
       const code = errorCode(err);
       this.log({ workspaceId: callerId, profile, outcome: 'error', code });
+      // AwsSsoError (base session) messages are built from the error name only, so they're safe to show.
+      if ((err as { name?: unknown })?.name === 'AwsSsoError' && err instanceof Error) {
+        throw new AwsCredError(`claude-fleet: AWS sign-in error: ${err.message}`);
+      }
       throw new AwsCredError(`claude-fleet: AWS error for role "${profile}": ${code}.`);
     }
   }
