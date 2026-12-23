@@ -16,9 +16,9 @@ export function renderCredHelperScript(tcpPort: number): string {
   if (!Number.isInteger(tcpPort) || tcpPort <= 0 || tcpPort > 65535) throw new Error(`invalid MCP TCP port ${tcpPort}`);
   return `'use strict';
 // claude-fleet AWS credential_process helper (see credHelperScript.ts). Written by claude-fleet.
-const net = require('net');
-const fs = require('fs');
-const path = require('path');
+const net = require('node:net');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const METHOD = ${JSON.stringify(AWS_CREDENTIALS_METHOD)};
 const UNREACHABLE = ${JSON.stringify(AWS_CRED_UNREACHABLE)};

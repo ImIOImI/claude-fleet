@@ -98,14 +98,13 @@ export function roleSessionName(workspaceName: string): string {
   return cleanStsName(`fleet-${workspaceName}`);
 }
 
+/** The AWS error name only; AWS message text never reaches the container or a log. */
 function errorCode(err: unknown): string {
   const e = err as { name?: unknown; code?: unknown; Code?: unknown };
-  for (const v of [e?.Code, e?.code, e?.name]) if (typeof v === 'string' && v && v !== 'Error') return v;
+  for (const v of [e?.Code, e?.code, e?.name]) {
+    if (typeof v === 'string' && /^[A-Za-z][\w.]{0,63}$/.test(v) && v !== 'Error') return v;
+  }
   return 'UnknownError';
-}
-
-function oneLine(s: string): string {
-  return s.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
 export class AwsCredBroker {
@@ -178,7 +177,7 @@ export class AwsCredBroker {
       }
       const code = errorCode(err);
       this.log({ workspaceId: callerId, profile, outcome: 'error', code });
-      throw new AwsCredError(`claude-fleet: AWS error for role "${profile}": ${code}: ${oneLine(err instanceof Error ? err.message : String(err))}`);
+      throw new AwsCredError(`claude-fleet: AWS error for role "${profile}": ${code}.`);
     }
   }
 

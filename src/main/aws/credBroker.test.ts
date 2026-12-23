@@ -225,7 +225,7 @@ describe('retries', () => {
   it('surfaces the AWS error after the third retry', async () => {
     for (let i = 0; i < 4; i++) h.assume.mockRejectedValueOnce(awsError('Throttling'));
     expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe(
-      'claude-fleet: AWS error for role "plan": Throttling: Throttling happened'
+      'claude-fleet: AWS error for role "plan": Throttling.'
     );
     expect(h.assume).toHaveBeenCalledTimes(4);
     expect(h.logs.at(-1)).toEqual({ workspaceId: 'W1', profile: 'plan', outcome: 'error', code: 'Throttling' });
@@ -256,4 +256,13 @@ it('forget drops one workspace or all cached credentials', async () => {
   expect((await h.broker.credentials('W1', { profile: 'plan' })).AccessKeyId).toBe('AKIA2');
   h.broker.forget();
   expect((await h.broker.credentials('W1', { profile: 'plan' })).AccessKeyId).toBe('AKIA3');
+});
+
+it('reports only the AWS error name, never its message text', async () => {
+  const e = new Error(`signature for ${BASE_SECRET} mismatched`);
+  e.name = 'SignatureDoesNotMatch';
+  h.assume.mockRejectedValueOnce(e);
+  const msg = await refusal(h.broker.credentials('W1', { profile: 'plan' }));
+  expect(msg).toBe('claude-fleet: AWS error for role "plan": SignatureDoesNotMatch.');
+  expect(JSON.stringify(h.logs)).not.toContain(BASE_SECRET);
 });

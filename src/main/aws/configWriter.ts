@@ -2,9 +2,9 @@
 // (`<userData>/mcp/<id>/`, mounted at /fleet/mcp). The container's
 // AWS_CONFIG_FILE points at the config; each profile shells out to the helper.
 
-import { mkdir } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { writeFileAtomic } from '../atomicWrite.js';
 import { renderCredHelperScript } from './credHelperScript.js';
 import type { AwsRoleEntry } from './types.js';
 
@@ -45,11 +45,23 @@ export function withKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** Temp file + rename so a reader never sees a partial file; a refused rename (Windows, file open) writes in place. */
+async function replaceFile(path: string, data: string): Promise<void> {
+  const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(tmp, data, 'utf8');
+  try {
+    await rename(tmp, path);
+  } catch {
+    await rm(tmp, { force: true });
+    await writeFile(path, data, 'utf8');
+  }
+}
+
 /** Write the helper and the config into `mcpDir`. */
 export function writeAwsFiles(mcpDir: string, roles: AwsRoleEntry[], opts: { tcpPort: number }): Promise<void> {
   return withKeyLock(mcpDir, async () => {
     await mkdir(mcpDir, { recursive: true });
-    await writeFileAtomic(join(mcpDir, AWS_CRED_HELPER_FILENAME), renderCredHelperScript(opts.tcpPort));
-    await writeFileAtomic(join(mcpDir, AWS_CONFIG_FILENAME), renderAwsConfig(roles));
+    await replaceFile(join(mcpDir, AWS_CRED_HELPER_FILENAME), renderCredHelperScript(opts.tcpPort));
+    await replaceFile(join(mcpDir, AWS_CONFIG_FILENAME), renderAwsConfig(roles));
   });
 }
