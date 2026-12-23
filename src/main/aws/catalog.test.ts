@@ -16,6 +16,9 @@ const ARN = 'arn:aws:iam::123456789012:role/fleet-ws-plan';
 const role = (name: string, extra: Record<string, unknown> = {}) => ({ name, roleArn: ARN, region: 'us-east-1', durationSec: 3600, ...extra });
 
 describe('validateRoleEntry', () => {
+  it('refuses the reserved profile name default', () => {
+    expect(() => validateRoleEntry({ name: 'Default', roleArn: 'arn:aws:iam::111122223333:role/x', region: 'us-east-1' })).toThrow(/reserved/);
+  });
   it('accepts a valid entry and defaults the duration to 3600', () => {
     expect(validateRoleEntry({ name: 'tf-plan', roleArn: ARN, region: 'us-west-2' })).toEqual({
       name: 'tf-plan', roleArn: ARN, region: 'us-west-2', durationSec: 3600

@@ -20,6 +20,7 @@ export function validateRoleEntry(raw: unknown): AwsRoleEntry {
   if (!AWS_ROLE_NAME_RE.test(name)) {
     throw new Error(`Invalid AWS profile name "${name}": use 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit`);
   }
+  if (name.toLowerCase() === 'default') throw new Error('"default" is reserved: the first assigned role is written as [default]');
   const roleArn = typeof o.roleArn === 'string' ? o.roleArn.trim() : '';
   if (!AWS_ROLE_ARN_RE.test(roleArn)) {
     throw new Error(`Invalid role ARN for "${name}": expected arn:aws:iam::<12-digit account>:role/<name>`);
