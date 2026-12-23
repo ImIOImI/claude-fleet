@@ -31,6 +31,19 @@ export function sameRoles(a: readonly string[] | undefined, b: readonly string[]
   return x.length === y.length && x.every((r, i) => r === y[i]);
 }
 
+/**
+ * The form's `awsRoles` to save. Edit forms send them only when the user changed
+ * them, so an unchanged form can't revert a write made while it was open.
+ */
+export function formAwsRoles(mode: 'create' | 'edit', opened: readonly string[], current: readonly string[]): string[] | undefined {
+  return mode === 'create' || !sameRoles(opened, current) ? [...current] : undefined;
+}
+
+/** The rail's current assignment, or null until rows for `workspaceId` have loaded. */
+export function railNames(loaded: { workspaceId: string; rows: readonly Pick<AwsWorkspaceRoleView, 'name'>[] } | null, workspaceId: string): string[] | null {
+  return loaded?.workspaceId === workspaceId ? loaded.rows.map((r) => r.name) : null;
+}
+
 /** Catalog entries not yet assigned, in catalog order. */
 export function availableRoles<R extends Pick<AwsRoleView, 'name'>>(catalog: readonly R[], assigned: readonly string[]): R[] {
   const set = new Set(assigned);

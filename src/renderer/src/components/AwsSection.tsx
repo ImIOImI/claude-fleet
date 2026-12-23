@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AwsRoleUsageView, AwsStatus, AwsWorkspaceRoleView } from '../../../preload';
 import { parseIdentityError } from '../accountView';
 import { awsSignInFlow } from '../awsSignInFlowInstance';
-import { RAIL_REFRESH_MS, addRole, arnAccount, availableRoles, makeDefault, railSession, roleWhen } from '../awsWorkspaceView';
+import { RAIL_REFRESH_MS, addRole, arnAccount, availableRoles, makeDefault, railNames, railSession, roleWhen } from '../awsWorkspaceView';
 import { DeviceCodePanel } from './DeviceCodePanel';
 
 interface Props {
@@ -20,7 +20,7 @@ interface Props {
 }
 
 export function AwsSection({ workspaceId, workspaceName, assigned, status, onManage, onToast, onChanged }: Props) {
-  const [rows, setRows] = useState<AwsWorkspaceRoleView[]>([]);
+  const [loaded, setLoaded] = useState<{ workspaceId: string; rows: AwsWorkspaceRoleView[] } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [menu, setMenu] = useState<AwsRoleUsageView[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -40,7 +40,7 @@ export function AwsSection({ workspaceId, workspaceName, assigned, status, onMan
       setNow(Date.now());
       window.api.aws.workspaceRoles(workspaceId).then(
         (r) => {
-          if (current) setRows(r);
+          if (current) setLoaded({ workspaceId, rows: r });
         },
         () => undefined
       );
@@ -57,10 +57,11 @@ export function AwsSection({ workspaceId, workspaceName, assigned, status, onMan
 
   useEffect(() => {
     setMenu(null);
-    setRows([]);
   }, [workspaceId]);
 
-  const names = rows.map((r) => r.name);
+  // Writes send the whole list, so none may start from rows not yet loaded for this workspace.
+  const names = railNames(loaded, workspaceId);
+  const rows = names ? (loaded?.rows ?? []) : [];
 
   async function save(next: string[], done: string): Promise<void> {
     setBusy(true);
@@ -76,6 +77,7 @@ export function AwsSection({ workspaceId, workspaceName, assigned, status, onMan
   }
 
   async function openMenu(): Promise<void> {
+    if (!names) return;
     if (menu) {
       setMenu(null);
       return;
@@ -127,7 +129,7 @@ export function AwsSection({ workspaceId, workspaceName, assigned, status, onMan
                 className={`aws-row${r.isDefault ? ' on' : ''}${when.stale ? ' stale' : ''}`}
                 disabled={busy}
                 onClick={() => {
-                  if (!r.isDefault) void save(makeDefault(names, r.name), `${r.name} is now the default AWS profile in ${workspaceName}.`);
+                  if (!r.isDefault && names) void save(makeDefault(names, r.name), `${r.name} is now the default AWS profile in ${workspaceName}.`);
                 }}
               >
                 <span className="aws-radio" aria-hidden="true" />
@@ -155,10 +157,10 @@ export function AwsSection({ workspaceId, workspaceName, assigned, status, onMan
                 type="button"
                 role="menuitem"
                 className="aws-pop-item"
-                disabled={busy}
+                disabled={busy || !names}
                 onClick={() => {
                   setMenu(null);
-                  void save(addRole(names, r.name), `Added ${r.name} to ${workspaceName}.`);
+                  if (names) void save(addRole(names, r.name), `Added ${r.name} to ${workspaceName}.`);
                 }}
               >
                 {r.name} <span>{arnAccount(r.roleArn)}</span>
@@ -168,7 +170,7 @@ export function AwsSection({ workspaceId, workspaceName, assigned, status, onMan
           </div>
         )}
         <div className="aws-foot">
-          <button type="button" className="aws-linkbtn" aria-expanded={menu !== null} onClick={() => void openMenu()}>
+          <button type="button" className="aws-linkbtn" aria-expanded={menu !== null} disabled={!names} onClick={() => void openMenu()}>
             + Add role
           </button>
           <button type="button" className="aws-linkbtn" onClick={onManage}>

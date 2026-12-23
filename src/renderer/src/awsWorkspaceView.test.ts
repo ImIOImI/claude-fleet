@@ -5,9 +5,11 @@ import {
   arnAccount,
   availableRoles,
   awsSignedOutBanner,
+  formAwsRoles,
   hasAwsRoles,
   makeDefault,
   moveRole,
+  railNames,
   railSession,
   removeRole,
   roleWhen,
@@ -98,5 +100,26 @@ describe('AWS signed-out banner', () => {
     expect(hasAwsRoles(ws())).toBe(true);
     expect(hasAwsRoles(ws({ kind: 'remote' }))).toBe(false);
     expect(hasAwsRoles(null)).toBe(false);
+  });
+});
+
+describe('formAwsRoles', () => {
+  it('create always sends the list, including a clone\'s unchanged roles', () => {
+    expect(formAwsRoles('create', ['a'], ['a'])).toEqual(['a']);
+    expect(formAwsRoles('create', [], [])).toEqual([]);
+  });
+
+  it('edit sends only a change, so an untouched form cannot revert a rail write', () => {
+    expect(formAwsRoles('edit', ['a'], ['a'])).toBeUndefined();
+    expect(formAwsRoles('edit', ['a', 'b'], ['b', 'a'])).toEqual(['b', 'a']);
+    expect(formAwsRoles('edit', ['a'], [])).toEqual([]);
+  });
+});
+
+describe('railNames', () => {
+  it('is null until rows for this workspace load, so a write never starts from an empty list', () => {
+    expect(railNames(null, 'w1')).toBeNull();
+    expect(railNames({ workspaceId: 'w0', rows: [{ name: 'x' }] }, 'w1')).toBeNull();
+    expect(railNames({ workspaceId: 'w1', rows: [{ name: 'a' }, { name: 'b' }] }, 'w1')).toEqual(['a', 'b']);
   });
 });

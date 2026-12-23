@@ -10,6 +10,7 @@
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AwsRolesPicker } from './AwsRolesPicker';
+import { formAwsRoles } from '../awsWorkspaceView';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
 import type {
   AuthMode,
@@ -235,7 +236,8 @@ export function WorkspaceForm({
   );
   const [resourcesOpen, setResourcesOpen] = useState(false);
 
-  const [awsRoles, setAwsRoles] = useState<string[]>(() => initial?.awsRoles ?? []);
+  const [awsRolesOpened] = useState<string[]>(() => initial?.awsRoles ?? []);
+  const [awsRoles, setAwsRoles] = useState<string[]>(awsRolesOpened);
   const awsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
@@ -510,7 +512,7 @@ export function WorkspaceForm({
       copyVaultFrom: isRemote ? undefined : initial?.copyVaultFrom,
       resources,
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
-      awsRoles: kind === 'container' && !isRemote ? awsRoles : undefined,
+      awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,
@@ -550,7 +552,8 @@ export function WorkspaceForm({
     setStatus(null);
     setError(null);
     try {
-      await onClone(payload);
+      // A clone is a create: it carries the full role list, changed or not.
+      await onClone(kind === 'container' && !isRemote ? { ...payload, awsRoles } : payload);
     } catch (err) {
       setError(String(err));
     } finally {
