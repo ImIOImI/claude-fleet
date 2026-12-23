@@ -33,7 +33,7 @@ Status: owner (Troy) chose option B on 2026-12-23. The direction: "workspaces sh
 - **D213 — Reuse `appToken.ts`.** The desktop mints through `createTokenMinter` with caching off, plus a new `revoke(token)`. Changes to the shared module keep fleet-host's behaviour unchanged (its cache stays on). The read-only clamp (D168) applies to the desktop as well.
 - **D214 — Transport.** A new unlisted method `fleet/githubToken` on the per-workspace MCP listener, with the caller workspace identified from the listener as in D199. A second method, `fleet/githubRevoke`, takes a token and revokes it only if this workspace issued it and it is still outstanding.
 - **D215 — Container wiring, with no image change.**
-  - The host writes `/fleet/mcp/gh-cred.cjs` (credential helper and gh shim logic) and `/fleet/mcp/bin/gh` (shim).
+  - The host writes `/fleet/mcp/gh-cred.cjs` (credential helper and gh shim logic) and the `gh` shim, which sits in a host-only dir bind-mounted read-only at `/fleet/mcp/bin` (the container can write `/fleet/mcp`, so a subdirectory there could be swapped for a symlink the host would write through).
   - Env vars set at create:
     - `PATH=/fleet/mcp/bin:$PATH`
     - git config through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`: `credential.https://github.com.helper` = empty (resets inherited helpers), then `!node /fleet/mcp/gh-cred.cjs git-credential`, and `credential.https://github.com.useHttpPath=true`.

@@ -3,8 +3,20 @@
 // Docker's create Env replaces the image's PATH, so the base PATH comes from the
 // workspace env, else the image config, else Debian's default.
 
+import { join } from 'node:path';
+
 export const CONTAINER_GH_CRED_HELPER = '/fleet/mcp/gh-cred.cjs';
 export const CONTAINER_GH_SHIM_DIR = '/fleet/mcp/bin';
+
+/** Host dir holding the gh shim, shared by every container with GitHub access. */
+export function githubShimDir(userDataDir: string): string {
+  return join(userDataDir, 'github-bin');
+}
+
+/** Read-only, so the container can't swap the dir for a symlink the host would write through. A Mount, not a Binds string (Windows drive letters). */
+export function githubShimMount(userDataDir: string): { Type: 'bind'; Source: string; Target: string; ReadOnly: true } {
+  return { Type: 'bind', Source: githubShimDir(userDataDir), Target: CONTAINER_GH_SHIM_DIR, ReadOnly: true };
+}
 /** Set in a container created with the wiring; workspace:list compares it with the manifest. */
 export const GH_CRED_ENV_MARKER = 'CLAUDE_FLEET_GH_CRED';
 export const DEFAULT_CONTAINER_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyGithubEnv, DEFAULT_CONTAINER_PATH, GH_CRED_ENV_MARKER, pathFromImageEnv } from './containerEnv.js';
+import { join } from 'node:path';
+import { applyGithubEnv, DEFAULT_CONTAINER_PATH, GH_CRED_ENV_MARKER, githubShimMount, pathFromImageEnv } from './containerEnv.js';
 
 const WIRING = {
   GIT_CONFIG_KEY_0: 'credential.https://github.com.helper',
@@ -46,4 +47,10 @@ it('pathFromImageEnv', () => {
   expect(pathFromImageEnv(['A=1', 'PATH=/a:/b'])).toBe('/a:/b');
   expect(pathFromImageEnv(['A=1'])).toBeNull();
   expect(pathFromImageEnv(undefined)).toBeNull();
+});
+
+describe('githubShimMount', () => {
+  it('mounts the host-only shim dir read-only over /fleet/mcp/bin', () => {
+    expect(githubShimMount('/ud')).toEqual({ Type: 'bind', Source: join('/ud', 'github-bin'), Target: '/fleet/mcp/bin', ReadOnly: true });
+  });
 });

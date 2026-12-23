@@ -10,7 +10,8 @@ import { createGithubAccess, type GithubAccessService } from './githubAccess.js'
 import { createGithubAppClient, createRevoker } from './github/appClient.js';
 import { GithubAppSettings } from './github/appSettings.js';
 import { GithubTokenBroker } from './github/tokenBroker.js';
-import { writeGithubFiles } from './github/filesWriter.js';
+import { writeGithubFiles, writeGithubShim } from './github/filesWriter.js';
+import { githubShimDir } from './github/containerEnv.js';
 import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setGithubTokenHandlers } from './mcpServer.js';
 import { logError } from './errorLog.js';
@@ -113,9 +114,10 @@ export function forgetGithubWorkspace(id: string): void {
   void getGithubTokenBroker().forgetWorkspace(id);
 }
 
-/** Best-effort rewrite of one container workspace's gh-cred.cjs and bin/gh. */
+/** Best-effort rewrite of one container workspace's gh-cred.cjs and the shared gh shim. */
 export function refreshGithubFiles(id: string): void {
-  writeGithubFiles(mcpWorkspaceSocketDir(app.getPath('userData'), id), { tcpPort: MCP_TCP_PORT }).catch((e: unknown) =>
-    logError({ source: 'main', type: 'github-files-write', level: 'warn', message: String(e), workspaceId: id })
+  const userData = app.getPath('userData');
+  Promise.all([writeGithubFiles(mcpWorkspaceSocketDir(userData, id), { tcpPort: MCP_TCP_PORT }), writeGithubShim(githubShimDir(userData))]).catch(
+    (e: unknown) => logError({ source: 'main', type: 'github-files-write', level: 'warn', message: String(e), workspaceId: id })
   );
 }

@@ -100,4 +100,15 @@ describe('GithubAppSettings', () => {
     expect(await svc.minter()).toBeNull();
     expect(changes).toEqual(['settings', 'cleared']);
   });
+
+  it('clear stops minting before it revokes, so no token is issued after the revoke-all', async () => {
+    const { svc, pem, onCleared } = await rig();
+    await svc.putSettings({ appId: '42', privateKeyPem: pem });
+    let minterDuringRevoke: unknown = 'unset';
+    onCleared.mockImplementation(async () => {
+      minterDuringRevoke = await svc.minter();
+    });
+    await svc.clear();
+    expect(minterDuringRevoke).toBeNull();
+  });
 });

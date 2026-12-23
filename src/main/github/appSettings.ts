@@ -125,12 +125,16 @@ export class GithubAppSettings {
 
   clear(): Promise<GithubAppStatus> {
     return this.serial(async () => {
-      this.client = null;
-      this.clientAppId = null;
-      this.notice = null;
-      await this.deps.onCleared();
+      // The ID goes first: a request arriving during the revoke-all would otherwise mint with the saved key.
+      try {
+        await this.deps.setAppId(null);
+      } finally {
+        this.client = null;
+        this.clientAppId = null;
+        this.notice = null;
+        await this.deps.onCleared();
+      }
       await this.deps.vault.deleteAllForWorkspace(GITHUB_APP_SCOPE);
-      await this.deps.setAppId(null);
       this.deps.onChanged({ cause: 'cleared' });
       return this.status();
     });

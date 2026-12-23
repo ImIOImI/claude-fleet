@@ -163,7 +163,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     await expect
       .poll(() => { try { return readFileSync(path.join(userDataDir, 'mcp', id, 'gh-cred.cjs'), 'utf8'); } catch { return ''; } })
       .toContain('fleet/githubToken');
-    expect(readFileSync(path.join(userDataDir, 'mcp', id, 'bin', 'gh'), 'utf8')).toContain('gh-cred.cjs');
+    expect(readFileSync(path.join(userDataDir, 'github-bin', 'gh'), 'utf8')).toContain('gh-cred.cjs');
 
     // expose_port: listed, advertised in the server instructions, validated host-side.
     expect(names).toContain('expose_port');
