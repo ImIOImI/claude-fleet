@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appJwt, createTokenMinter, DEFAULT_PERMISSIONS, loadAppCredentials, REFRESH_BEFORE_MS } from './appToken.js';
+import { appJwt, AppTokenError, createTokenMinter, DEFAULT_PERMISSIONS, listAppInstallations, loadAppCredentials, REFRESH_BEFORE_MS, revokeInstallationToken } from './appToken.js';
 import { startFakeGithubApp, type FakeGithubApp } from './testGithubApp.js';
 
 const APP = '5612251';
@@ -248,5 +249,82 @@ describe('createTokenMinter', () => {
     await expect(loadAppCredentials({ appId: APP, installationId: INST, keyFile: join(dir, 'k') }))
       .rejects.toThrow(/^github.keyFile is not a PEM private key$/);
     await expect(loadAppCredentials({ appId: APP, installationId: INST, keyFile: join(dir, 'missing') })).rejects.toThrow(/^cannot read github.keyFile: ENOENT$/);
+  });
+
+  describe('cache: false (desktop, one token per operation)', () => {
+    it('mints a fresh token for every request, concurrent ones included', async () => {
+      const { gh, creds } = await rig();
+      const m = createTokenMinter({ creds, apiBase: gh.url, cache: false });
+      gh.delayMs = 30;
+      const [a, b] = await Promise.all([m.mint({ repositories: ['fleet-reviews'] }), m.mint({ repositories: ['fleet-reviews'] })]);
+      const c = await m.mint({ repositories: ['fleet-reviews'] });
+      expect(new Set([a.token, b.token, c.token]).size).toBe(3);
+      expect(posts(gh)).toBe(3);
+    });
+
+    it('keeps the read-only clamp', async () => {
+      const { gh, creds } = await rig(['claude-fleet-loadouts']);
+      const m = createTokenMinter({ creds, apiBase: gh.url, cache: false, readOnly: () => ['SumerSports/claude-fleet-loadouts'] });
+      await expect(m.mint({ repositories: ['claude-fleet-loadouts'], permissions: { contents: 'write' } })).rejects.toMatchObject({ status: 403 });
+      await m.mint({ repositories: ['claude-fleet-loadouts'], permissions: { contents: 'read' } });
+      expect(gh.requests.at(-1)!.body).toEqual({ repositories: ['claude-fleet-loadouts'], permissions: { contents: 'read' } });
+    });
+
+    it('carries GitHub’s status on a refusal', async () => {
+      const { gh, creds } = await rig(['fleet-reviews']);
+      const m = createTokenMinter({ creds, apiBase: gh.url, cache: false });
+      await expect(m.mint({ repositories: ['secret-repo'] })).rejects.toMatchObject({ status: 400, githubStatus: 422 });
+    });
+  });
+
+  describe('revoke', () => {
+    it('revokes with the token itself; a second revoke reports it already invalid', async () => {
+      const { gh, creds } = await rig();
+      const m = createTokenMinter({ creds, apiBase: gh.url, cache: false });
+      const t = await m.mint({ repositories: ['fleet-reviews'] });
+      expect(gh.live.has(t.token)).toBe(true);
+      expect(await m.revoke(t.token)).toBe(true);
+      expect(gh.revoked).toEqual([t.token]);
+      expect(await revokeInstallationToken(t.token, { apiBase: gh.url })).toBe(false);
+    });
+
+    it('drops a revoked token from the cache', async () => {
+      const { gh, creds } = await rig();
+      const m = createTokenMinter({ creds, apiBase: gh.url });
+      const t = await m.mint({ repositories: ['fleet-reviews'] });
+      await m.revoke(t.token);
+      expect((await m.mint({ repositories: ['fleet-reviews'] })).token).not.toBe(t.token);
+    });
+
+    it('never puts the token in an error', async () => {
+      const errs: unknown[] = [];
+      await revokeInstallationToken('ghs_secret', { apiBase: 'http://127.0.0.1:1' }).catch((e) => errs.push(e));
+      const fail = (async () => new Response('{}', { status: 500 })) as unknown as typeof fetch;
+      await revokeInstallationToken('ghs_secret', { fetch: fail }).catch((e) => errs.push(e));
+      expect(errs).toHaveLength(2);
+      for (const e of errs) {
+        expect(e).toBeInstanceOf(AppTokenError);
+        expect(`${(e as Error).message} ${(e as Error).stack}`).not.toContain('ghs_secret');
+      }
+      expect((errs[1] as AppTokenError).githubStatus).toBe(500);
+    });
+  });
+
+  describe('listAppInstallations', () => {
+    it('lists every installation with its account', async () => {
+      const { gh, creds } = await rig();
+      gh.more.push({ id: 901, account: 'ImIOImI', repos: ['claude-fleet'] });
+      expect(await listAppInstallations(creds, { apiBase: gh.url })).toEqual([
+        { owner: 'SumerSports', id: 777 },
+        { owner: 'ImIOImI', id: 901 }
+      ]);
+      expect(gh.requests.at(-1)!.jwt.iss).toBe(APP);
+    });
+
+    it('a rejected JWT is an error with GitHub’s status', async () => {
+      const { gh } = await rig();
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      await expect(listAppInstallations({ appId: APP, key: privateKey }, { apiBase: gh.url })).rejects.toMatchObject({ githubStatus: 401 });
+    });
   });
 });

@@ -18,6 +18,7 @@ import { getPerfTelemetry, getPerfOtlp, getKnowledgeCapture, getKnowledgeCapture
 import { instrumentIpcHandle } from './perfIpc.js';
 import { EMBED_MODEL_ID } from './vectors.js';
 import { refreshAwsFiles } from './awsRolesInstance.js';
+import { refreshGithubFiles } from './githubTokensInstance.js';
 import { startMcpServer, stopMcpServer, ensureWorkspaceSocket, setMcpStatusListener, setQueryEmbedder, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, setReadSource, TOOLS } from './mcpServer.js';
 import { broadcastMcpStatus } from './mcpStatusBroadcast.js';
 import { ensureBuiltinLoadouts } from './loadouts.js';
@@ -646,6 +647,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
     for (const m of manifests) {
       if (m.kind !== 'container') continue;
       refreshAwsFiles(m.id);
+      refreshGithubFiles(m.id);
       const workingDir = `/workspace/${m.workspaceSubdir}`.replace(/\/$/, '') || '/workspace';
       ensureWorkspaceClaudeJson(m.id, workingDir).catch((e) =>
         logError({

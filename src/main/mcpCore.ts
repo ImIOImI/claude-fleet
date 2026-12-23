@@ -280,6 +280,31 @@ async function awsCredentials(params: Record<string, unknown>, callerId: string)
   }
 }
 
+/** Injected by the desktop: answers `fleet/githubToken` and `fleet/githubRevoke` (gh-cred.cjs) for `callerId`.
+ *  Same literal-string rule as AWS_CREDENTIALS_METHOD (github/tokenBroker.ts, github/credHelperScript.ts). */
+export interface GithubTokenHandlers {
+  token: (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
+  revoke: (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
+}
+let githubTokenHandlers: GithubTokenHandlers | null = null;
+export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
+export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
+const GITHUB_NOT_AVAILABLE = 'claude-fleet: GitHub access is only available in container workspaces.';
+export function setGithubTokenHandlers(h: GithubTokenHandlers | null): void {
+  githubTokenHandlers = h;
+}
+
+async function githubToken(method: string, params: Record<string, unknown>, callerId: string): Promise<unknown> {
+  if (!githubTokenHandlers) throw new RpcError(-32001, GITHUB_NOT_AVAILABLE);
+  try {
+    return method === GITHUB_TOKEN_METHOD ? await githubTokenHandlers.token(callerId, params) : await githubTokenHandlers.revoke(callerId, params);
+  } catch (err) {
+    throw new RpcError(-32001, err instanceof Error ? err.message : String(err));
+  }
+}
+
+const CREDENTIAL_METHODS: ReadonlySet<string> = new Set([AWS_CREDENTIALS_METHOD, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]);
+
 /** Injected by ipc.ts: open tabs from the renderer's latest report, scoped to `allowed`. */
 export type TabsHandler = (allowed: Set<string>, workspaceId: string | undefined) => Promise<unknown>;
 let tabsHandler: TabsHandler | null = null;
@@ -509,8 +534,8 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
   // Notifications (no id) get no reply — e.g. notifications/initialized.
   const isNotification = id === undefined || id === null;
   // Credentials never go through MCP routing, so they can't reach tools/list or a transcript.
-  const aws = method === AWS_CREDENTIALS_METHOD;
-  if (aws && isNotification) return;
+  const credential = typeof method === 'string' && CREDENTIAL_METHODS.has(method);
+  if (credential && isNotification) return;
   const busy = inFlight.get(sock) ?? 0;
   if (busy >= MAX_IN_FLIGHT_PER_CONNECTION) {
     if (!isNotification) {
@@ -542,7 +567,11 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
   // effects); Promise.resolve() funnels both sync throws and async rejections
   // through the single .catch below.
   Promise.resolve()
-    .then(() => (aws ? awsCredentials(params ?? {}, callerId) : handleMethod(method ?? '', params ?? {}, callerId)))
+    .then(() =>
+      method === AWS_CREDENTIALS_METHOD ? awsCredentials(params ?? {}, callerId)
+      : credential ? githubToken(method!, params ?? {}, callerId)
+      : handleMethod(method ?? '', params ?? {}, callerId)
+    )
     .then((result) => {
       if (!isNotification && result !== NO_REPLY) {
         reply({ jsonrpc: '2.0', id, result });

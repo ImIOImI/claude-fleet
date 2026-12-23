@@ -21,6 +21,12 @@ export interface FakeGithubApp {
   rateLimitOnce: { status: number; headers: Record<string, string> } | null;
   /** Peak concurrent token POSTs. */
   maxConcurrent: number;
+  /** Tokens minted and not revoked. */
+  live: Set<string>;
+  /** Tokens revoked through DELETE /installation/token. */
+  revoked: string[];
+  /** Further installations, listed by GET /app/installations after the main one; each mints its own repos. */
+  more: { id: number; account: string; repos: string[] }[];
   close(): Promise<void>;
 }
 
@@ -44,7 +50,10 @@ export async function startFakeGithubApp(o: { appId: string; installationId: str
     widen: false,
     grantPermissions: null,
     rateLimitOnce: null,
-    maxConcurrent: 0
+    maxConcurrent: 0,
+    live: new Set<string>(),
+    revoked: [] as string[],
+    more: [] as FakeGithubApp['more']
   } as FakeGithubApp;
   let n = 0;
   let active = 0;
@@ -56,16 +65,39 @@ export async function startFakeGithubApp(o: { appId: string; installationId: str
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify(body));
       };
-      const jwt = verifyJwt(String(req.headers.authorization ?? ''), publicKey);
+      const auth = String(req.headers.authorization ?? '');
       const body = raw ? JSON.parse(raw) : undefined;
+      const bearer = /^token (\S+)$/.exec(auth)?.[1];
+      if (bearer !== undefined) {
+        fake.requests.push({ method: req.method!, path: req.url!, body, jwt: {} });
+        if (!fake.live.has(bearer)) return send(401, { message: 'Bad credentials' });
+        if (req.method === 'DELETE' && req.url === '/installation/token') {
+          fake.live.delete(bearer);
+          fake.revoked.push(bearer);
+          res.writeHead(204);
+          return res.end();
+        }
+        if (req.method === 'GET' && req.url === '/installation/repositories') return send(200, { total_count: 0, repositories: [] });
+        return send(404, { message: 'Not Found' });
+      }
+      const jwt = verifyJwt(auth, publicKey);
       fake.requests.push({ method: req.method!, path: req.url!, body, jwt: jwt ?? {} });
       if (!jwt || jwt.iss !== o.appId) return send(401, { message: 'A JSON web token could not be decoded' });
       if (req.method === 'GET' && req.url === `/app/installations/${o.installationId}`) {
         return send(200, { id: Number(o.installationId), account: { login: o.account } });
       }
-      if (req.method === 'POST' && req.url === `/app/installations/${o.installationId}/access_tokens`) {
+      if (req.method === 'GET' && req.url?.startsWith('/app/installations?')) {
+        const page = Number(new URL(req.url, 'http://x').searchParams.get('page') ?? '1');
+        const all = [{ id: Number(o.installationId), account: { login: o.account } }, ...fake.more.map((m) => ({ id: m.id, account: { login: m.account } }))];
+        return send(200, page === 1 ? all : []);
+      }
+      const tokenPost = req.method === 'POST' ? /^\/app\/installations\/(\d+)\/access_tokens$/.exec(req.url ?? '') : null;
+      const extra = tokenPost && tokenPost[1] !== o.installationId ? fake.more.find((m) => String(m.id) === tokenPost[1]) : undefined;
+      if (tokenPost && (tokenPost[1] === o.installationId || extra)) {
+        const repos = extra ? new Set(extra.repos) : fake.repos;
+        const account = extra ? extra.account : o.account;
         const want: string[] = body?.repositories ?? [];
-        if (want.some((r) => !fake.repos.has(r))) {
+        if (want.some((r) => !repos.has(r))) {
           return send(422, { message: 'There is at least one repository that does not exist or is not accessible to the parent installation.' });
         }
         if (fake.rateLimitOnce) {
@@ -79,11 +111,13 @@ export async function startFakeGithubApp(o: { appId: string; installationId: str
         if (fake.delayMs) await new Promise((r) => setTimeout(r, fake.delayMs));
         active--;
         n++;
+        const token = `ghs_fake${String(n).padStart(4, '0')}${'x'.repeat(28)}`;
+        fake.live.add(token);
         return send(201, {
-          token: `ghs_fake${String(n).padStart(4, '0')}${'x'.repeat(28)}`,
+          token,
           expires_at: new Date(Date.now() + fake.ttlMs).toISOString(),
           permissions: { ...(fake.grantPermissions ?? body?.permissions ?? { contents: 'write' }), metadata: 'read' },
-          repositories: (want.length && !fake.widen ? want : [...fake.repos]).map((name) => ({ name, full_name: `${o.account}/${name}` }))
+          repositories: (want.length && !fake.widen ? want : [...repos]).map((name) => ({ name, full_name: `${account}/${name}` }))
         });
       }
       send(404, { message: 'Not Found' });

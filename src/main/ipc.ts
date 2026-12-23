@@ -102,7 +102,7 @@ import { createAwsEnvProbe } from './awsEnvMissing.js';
 import { registerGithubIpc } from './githubIpc.js';
 import { validateGithubAccess } from '../preload/githubTokenTypes.js';
 import { createGithubEnvProbe } from './githubEnvMissing.js';
-import { getGithubAccessService, getGithubAppService } from './githubTokensInstance.js';
+import { forgetGithubWorkspace, getGithubAccessService, getGithubAppService, installGithubTokens, refreshGithubFiles } from './githubTokensInstance.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
@@ -1542,6 +1542,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       await writeWorkspaceManifest(spec);
       if (newGithubAccess) await getGithubAccessService().setWorkspaceAccess(spec.id, newGithubAccess);
       refreshAwsFiles(spec.id);
+      if (spec.kind === 'container') refreshGithubFiles(spec.id);
       invalidateWorkspaceList();
       setWorkspaceDefault(spec.id, spec.mirror.default);
       jsonlWatcher?.registerWorkspace(input.id);
@@ -1977,6 +1978,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // id, which lives in opts.id (containerId is the Docker id). Best-effort.
     if (opts?.id) removeWorkspaceSocket(opts.id);
     if (opts?.id) getAwsCredBroker().forget(opts.id);
+    if (opts?.id) forgetGithubWorkspace(opts.id);
     if (opts?.id) jsonlWatcher?.unregisterLocalWorkspace(opts.id);
     // Drop a container workspace's peer-status watch (its state dir, incl.
     // .claude/sessions, is removed). The shared host ~/.claude/sessions dir used
@@ -2916,6 +2918,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     ...githubAccess,
     setWorkspaceAccess: thenInvalidate(githubAccess.setWorkspaceAccess)
   });
+  installGithubTokens();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
     return listTabs(getTabReport(), allowed, workspaceId, {
