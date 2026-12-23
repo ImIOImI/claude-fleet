@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TOOLS, resolveAllowedWorkspaces, setInputWaitHandler, setSessionMappingHandler, setSummaryStatusHandler, setQueryEmbedder, setUsageRecorder, setConfigResolver, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, STANDING_RULE, _resetTelemetryForTests, type ToolCtx } from './mcpServer.js';
 import type { SearchHitEvent } from './claims/searchHits.js';
 import { CAPTURE_TOOL_NAMES, captureArgs } from './claims/captureCommand.js';
-import { initializeResult, setPortExposureHandlers } from './mcpServer.js';
+import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD } from './mcpServer.js';
 import { EMBED_DIM, EMBED_MODEL_ID } from './vectors.js';
 import { sqliteReadSource } from './sqliteReadSource.js';
 import { closeDb, openDb, stateKysely } from './db.js';
@@ -1180,5 +1180,80 @@ describe('query snapshot exposes port_exposures, workspace-scoped (#505)', () =>
   it('an older state.db without the table yields an empty table', async () => {
     const rows = await tool('query').run(rs(fdb), { sql: 'SELECT count(*) AS n FROM port_exposures' }, ctxA);
     expect(rows).toEqual([{ n: 0 }]);
+  });
+});
+
+describe('fleet/awsCredentials', () => {
+  type Reply = { id: number; result?: unknown; error?: { code: number; message: string } };
+  const call = async (callerId: string, params: unknown = { profile: 'p' }): Promise<Reply> => {
+    const out: Reply[] = [];
+    const sock = { write: (s: string) => { out.push(JSON.parse(s)); return true; } };
+    dispatchLineForTests(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'fleet/awsCredentials', params }), sock, callerId);
+    await new Promise((r) => setTimeout(r, 20));
+    return out[0];
+  };
+  afterEach(() => setAwsCredentialsHandler(null));
+
+  it('is not listed in tools/list', async () => {
+    setAwsCredentialsHandler(async () => ({ Version: 1 }));
+    const list = (await handleMcpRequestForTests('tools/list')) as { tools: Array<{ name: string }> };
+    expect(list.tools.map((t) => t.name).some((n) => /aws/i.test(n))).toBe(false);
+    expect(TOOLS.some((t) => /aws/i.test(t.name))).toBe(false);
+  });
+
+  it('is not reachable as a tool call', async () => {
+    const seen = vi.fn(async () => ({ Version: 1 }));
+    setAwsCredentialsHandler(seen);
+    await expect(callTool({ name: 'fleet/awsCredentials', arguments: { profile: 'p' } }, WS_A)).rejects.toThrow(/Unknown tool/);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('hands the listener caller id and the params to the handler', async () => {
+    const seen = vi.fn(async () => ({ Version: 1, AccessKeyId: 'AK' }));
+    setAwsCredentialsHandler(seen);
+    const r = await call(WS_A, { profile: 'p', workspaceId: 'someone-else' });
+    expect(seen).toHaveBeenCalledWith(WS_A, { profile: 'p', workspaceId: 'someone-else' });
+    expect(r.result).toEqual({ Version: 1, AccessKeyId: 'AK' });
+  });
+
+  it('returns a refusal as a JSON-RPC error carrying the helper line', async () => {
+    setAwsCredentialsHandler(async () => { throw new Error('claude-fleet: AWS roles are only available in container workspaces.'); });
+    const r = await call(WS_A);
+    expect(r.error).toEqual({ code: -32001, message: 'claude-fleet: AWS roles are only available in container workspaces.' });
+  });
+
+  it('refuses non-container callers through the real broker', async () => {
+    const { AwsCredBroker, MSG_NOT_CONTAINER } = await import('./aws/credBroker.js');
+    const assumeRole = vi.fn();
+    const broker = new AwsCredBroker({
+      baseSource: { baseSession: vi.fn() },
+      assumeRole,
+      readWorkspace: async (id) => ({ id, name: 'n', kind: id === WS_A ? 'local' : 'remote', awsRoles: ['p'] }),
+      readCatalog: async () => ({ roles: [{ name: 'p', roleArn: 'arn:aws:iam::123456789012:role/x', region: 'us-east-1', durationSec: 3600 }], basePermissionSet: 'B' })
+    });
+    setAwsCredentialsHandler((id, params) => broker.credentials(id, params));
+    expect((await call(WS_A)).error?.message).toBe(MSG_NOT_CONTAINER);
+    expect((await call('REMOTE')).error?.message).toBe(MSG_NOT_CONTAINER);
+    expect(assumeRole).not.toHaveBeenCalled();
+  });
+
+  it('drops a notification without calling the handler', async () => {
+    const seen = vi.fn(async () => ({ Version: 1 }));
+    setAwsCredentialsHandler(seen);
+    const out: string[] = [];
+    dispatchLineForTests(JSON.stringify({ jsonrpc: '2.0', method: 'fleet/awsCredentials', params: { profile: 'p' } }), { write: (x: string) => { out.push(x); return true; } }, WS_A);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).not.toHaveBeenCalled();
+    expect(out).toEqual([]);
+  });
+
+  it('uses the helper method name', async () => {
+    const { AWS_CREDENTIALS_METHOD: helperMethod } = await import('./aws/credHelperScript.js');
+    expect(AWS_CREDENTIALS_METHOD).toBe(helperMethod);
+  });
+
+  it('is refused when no handler is installed', async () => {
+    const { MSG_NOT_CONTAINER } = await import('./aws/credBroker.js');
+    expect((await call(WS_A)).error?.message).toBe(MSG_NOT_CONTAINER);
   });
 });

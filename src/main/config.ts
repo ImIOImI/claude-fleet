@@ -13,8 +13,9 @@ import { toggleFavorite } from './ociCore.js';
 import { clampDailyCap } from '../preload/captureSettings.js';
 import { isValidGithubClientId } from '../preload/githubClientId.js';
 import { ConfigJsonError, parseStoreConfig, type StoreConfig } from './store/storeConfig.js';
-import { parseAwsConfig } from './aws/settings.js';
-import type { AwsSettings } from './aws/types.js';
+import { emptyAwsSettings, parseAwsConfig } from './aws/settings.js';
+import { sanitizeRoles } from './aws/catalog.js';
+import type { AwsRoleEntry, AwsSettings } from './aws/types.js';
 import type { AwsSignInSettings } from '../preload/awsTypes.js';
 
 /** Which plan the usage bar measures spend against. `custom` uses the
@@ -458,6 +459,17 @@ export async function setAwsSignInSettings(s: AwsSignInSettings): Promise<void> 
       roles: cfg.aws?.roles ?? []
     }
   });
+}
+
+/** The role catalog; invalid and duplicate entries on disk are skipped. */
+export async function getAwsRoles(): Promise<AwsRoleEntry[]> {
+  return sanitizeRoles((await read()).aws?.roles);
+}
+
+/** Replaces the role catalog (validated by the caller); the sign-in fields are kept. */
+export async function setAwsRoles(roles: AwsRoleEntry[]): Promise<void> {
+  const cfg = await read();
+  await write({ ...cfg, aws: { ...(cfg.aws ?? emptyAwsSettings()), roles: roles.map((r) => ({ ...r })) } });
 }
 
 /** Seconds an undeclared scanned port must keep serving before fallback preview; 0 when absent/invalid. */

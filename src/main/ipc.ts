@@ -94,6 +94,8 @@ import {
 import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
+import { registerAwsRolesIpc } from './awsRolesIpc.js';
+import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
 import { liveEnvHashes } from './localSessions.js';
@@ -1516,6 +1518,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         lastUsedAt: ws.lastUsedAt
       };
       await writeWorkspaceManifest(spec);
+      refreshAwsFiles(spec.id);
       invalidateWorkspaceList();
       setWorkspaceDefault(spec.id, spec.mirror.default);
       jsonlWatcher?.registerWorkspace(input.id);
@@ -1950,6 +1953,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // Tear down the per-id MCP listener + socket dir (#117). Keyed by workspace
     // id, which lives in opts.id (containerId is the Docker id). Best-effort.
     if (opts?.id) removeWorkspaceSocket(opts.id);
+    if (opts?.id) getAwsCredBroker().forget(opts.id);
     if (opts?.id) jsonlWatcher?.unregisterLocalWorkspace(opts.id);
     // Drop a container workspace's peer-status watch (its state dir, incl.
     // .claude/sessions, is removed). The shared host ~/.claude/sessions dir used
@@ -2872,6 +2876,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   // fields escape the fold (privacy contract lives in planUsage.ts).
   ipcMain.handle('observability:planUsage', (_e, opts?: { windowS?: number; at?: number }) => computePlanUsage(opts));
   setPlanUsageHandler((opts) => computePlanUsage(opts));
+  registerAwsRolesIpc(ipcMain, getAwsRolesService());
+  installAwsCredentials();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
     return listTabs(getTabReport(), allowed, workspaceId, {

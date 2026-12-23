@@ -53,3 +53,19 @@ export interface AwsSettingsView extends AwsSignInSettings {
 export interface AwsChange {
   cause: 'sign-in' | 'token-refreshed' | 'sign-out' | 'expired' | 'roles';
 }
+
+/** aws:listRoles: a catalog entry and how many workspaces use it. */
+export interface AwsRoleUsageView extends AwsRoleView {
+  usedBy: number;
+}
+
+/** aws:workspaceRoles: one assigned role, in assignment order (index 0 is the default). */
+export interface AwsWorkspaceRoleView {
+  name: string;
+  accountId: string;
+  roleName: string;
+  isDefault: boolean;
+  /** Epoch ms of the last credentials served this app run. */
+  lastUsedAt: number | null;
+  credsExpireAt: number | null;
+}

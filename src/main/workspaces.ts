@@ -27,6 +27,8 @@ import { sanitizeInboxConfig } from './inbox/inboxPolicy.js';
 import { normalizeCaptureSettings, type CaptureSettings } from '../preload/captureSettings.js';
 import { normalizeHostUrl, safeLogin } from './remoteUrl.js';
 import { sanitizeMounts, type ExtraMount } from '../preload/extraMounts.js';
+import { sanitizeAwsRoleNames } from './aws/catalog.js';
+import { withAwsRolesLock } from './awsRoles.js';
 
 export type WorkspaceState = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
@@ -219,6 +221,8 @@ export interface WorkspaceSpec {
   resources?: WorkspaceResources;
   /** kind 'container' only: extra host folders bound into the container. */
   mounts?: ExtraMount[];
+  /** kind 'container' only: AWS catalog profile names; index 0 is the default. Written via aws:setWorkspaceRoles. */
+  awsRoles?: string[];
   /** Local and container only: remote workspaces this one publishes transcripts to. */
   publish?: WorkspacePublish;
   /** Durable-transcript-mirror defaults. Factory `on`/`delete` when absent. */
@@ -403,6 +407,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       },
       resources: parsed.resources,
       mounts: kind === 'container' ? sanitizeMounts((parsed as { mounts?: unknown }).mounts) : undefined,
+      awsRoles: kind === 'container' ? sanitizeAwsRoleNames((parsed as { awsRoles?: unknown }).awsRoles) : undefined,
       publish: kind === 'remote' ? undefined : sanitizePublish((parsed as { publish?: unknown }).publish),
       mirror: {
         default: parsed.mirror?.default === 'off' ? 'off' : FACTORY_MIRROR.default,
@@ -466,7 +471,21 @@ export function manifestInvariant(spec: WorkspaceSpec): string | null {
   return null;
 }
 
-export async function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
+/** Writes `spec` but keeps the on-disk `awsRoles`: a writer holding an older read must not
+ *  restore a removed or renamed role. Only the aws:* role service changes them. */
+export function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
+  return withAwsRolesLock(async () => {
+    const onDisk = spec.kind === 'container' ? (await readWorkspaceManifest(spec.id))?.awsRoles : undefined;
+    await writeManifestFile({ ...spec, awsRoles: onDisk });
+  });
+}
+
+/** Writes `spec` including its `awsRoles`. Caller holds withAwsRolesLock. */
+export function writeWorkspaceManifestAwsRoles(spec: WorkspaceSpec): Promise<void> {
+  return writeManifestFile(spec);
+}
+
+async function writeManifestFile(spec: WorkspaceSpec): Promise<void> {
   // Every manifest write funnels through here — create, edit,
   // touchWorkspaceUsed, migration — which makes it the one place a violation
   // can't slip past, whichever caller produced it. The stack is the point:

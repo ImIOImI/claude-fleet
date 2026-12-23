@@ -20,7 +20,7 @@ vi.mock('electron', () => ({
 const logged: Array<{ type: string; level: string; workspaceId?: string }> = [];
 vi.mock('./errorLog.js', () => ({ logError: (p: { type: string; level: string; workspaceId?: string }) => { logged.push(p); } }));
 
-const { listWorkspaceManifests, readWorkspaceManifest, writeWorkspaceManifest } = await import('./workspaces.js');
+const { listWorkspaceManifests, readWorkspaceManifest, writeWorkspaceManifest, writeWorkspaceManifestAwsRoles } = await import('./workspaces.js');
 const { stateRoot, workspaceManifestPath } = await import('./paths.js');
 
 const spec = (id: string) => ({
@@ -78,4 +78,21 @@ it('keeps a sanitized publish block on a local manifest', async () => {
   const R = '01JC00000000000000000000R1';
   await writeRaw('E', { ...spec('E'), kind: 'local', publish: { to: [R, 'junk'], since: { [R]: 5 } } });
   expect((await readWorkspaceManifest('E'))?.publish).toEqual({ to: [R], since: { [R]: 5 } });
+});
+
+it('keeps awsRoles in order on a container manifest and drops them elsewhere', async () => {
+  await writeRaw('E', { ...spec('E'), awsRoles: ['ro', 'plan', 'ro', 'bad name'] });
+  expect((await readWorkspaceManifest('E'))?.awsRoles).toEqual(['ro', 'plan']);
+  await writeRaw('F', { ...spec('F'), kind: 'local', awsRoles: ['ro'] });
+  expect((await readWorkspaceManifest('F'))?.awsRoles).toBeUndefined();
+});
+
+it('a manifest write holding a stale read keeps the on-disk awsRoles', async () => {
+  const stale = { ...spec('G'), awsRoles: ['prod-admin', 'ro'] };
+  await writeWorkspaceManifestAwsRoles(stale);
+  await writeWorkspaceManifestAwsRoles({ ...spec('G'), awsRoles: ['ro'] });
+  await writeWorkspaceManifest({ ...stale, lastUsedAt: 2 });
+  const m = await readWorkspaceManifest('G');
+  expect(m?.awsRoles).toEqual(['ro']);
+  expect(m?.lastUsedAt).toBe(2);
 });

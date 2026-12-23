@@ -43,6 +43,7 @@ import {
   CONTAINER_MCP_TOKEN,
   MCP_TCP_PORT
 } from './mcpSocket.js';
+import { awsConfigEnv } from './aws/configWriter.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
 import { BrokerClient, brokerPtyStream } from './broker.js';
 import { randomUUID } from 'node:crypto';
@@ -603,6 +604,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   // Windows: tell the broker to listen on loopback TCP instead of a unix
   // socket. The host connects via the published 127.0.0.1:<hostPort>.
   if (isWindows) envArr.push(`CLAUDE_FLEET_BROKER_TCP_PORT=${BROKER_TCP_PORT}`);
+  envArr.push(...awsConfigEnv(resolvedEnv));
 
   // In-container cwd. Reused for the WorkingDir below and for seeding the
   // trust acceptance in ~/.claude.json (claude keys trust by directory).

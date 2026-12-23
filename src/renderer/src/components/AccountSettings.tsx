@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AccountStatus, GithubClientIdSetting, SignInStart } from '../../../preload';
 import { GITHUB_CLIENT_ID_ENV } from '../../../preload/githubClientId';
 import { AwsAccountSection } from './AwsAccountSection';
+import { AwsRolesCatalog } from './AwsRolesCatalog';
 import { accountAvatar, accountControls, clientIdDraftError, clientIdField, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, type SignInRun } from '../accountView';
 
 interface ActiveRun extends SignInRun {
@@ -342,6 +343,7 @@ export function AccountSettings({
         {error && <div className="form-hint error-text">{error}</div>}
       </div>
       <AwsAccountSection />
+      <AwsRolesCatalog />
     </div>
   );
 }

@@ -138,6 +138,19 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     // Host-only tools never reach the desktop surface.
     expect(names).not.toContain('cost_by_owner');
 
+    // fleet/awsCredentials is answered before MCP routing and never listed; an
+    // unassigned profile is refused. Startup wrote the helper and a header-only config.
+    expect(names.filter((n) => /aws/i.test(n))).toEqual([]);
+    const aws = await client.call('fleet/awsCredentials', { profile: 'nope' });
+    expect(aws.result).toBeUndefined();
+    expect((aws.error as { message?: string }).message).toBe(
+      'claude-fleet: role "nope" isn\'t assigned to this workspace. Add it under Edit workspace → AWS roles.'
+    );
+    await expect
+      .poll(() => { try { return readFileSync(path.join(userDataDir, 'mcp', id, 'aws-config'), 'utf8'); } catch { return ''; } })
+      .toBe('# Written by claude-fleet. Edits are overwritten.\n');
+    expect(readFileSync(path.join(userDataDir, 'mcp', id, 'aws-cred.cjs'), 'utf8')).toContain('fleet/awsCredentials');
+
     // expose_port: listed, advertised in the server instructions, validated host-side.
     expect(names).toContain('expose_port');
     expect((init.result as { instructions?: string }).instructions ?? '').toContain('expose_port');
