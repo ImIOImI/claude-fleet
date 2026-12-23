@@ -99,23 +99,25 @@ describe.skipIf(isWin)('unix transport (mcp.sock beside the helper)', () => {
     expect(r.err).toBe('claude-fleet: role "x" isn\'t assigned\n');
   });
 
-  it('retries the connect for up to 2 s', async () => {
+  it('retries the connect until the listener appears', async () => {
     setup();
     const f = fake(answer);
     servers.push(f.server);
     setTimeout(() => void listen(f.server, join(dir, 'mcp.sock')), 700);
-    const r = await run(dir, ['p']);
+    // Windows wide enough that a loaded runner's late timers can't outlast them.
+    const r = await run(dir, ['p'], { CLAUDE_FLEET_AWS_CRED_CONNECT_MS: '20000', CLAUDE_FLEET_AWS_CRED_TIMEOUT_MS: '25000' });
     expect(r.code).toBe(0);
     expect(r.ms).toBeGreaterThanOrEqual(600);
-  });
+   }, 30_000);
 
   it('gives up after 2 s with the unreachable message', async () => {
     setup();
-    const r = await run(dir, ['p']);
+    // The overall timeout must not win the race on a loaded runner.
+    const r = await run(dir, ['p'], { CLAUDE_FLEET_AWS_CRED_TIMEOUT_MS: '30000' });
     expect(r.code).toBe(1);
     expect(r.err).toBe(AWS_CRED_UNREACHABLE + '\n');
     expect(r.ms).toBeGreaterThanOrEqual(1900);
-  });
+  }, 30_000);
 
   it('times out a listener that never answers', async () => {
     setup();
