@@ -29,6 +29,7 @@ import { normalizeHostUrl, safeLogin } from './remoteUrl.js';
 import { sanitizeMounts, type ExtraMount } from '../preload/extraMounts.js';
 import { sanitizeAwsRoleNames } from './aws/catalog.js';
 import { withAwsRolesLock } from './awsRoles.js';
+import { sanitizeGithubAccess, type GithubAccess } from '../preload/githubTokenTypes.js';
 
 export type WorkspaceState = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
@@ -223,6 +224,8 @@ export interface WorkspaceSpec {
   mounts?: ExtraMount[];
   /** kind 'container' only: AWS catalog profile names; index 0 is the default. Written via aws:setWorkspaceRoles. */
   awsRoles?: string[];
+  /** kind 'container' only: repositories and level for per-operation GitHub App tokens. Written via github:setWorkspaceAccess. */
+  githubAccess?: GithubAccess;
   /** Local and container only: remote workspaces this one publishes transcripts to. */
   publish?: WorkspacePublish;
   /** Durable-transcript-mirror defaults. Factory `on`/`delete` when absent. */
@@ -348,6 +351,8 @@ export interface Workspace extends WorkspaceSpec {
   envStale?: boolean;
   /** Set by `workspace:list` only: has AWS roles, but its container predates AWS_CONFIG_FILE. */
   awsEnvMissing?: boolean;
+  /** Set by `workspace:list` only: the container's GitHub token wiring doesn't match `githubAccess`. */
+  githubEnvMissing?: boolean;
 }
 
 /**
@@ -410,6 +415,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       resources: parsed.resources,
       mounts: kind === 'container' ? sanitizeMounts((parsed as { mounts?: unknown }).mounts) : undefined,
       awsRoles: kind === 'container' ? sanitizeAwsRoleNames((parsed as { awsRoles?: unknown }).awsRoles) : undefined,
+      githubAccess: kind === 'container' ? sanitizeGithubAccess((parsed as { githubAccess?: unknown }).githubAccess) : undefined,
       publish: kind === 'remote' ? undefined : sanitizePublish((parsed as { publish?: unknown }).publish),
       mirror: {
         default: parsed.mirror?.default === 'off' ? 'off' : FACTORY_MIRROR.default,
@@ -473,19 +479,23 @@ export function manifestInvariant(spec: WorkspaceSpec): string | null {
   return null;
 }
 
-/** Writes `spec` but keeps the on-disk `awsRoles`: a writer holding an older read must not
- *  restore a removed or renamed role. Only the aws:* role service changes them. */
+/** Writes `spec` but keeps the on-disk `awsRoles` and `githubAccess`: a writer holding an older
+ *  read must not restore a removed role or repository. Only aws:setWorkspaceRoles/the role
+ *  service and github:setWorkspaceAccess change them. */
 export function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
   return withAwsRolesLock(async () => {
-    const onDisk = spec.kind === 'container' ? (await readWorkspaceManifest(spec.id))?.awsRoles : undefined;
-    await writeManifestFile({ ...spec, awsRoles: onDisk });
+    const onDisk = spec.kind === 'container' ? await readWorkspaceManifest(spec.id) : null;
+    await writeManifestFile({ ...spec, awsRoles: onDisk?.awsRoles, githubAccess: onDisk?.githubAccess });
   });
 }
 
-/** Writes `spec` including its `awsRoles`. Caller holds withAwsRolesLock. */
+/** Writes `spec` including its `awsRoles` and `githubAccess`. Caller holds withAwsRolesLock. */
 export function writeWorkspaceManifestAwsRoles(spec: WorkspaceSpec): Promise<void> {
   return writeManifestFile(spec);
 }
+
+/** Same as writeWorkspaceManifestAwsRoles; the github access service's writer. Caller holds withAwsRolesLock. */
+export const writeWorkspaceManifestGithubAccess = writeWorkspaceManifestAwsRoles;
 
 async function writeManifestFile(spec: WorkspaceSpec): Promise<void> {
   // Every manifest write funnels through here — create, edit,

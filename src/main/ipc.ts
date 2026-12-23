@@ -99,6 +99,10 @@ import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAws
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
 import { createAwsEnvProbe } from './awsEnvMissing.js';
+import { registerGithubIpc } from './githubIpc.js';
+import { validateGithubAccess } from '../preload/githubTokenTypes.js';
+import { createGithubEnvProbe } from './githubEnvMissing.js';
+import { getGithubAccessService, getGithubAppService } from './githubTokensInstance.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
@@ -660,6 +664,8 @@ interface WorkspaceCreatePayload {
   mirror?: WorkspaceMirror;
   /** Knowledge-capture settings (#483 §5a); normalized server-side, absent ⇒ defaults. */
   knowledgeCapture?: unknown;
+  /** kind 'container' only: GitHub access for a new workspace (validated server-side); a recreate keeps the stored one. */
+  githubAccess?: unknown;
 }
 
 // Last-known container states for daemon-down synthesis (#380). In-memory
@@ -725,6 +731,10 @@ export function invalidateWorkspaceList(): void {
 
 const withAwsEnvMissing = createAwsEnvProbe((containerId) =>
   MOCK_MODE ? Promise.resolve(true) : realDocker.containerEnvHas(containerId, 'AWS_CONFIG_FILE')
+);
+
+const withGithubEnvMissing = createGithubEnvProbe((containerId, key) =>
+  MOCK_MODE ? Promise.resolve(null) : realDocker.containerEnvHas(containerId, key)
 );
 
 const envStaleDeps = {
@@ -1425,7 +1435,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       all.filter((w) => w.state === 'running' && w.kind === 'container').map((w) => w.id)
     );
     mockPorts?.reconcile(all.filter((w) => w.state === 'running').map((w) => w.id));
-    return withAwsEnvMissing(await withEnvStale(all, envStaleDeps));
+    return withGithubEnvMissing(await withAwsEnvMissing(await withEnvStale(all, envStaleDeps)));
   });
 
   ipcMain.handle(
@@ -1457,6 +1467,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         throw new Error('Pick a model endpoint for this workspace.');
       }
       const mounts = await mountsFor(kind, input.id, input.mounts);
+      // Set at create so the container gets its GitHub wiring now; a recreate keeps the stored access, never a stale form's.
+      const newGithubAccess =
+        kind === 'container' && !prior && input.githubAccess !== undefined && input.githubAccess !== null
+          ? validateGithubAccess(input.githubAccess)
+          : undefined;
+      const githubAccess = kind === 'container' ? (prior ? prior.githubAccess : newGithubAccess) : undefined;
 
       // Name-uniqueness is checked here (and not in the renderer alone) so
       // a stale list doesn't allow duplicates through.
@@ -1485,7 +1501,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         harness: sanitizeHarness(input.harness, { kind, authMode: input.authMode }),
         kind,
         workspaceRoot: input.workspaceRoot,
-        knowledgeCapture
+        knowledgeCapture,
+        githubAccess
       });
 
       const spec: WorkspaceSpec = {
@@ -1523,6 +1540,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         lastUsedAt: ws.lastUsedAt
       };
       await writeWorkspaceManifest(spec);
+      if (newGithubAccess) await getGithubAccessService().setWorkspaceAccess(spec.id, newGithubAccess);
       refreshAwsFiles(spec.id);
       invalidateWorkspaceList();
       setWorkspaceDefault(spec.id, spec.mirror.default);
@@ -2892,6 +2910,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     setWorkspaceRoles: thenInvalidate(awsRoles.setWorkspaceRoles)
   });
   installAwsCredentials();
+  const githubAccess = getGithubAccessService();
+  // Access writes change workspace:list rows (githubAccess, githubEnvMissing).
+  registerGithubIpc(ipcMain, getGithubAppService(), {
+    ...githubAccess,
+    setWorkspaceAccess: thenInvalidate(githubAccess.setWorkspaceAccess)
+  });
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
     return listTabs(getTabReport(), allowed, workspaceId, {
