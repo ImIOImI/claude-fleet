@@ -51,6 +51,7 @@ export class GithubAppSettings {
   private client: GithubAppClient | null = null;
   private clientAppId: string | null = null;
   private notice: string | null = null;
+  private readonly autoListed = new WeakSet<GithubAppClient>();
   /** Serializes writes so a clear can't interleave with a save. */
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -90,7 +91,9 @@ export class GithubAppSettings {
     const appId = await this.deps.getAppId();
     if (!client) return { configured: false, appId, installations: [], notice: this.notice };
     let installations = client.installations();
-    if (!installations) {
+    // Listed once per client here; a failure stays a notice until a refresh or a settings change.
+    if (!installations && !this.autoListed.has(client)) {
+      this.autoListed.add(client);
       try {
         installations = await client.refresh();
         this.notice = null;

@@ -72,12 +72,16 @@ describe('GithubAppSettings', () => {
     await expect(svc.putSettings({ appId: '42', privateKeyPem: pem })).rejects.toThrow(/vault is unavailable/);
   });
 
-  it('a rejected App ID shows as a notice, not an error', async () => {
-    const { svc, pem } = await rig();
+  it('a rejected App ID shows as a notice, not an error, and status does not retry it', async () => {
+    const { svc, pem, gh } = await rig();
     const st = await svc.putSettings({ appId: '43', privateKeyPem: pem });
     expect(st.configured).toBe(true);
     expect(st.installations).toEqual([]);
     expect(st.notice).toMatch(/rejected the App ID or private key \(401\)/);
+    const lists = () => gh.requests.filter((r) => r.path.startsWith('/app/installations?')).length;
+    const before = lists();
+    expect((await svc.status()).notice).toMatch(/401/);
+    expect(lists()).toBe(before);
   });
 
   it('refreshInstallations picks up a new installation', async () => {
