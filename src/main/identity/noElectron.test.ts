@@ -142,3 +142,64 @@ describe('src/main/identity has no electron dependency', () => {
     });
   }
 });
+
+// src/main/aws/ follows the same rule (the spec's units import no Electron),
+// with its own allowlist: aws/ siblings, ../vaultScopes.js, type-only
+// ../../preload/awsTypes.js, node:* and the AWS SDK clients. The singleton
+// that wires the real vault and config.json is the one exemption.
+const AWS_ROOT = '/src/main/aws';
+const AWS_PRELOAD_TYPES = '/src/preload/awsTypes.js';
+const AWS_PACKAGES = new Set(['@aws-sdk/client-sso-oidc', '@aws-sdk/client-sso', '@aws-sdk/client-sts']);
+const AWS_EXEMPT = new Set(['ssoServiceInstance.ts']);
+
+function awsViolation(fileRel: string, s: Specifier): string | null {
+  if (s.spec.startsWith('node:') || AWS_PACKAGES.has(s.spec)) return null;
+  if (!s.spec.startsWith('./') && !s.spec.startsWith('../')) return `bare specifier ${s.spec}`;
+  if (!s.spec.endsWith('.js')) return `relative specifier ${s.spec} must end in .js`;
+  const resolved = posix.resolve(posix.dirname(posix.join(AWS_ROOT, fileRel)), s.spec);
+  if (resolved.startsWith(`${AWS_ROOT}/`) && !AWS_EXEMPT.has(resolved.slice(AWS_ROOT.length + 1).replace(/\.js$/, '.ts'))) return null;
+  if (resolved === VAULT_SCOPES) return null;
+  if (resolved === AWS_PRELOAD_TYPES) return s.typeOnly ? null : `${s.spec} must be imported type-only`;
+  return `${s.spec} leaves src/main/aws/`;
+}
+
+const awsCheck = (src: string, fileRel = 'x.ts'): string[] =>
+  extractSpecifiers(src)
+    .map((s) => awsViolation(fileRel, s))
+    .filter((v): v is string => v !== null);
+
+describe('aws import guard (allowlist)', () => {
+  it.each([
+    ['electron', `import { app } from 'electron';`],
+    ['../vault.js', `import * as vault from '../vault.js';`],
+    ['../config.js', `import { getAwsSettings } from '../config.js';`],
+    ['the singleton', `import { getAwsSsoService } from './ssoServiceInstance.js';`],
+    ['another SDK package', `import { S3Client } from '@aws-sdk/client-s3';`],
+    ['value import of preload types', `import { AwsStatus } from '../../preload/awsTypes.js';`]
+  ])('catches %s', (_label, src) => {
+    expect(awsCheck(src)).not.toEqual([]);
+  });
+
+  it.each([
+    ['a sibling', `import { AwsSsoError } from './ssoApi.js';`],
+    ['../vaultScopes.js', `import { AWS_IDENTITY_SCOPE } from '../vaultScopes.js';`],
+    ['type-only preload types', `import type { AwsStatus } from '../../preload/awsTypes.js';`],
+    ['an SDK client', `import { STSClient } from '@aws-sdk/client-sts';`]
+  ])('allows %s', (_label, src) => {
+    expect(awsCheck(src)).toEqual([]);
+  });
+});
+
+describe('src/main/aws has no electron dependency', () => {
+  const dir = join(__dirname, '../aws');
+  const files = walk(dir).filter((f) => !AWS_EXEMPT.has(relative(dir, f).split(sep).join('/')));
+  it('has modules to check', () => {
+    expect(files.length).toBeGreaterThan(0);
+  });
+  for (const file of files) {
+    const rel = relative(dir, file).split(sep).join('/');
+    it(`${rel} imports only allowlisted modules`, () => {
+      expect(awsCheck(readFileSync(file, 'utf8'), rel)).toEqual([]);
+    });
+  }
+});

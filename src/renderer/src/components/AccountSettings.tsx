@@ -1,8 +1,9 @@
-// Settings › Account: GitHub device-flow sign-in and sign-out. Each action
+// Settings › Account: GitHub device-flow sign-in and sign-out, then AWS. Each action
 // applies at once (no batch Save). This panel only ever sees AccountStatus.
 import { useEffect, useRef, useState } from 'react';
 import type { AccountStatus, GithubClientIdSetting, SignInStart } from '../../../preload';
 import { GITHUB_CLIENT_ID_ENV } from '../../../preload/githubClientId';
+import { AwsAccountSection } from './AwsAccountSection';
 import { accountAvatar, accountControls, clientIdDraftError, clientIdField, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, type SignInRun } from '../accountView';
 
 interface ActiveRun extends SignInRun {
@@ -340,6 +341,7 @@ export function AccountSettings({
         )}
         {error && <div className="form-hint error-text">{error}</div>}
       </div>
+      <AwsAccountSection />
     </div>
   );
 }

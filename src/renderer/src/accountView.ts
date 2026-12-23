@@ -1,5 +1,5 @@
 // Pure copy, control state and the poll loop for Settings → Account.
-import type { AccountSso, AccountStatus, SignInPoll, SignInStart } from '../../preload/identityTypes';
+import type { AccountSso, AccountStatus, SignInStart } from '../../preload/identityTypes';
 import { githubAvatarUrl } from '../../preload/sessionOwner';
 import { isValidGithubClientId, type GithubClientIdSetting } from '../../preload/githubClientId';
 
@@ -64,21 +64,22 @@ export interface SignInRun {
 
 export const SIGN_IN_EXPIRED = 'The sign-in code expired. Start again.';
 
-export type SignInOutcome = { kind: 'done'; status: AccountStatus } | { kind: 'error'; message: string } | { kind: 'cancelled' };
+export type SignInOutcome<S = AccountStatus> = { kind: 'done'; status: S } | { kind: 'error'; message: string } | { kind: 'cancelled' };
+type PollStep<S> = { state: 'pending'; intervalMs: number } | { state: 'done'; status: S } | { state: 'error'; message: string };
 
 /** Polls strictly one at a time and stops at the code's expiry. A `done` is
  *  honoured even after Cancel: the sign-in had already been saved. */
-export async function driveSignIn(
+export async function driveSignIn<S = AccountStatus>(
   flow: Pick<SignInStart, 'intervalMs' | 'expiresAt'>,
-  api: { poll(): Promise<SignInPoll>; wait(ms: number): Promise<void>; now(): number },
+  api: { poll(): Promise<PollStep<S>>; wait(ms: number): Promise<void>; now(): number },
   run: SignInRun
-): Promise<SignInOutcome> {
+): Promise<SignInOutcome<S>> {
   let delay = flow.intervalMs;
   for (;;) {
     await api.wait(Math.max(0, Math.min(delay, flow.expiresAt - api.now())));
     if (run.cancelled) return { kind: 'cancelled' };
     if (api.now() >= flow.expiresAt) return { kind: 'error', message: SIGN_IN_EXPIRED };
-    let r: SignInPoll;
+    let r: PollStep<S>;
     try {
       r = await api.poll();
     } catch (err) {
