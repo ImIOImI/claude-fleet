@@ -1,6 +1,6 @@
 // Runs the generated gh-cred.cjs (and bin/gh) against fake MCP listeners on both transports.
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,18 +186,17 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
     const f = await setup();
     // A script's comm is its file name, so this stands in for git's HTTPS transport.
     const transport = join(dir, 'git-remote-https');
+    const exitedFile = join(dir, 'exited');
     writeFileSync(
       transport,
-      `#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\npassword=ghs_late\\n' | "${process.execPath}" "${helper()}" git-credential store\necho stored\nsleep 1.5\n`
+      `#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\npassword=ghs_late\\n' | "${process.execPath}" "${helper()}" git-credential store\necho stored\nsleep 1.5\n"${process.execPath}" -e "require('fs').writeFileSync('${exitedFile}', String(Date.now()))"\n`
     );
     chmodSync(transport, 0o755);
     const r = await run(transport, []);
-    const exitedAt = Date.now();
     expect(r.out).toBe('stored\n');
-    expect(f.reqs).toEqual([]);
     await waitFor(() => f.reqs.length > 0);
     expect(f.reqs[0]).toMatchObject({ method: 'fleet/githubRevoke', params: { token: 'ghs_late' } });
-    expect(f.reqs[0].at).toBeGreaterThanOrEqual(exitedAt - 100);
+    expect(f.reqs[0].at).toBeGreaterThanOrEqual(Number(readFileSync(exitedFile, 'utf8')));
   }, 20_000);
 
   it('reports unreachable when nothing listens', async () => {
@@ -273,11 +272,11 @@ describe.skipIf(isWin)('gh shim', () => {
 
   it('forwards SIGTERM to gh, exits 128+15 and revokes', async () => {
     const f = await setup();
-    fakeGh('echo started; exec sleep 30');
+    const started = join(dir, 'started');
+    fakeGh(`touch '${started}'; exec sleep 30`);
     let pid = 0;
     const p = run(helper(), ['gh', '--', 'pr', 'view', '-R', 'acme/api'], { env: { PATH: PATH() }, onSpawn: (x) => (pid = x) });
-    await waitFor(() => f.reqs.length === 1);
-    await new Promise((r) => setTimeout(r, 500));
+    await waitFor(() => existsSync(started));
     process.kill(pid, 'SIGTERM');
     const r = await p;
     expect(r.code).toBe(143);
