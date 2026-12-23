@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { renderAwsConfig, withKeyLock, writeAwsFiles } from './configWriter.js';
+import { awsConfigEnv, renderAwsConfig, withKeyLock, writeAwsFiles } from './configWriter.js';
 
 const r = (name: string, region = 'us-east-1') => ({ name, roleArn: 'arn:aws:iam::123456789012:role/x', region, durationSec: 3600 });
 
@@ -60,4 +60,9 @@ it('withKeyLock serializes per key and survives a failure', async () => {
   await expect(slow).rejects.toThrow('boom');
   await expect(second).resolves.toBe(2);
   expect(order).toEqual(['first', 'second']);
+});
+
+it('sets AWS_CONFIG_FILE unless the workspace env already does', () => {
+  expect(awsConfigEnv({ FOO: '1' })).toEqual(['AWS_CONFIG_FILE=/fleet/mcp/aws-config']);
+  expect(awsConfigEnv({ AWS_CONFIG_FILE: '/x' })).toEqual([]);
 });

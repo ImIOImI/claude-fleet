@@ -17,6 +17,7 @@ import { resolvePerfConfig } from './perfConfig.js';
 import { getPerfTelemetry, getPerfOtlp, getKnowledgeCapture, getKnowledgeCaptureDailyCap } from './config.js';
 import { instrumentIpcHandle } from './perfIpc.js';
 import { EMBED_MODEL_ID } from './vectors.js';
+import { refreshAwsFiles } from './awsRolesInstance.js';
 import { startMcpServer, stopMcpServer, ensureWorkspaceSocket, setMcpStatusListener, setQueryEmbedder, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, setReadSource, TOOLS } from './mcpServer.js';
 import { broadcastMcpStatus } from './mcpStatusBroadcast.js';
 import { ensureBuiltinLoadouts } from './loadouts.js';
@@ -644,6 +645,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
     // server process — a tab Refresh or a new session, not a container rebuild.
     for (const m of manifests) {
       if (m.kind !== 'container') continue;
+      refreshAwsFiles(m.id);
       const workingDir = `/workspace/${m.workspaceSubdir}`.replace(/\/$/, '') || '/workspace';
       ensureWorkspaceClaudeJson(m.id, workingDir).catch((e) =>
         logError({

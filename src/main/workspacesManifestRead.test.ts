@@ -79,3 +79,10 @@ it('keeps a sanitized publish block on a local manifest', async () => {
   await writeRaw('E', { ...spec('E'), kind: 'local', publish: { to: [R, 'junk'], since: { [R]: 5 } } });
   expect((await readWorkspaceManifest('E'))?.publish).toEqual({ to: [R], since: { [R]: 5 } });
 });
+
+it('keeps awsRoles in order on a container manifest and drops them elsewhere', async () => {
+  await writeRaw('E', { ...spec('E'), awsRoles: ['ro', 'plan', 'ro', 'bad name'] });
+  expect((await readWorkspaceManifest('E'))?.awsRoles).toEqual(['ro', 'plan']);
+  await writeRaw('F', { ...spec('F'), kind: 'local', awsRoles: ['ro'] });
+  expect((await readWorkspaceManifest('F'))?.awsRoles).toBeUndefined();
+});

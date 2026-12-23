@@ -94,6 +94,9 @@ import {
 import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
+import { registerAwsRolesIpc } from './awsRolesIpc.js';
+import { withAwsRolesLock } from './awsRoles.js';
+import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
 import { liveEnvHashes } from './localSessions.js';
@@ -1508,6 +1511,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         env: manifestEnvOnWrite(await vault.isMigrated(), prior?.env),
         resources: input.resources,
         mounts,
+        // Recreating a deleted container workspace keeps its AWS roles.
+        awsRoles: kind === 'container' ? prior?.awsRoles : undefined,
         mirror: input.mirror ?? FACTORY_MIRROR,
         knowledgeCapture,
         // Recreating a deleted workspace keeps its opt-in; the renderer can't set it here.
@@ -1516,6 +1521,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         lastUsedAt: ws.lastUsedAt
       };
       await writeWorkspaceManifest(spec);
+      refreshAwsFiles(spec.id);
       invalidateWorkspaceList();
       setWorkspaceDefault(spec.id, spec.mirror.default);
       jsonlWatcher?.registerWorkspace(input.id);
@@ -1777,17 +1783,22 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // incoming spec — even set to undefined, e.g. clearing `accessibility` by
       // toggling reachability off — is authoritative and overrides existing.
       const beforeCapture = effectiveCaptureSettings(existing);
-      await writeWorkspaceManifest({
-        ...(existing ?? {}),
-        ...spec,
-        workspaceRoot,
-        launcher: incomingLauncher,
-        mounts,
-        publish,
-        harness: sanitizeHarness(spec.harness, spec),
-        env: manifestEnvOnWrite(await vault.isMigrated(), existing?.env),
-        remote: undefined
-      });
+      const envOnWrite = manifestEnvOnWrite(await vault.isMigrated(), existing?.env);
+      // awsRoles is written only by aws:setWorkspaceRoles and catalog renames; re-read under their lock.
+      await withAwsRolesLock(async () =>
+        writeWorkspaceManifest({
+          ...(existing ?? {}),
+          ...spec,
+          workspaceRoot,
+          launcher: incomingLauncher,
+          mounts,
+          publish,
+          harness: sanitizeHarness(spec.harness, spec),
+          env: envOnWrite,
+          awsRoles: (await readWorkspaceManifest(spec.id))?.awsRoles,
+          remote: undefined
+        })
+      );
       for (const id of existing?.publish?.to ?? []) if (!publish?.to.includes(id)) await deletePublishCursor(spec.id, id);
       publisher?.bump(spec.id);
       // #483 §5a: a form edit of the capture settings is logged (actor 'user')
@@ -1950,6 +1961,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // Tear down the per-id MCP listener + socket dir (#117). Keyed by workspace
     // id, which lives in opts.id (containerId is the Docker id). Best-effort.
     if (opts?.id) removeWorkspaceSocket(opts.id);
+    if (opts?.id) getAwsCredBroker().forget(opts.id);
     if (opts?.id) jsonlWatcher?.unregisterLocalWorkspace(opts.id);
     // Drop a container workspace's peer-status watch (its state dir, incl.
     // .claude/sessions, is removed). The shared host ~/.claude/sessions dir used
@@ -2872,6 +2884,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   // fields escape the fold (privacy contract lives in planUsage.ts).
   ipcMain.handle('observability:planUsage', (_e, opts?: { windowS?: number; at?: number }) => computePlanUsage(opts));
   setPlanUsageHandler((opts) => computePlanUsage(opts));
+  registerAwsRolesIpc(ipcMain, getAwsRolesService());
+  installAwsCredentials();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
     return listTabs(getTabReport(), allowed, workspaceId, {

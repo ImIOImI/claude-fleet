@@ -26,6 +26,11 @@ export function renderAwsConfig(roles: AwsRoleEntry[]): string {
   return HEADER + sections.join('\n');
 }
 
+/** Container env pointing the AWS CLI/SDK at the bound config; a workspace's own value wins. */
+export function awsConfigEnv(resolvedEnv: Record<string, string>): string[] {
+  return Object.hasOwn(resolvedEnv, 'AWS_CONFIG_FILE') ? [] : [`AWS_CONFIG_FILE=${CONTAINER_AWS_CONFIG}`];
+}
+
 const locks = new Map<string, Promise<unknown>>();
 
 /** Serialize work per key (a workspace id); a failed task doesn't block the next. */

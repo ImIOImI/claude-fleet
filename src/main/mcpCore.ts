@@ -260,6 +260,26 @@ export function setPlanUsageHandler(fn: PlanUsageHandler): void {
   planUsageHandler = fn;
 }
 
+/** Injected by the desktop: answers `fleet/awsCredentials` (aws-cred.cjs) for `callerId`.
+ *  Rejections carry the one line the helper prints. Unset (fleet-host) ⇒ refused. */
+export type AwsCredentialsHandler = (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
+let awsCredentialsHandler: AwsCredentialsHandler | null = null;
+/** Same strings as aws/credHelperScript.ts and aws/credBroker.ts (pinned in mcpServer.test.ts); kept literal so fleet-host's graph stays free of src/main/aws. */
+export const AWS_CREDENTIALS_METHOD = 'fleet/awsCredentials';
+const AWS_NOT_AVAILABLE = 'claude-fleet: AWS roles are only available in container workspaces.';
+export function setAwsCredentialsHandler(fn: AwsCredentialsHandler | null): void {
+  awsCredentialsHandler = fn;
+}
+
+async function awsCredentials(params: Record<string, unknown>, callerId: string): Promise<unknown> {
+  if (!awsCredentialsHandler) throw new RpcError(-32001, AWS_NOT_AVAILABLE);
+  try {
+    return await awsCredentialsHandler(callerId, params);
+  } catch (err) {
+    throw new RpcError(-32001, err instanceof Error ? err.message : String(err));
+  }
+}
+
 /** Injected by ipc.ts: open tabs from the renderer's latest report, scoped to `allowed`. */
 export type TabsHandler = (allowed: Set<string>, workspaceId: string | undefined) => Promise<unknown>;
 let tabsHandler: TabsHandler | null = null;
@@ -518,8 +538,14 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
   // handleMethod may return a Promise (the committee_* tools call async backend
   // effects); Promise.resolve() funnels both sync throws and async rejections
   // through the single .catch below.
+  // Credentials never go through MCP routing, so they can't reach tools/list or a transcript.
+  const aws = method === AWS_CREDENTIALS_METHOD;
+  if (aws && isNotification) {
+    inFlight.set(sock, (inFlight.get(sock) ?? 1) - 1);
+    return;
+  }
   Promise.resolve()
-    .then(() => handleMethod(method ?? '', params ?? {}, callerId))
+    .then(() => (aws ? awsCredentials(params ?? {}, callerId) : handleMethod(method ?? '', params ?? {}, callerId)))
     .then((result) => {
       if (!isNotification && result !== NO_REPLY) {
         reply({ jsonrpc: '2.0', id, result });

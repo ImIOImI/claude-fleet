@@ -7,10 +7,10 @@ import {
   AWS_ROLE_NAME_RE,
   type AwsRoleEntry
 } from './types.js';
+import { AWS_REGION_RE } from './settings.js';
 
 export const AWS_DEFAULT_DURATION_SEC = AWS_MAX_DURATION_SEC;
 export const AWS_ROLE_ARN_RE = /^arn:aws(?:-[a-z]+)*:iam::(\d{12}):role\/(?:[\w+=,.@-]+\/)*([\w+=,.@-]{1,64})$/;
-export const AWS_REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/;
 
 /** Validate one catalog entry from the renderer or disk; throws a user-facing message. */
 export function validateRoleEntry(raw: unknown): AwsRoleEntry {
