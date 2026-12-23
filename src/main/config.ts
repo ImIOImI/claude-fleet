@@ -13,6 +13,9 @@ import { toggleFavorite } from './ociCore.js';
 import { clampDailyCap } from '../preload/captureSettings.js';
 import { isValidGithubClientId } from '../preload/githubClientId.js';
 import { ConfigJsonError, parseStoreConfig, type StoreConfig } from './store/storeConfig.js';
+import { parseAwsConfig } from './aws/settings.js';
+import type { AwsSettings } from './aws/types.js';
+import type { AwsSignInSettings } from '../preload/awsTypes.js';
 
 /** Which plan the usage bar measures spend against. `custom` uses the
  *  user-entered token amount; the rest resolve to USAGE_BUDGET_PRESETS. */
@@ -123,6 +126,8 @@ interface AppConfig {
   /** Hand-edited only. Seconds an undeclared scanned port must keep serving
    *  before the fallback preview toast; absent/invalid ⇒ 0 (never). */
   ports?: { undeclaredToastAfterSec?: number };
+  /** Settings → Account → AWS: Identity Center sign-in fields and the role catalog. */
+  aws?: AwsSettings;
 }
 
 /** Defensively parse the persisted usageBudget (untrusted JSON on disk). */
@@ -241,7 +246,8 @@ async function read(): Promise<AppConfig> {
       knowledgeCaptureDailyCap:
         typeof parsed.knowledgeCaptureDailyCap === 'number' ? clampDailyCap(parsed.knowledgeCaptureDailyCap) : undefined,
       store: parsed.store,
-      ports: parsePortsConfig(parsed.ports)
+      ports: parsePortsConfig(parsed.ports),
+      aws: parseAwsConfig(parsed.aws)
     };
   } catch (e) {
     unreadable = (e as NodeJS.ErrnoException).code !== 'ENOENT';
@@ -431,6 +437,27 @@ export async function setGithubClientIdConfig(value: string | null): Promise<voi
   }
   const cfg = await read();
   await write({ ...cfg, identity: v ? { github: { clientId: v } } : undefined });
+}
+
+/** config.json `aws`, or null when absent. Validation: aws/settings.ts. */
+export async function getAwsSettings(): Promise<AwsSettings | null> {
+  const a = (await read()).aws;
+  return a ? { ...a, roles: a.roles.map((r) => ({ ...r })) } : null;
+}
+
+/** Writes the sign-in fields (validated by the caller); `roles` is kept as stored. */
+export async function setAwsSignInSettings(s: AwsSignInSettings): Promise<void> {
+  const cfg = await read();
+  await write({
+    ...cfg,
+    aws: {
+      startUrl: s.startUrl,
+      ssoRegion: s.ssoRegion,
+      baseAccountId: s.baseAccountId,
+      basePermissionSet: s.basePermissionSet,
+      roles: cfg.aws?.roles ?? []
+    }
+  });
 }
 
 /** Seconds an undeclared scanned port must keep serving before fallback preview; 0 when absent/invalid. */
