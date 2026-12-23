@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AwsSsoService, BASE_EARLY_MS, CLIENT_KEY, PROFILE_KEY, TOKEN_KEY, TOKEN_LEAD_MS, usernameFromArn, type AwsVault } from './ssoService.js';
+import { AwsSsoService, BASE_EARLY_MS, CLIENT_KEY, PROFILE_KEY, REFRESH_RETRY_MS, TOKEN_KEY, TOKEN_LEAD_MS, usernameFromArn, type AwsVault } from './ssoService.js';
 import { AwsSsoError, type AwsSsoApi, type OidcClient, type OidcToken, type TokenRequest } from './ssoApi.js';
 import { AwsSignInNeededError, type AwsCredentials, type AwsSettings } from './types.js';
 import { AWS_IDENTITY_SCOPE } from '../vaultScopes.js';
@@ -237,6 +237,32 @@ describe('AwsSsoService device flow', () => {
     expect(t.vault.raw(TOKEN_KEY)).toBeNull();
   });
 
+  it('sign-out during the token write: no base credentials survive', async () => {
+    const t = setup();
+    await t.svc.signInStart();
+    t.grant();
+    t.clock.advance(5000);
+    const d = deferred<void>();
+    const setSecret = t.vault.setSecret.bind(t.vault);
+    let blocked = false;
+    t.vault.setSecret = async (scope, key, value) => {
+      if (key === TOKEN_KEY && !blocked) {
+        blocked = true;
+        await d.promise;
+      }
+      return setSecret(scope, key, value);
+    };
+    const poll = t.svc.signInPoll();
+    await vi.waitFor(() => expect(blocked).toBe(true));
+    const out = t.svc.signOut();
+    d.resolve();
+    await out;
+    expect(await poll).toEqual({ state: 'error', message: 'Sign-in was cancelled.' });
+    expect(t.vault.raw(TOKEN_KEY)).toBeNull();
+    await expect(t.svc.baseSession()).rejects.toBeInstanceOf(AwsSignInNeededError);
+    expect(t.changes).not.toContainEqual({ cause: 'sign-in' });
+  });
+
   it('fails without saving when the base permission set is refused', async () => {
     const t = setup();
     await t.svc.signInStart();
@@ -412,6 +438,48 @@ describe('AwsSsoService base session', () => {
     d.resolve({ accessToken: 'ACCESS-2', expiresAt: t.clock.now() + HOUR });
     await base;
     expect(JSON.parse(t.vault.raw(TOKEN_KEY)!).accessToken).toBe('ACCESS-2');
+  });
+
+  it('an unauthorized token joining a timer refresh that failed transiently is not signed out', async () => {
+    const t = setup();
+    const exp = t.clock.now() + HOUR;
+    await signIn(t, { expiresAt: exp });
+    const timer = t.timers.filter((x) => !x.cancelled).at(-1)!;
+    t.clock.advance(timer.at - t.clock.now() - 1);
+    await t.svc.putSettings({ ...SETTINGS, baseAccountId: '999988887777' });
+    const creds = deferred<AwsCredentials>();
+    t.api.getRoleCredentials.mockImplementationOnce(() => creds.promise);
+    const base = t.svc.baseSession();
+    await vi.waitFor(() => expect(t.api.getRoleCredentials).toHaveBeenCalledTimes(2));
+    t.clock.advance(1);
+    const d = deferred<OidcToken>();
+    t.refreshQueue.push(() => d.promise);
+    timer.fn();
+    await vi.waitFor(() => expect(t.refreshQueue.length).toBe(0));
+    creds.reject(new AwsSsoError('unauthorized', 'refused'));
+    t.refreshQueue.push(async () => ({ accessToken: 'ACCESS-2', expiresAt: t.clock.now() + HOUR }));
+    d.reject(new AwsSsoError('network', "Couldn't reach AWS."));
+    await base;
+    expect(JSON.parse(t.vault.raw(TOKEN_KEY)!).accessToken).toBe('ACCESS-2');
+    expect(t.changes).not.toContainEqual({ cause: 'expired' });
+  });
+
+  it('a timer refresh that fails transiently retries', async () => {
+    const t = setup();
+    const exp = t.clock.now() + HOUR;
+    await signIn(t, { expiresAt: exp });
+    const timer = t.timers.filter((x) => !x.cancelled).at(-1)!;
+    t.clock.advance(timer.at - t.clock.now());
+    t.refreshQueue.push(async () => Promise.reject(new AwsSsoError('network', "Couldn't reach AWS.")));
+    const n = t.timers.length;
+    timer.fn();
+    await vi.waitFor(() => expect(t.timers.length).toBe(n + 1));
+    const retry = t.timers.at(-1)!;
+    expect(retry.at).toBe(t.clock.now() + REFRESH_RETRY_MS);
+    t.clock.advance(REFRESH_RETRY_MS);
+    t.refreshQueue.push(async () => ({ accessToken: 'ACCESS-2', expiresAt: t.clock.now() + HOUR }));
+    retry.fn();
+    await vi.waitFor(() => expect(JSON.parse(t.vault.raw(TOKEN_KEY)!).accessToken).toBe('ACCESS-2'));
   });
 
   it('the refresh timer refreshes a due token', async () => {

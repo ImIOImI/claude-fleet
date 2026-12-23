@@ -18,6 +18,8 @@ export const BASE_EARLY_MS = 5 * 60_000;
 export const TOKEN_LEAD_MS = 5 * 60_000;
 /** A registered client is replaced for a new sign-in this long before its secret expires. */
 export const CLIENT_LEAD_MS = 24 * 3600_000;
+/** Retry delay for a timer refresh that failed transiently. */
+export const REFRESH_RETRY_MS = 60_000;
 /** RFC 8628: each slow_down adds 5 s to the polling interval. */
 export const SLOW_DOWN_STEP_MS = 5_000;
 const MAX_WAIT_MS = 60_000;
@@ -462,6 +464,8 @@ export class AwsSsoService implements AwsBaseSessionSource {
       return true;
     });
     if (!ok) return { state: 'error', message: CANCELLED };
+    // A sign-out or settings change queued behind the write has deleted it.
+    if ((await this.loaded())?.token.accessToken !== token.accessToken) return { state: 'error', message: CANCELLED };
     this.endSession();
     this.base = { key: baseKey(settings), gen: this.gen, credentials, username };
     this.scheduleRefresh(saved);
@@ -497,17 +501,33 @@ export class AwsSsoService implements AwsBaseSessionSource {
   }
 
   private scheduleRefresh(s: Saved): void {
-    this.cancelRefresh?.();
-    this.cancelRefresh = null;
     // Without a refresh token the timer fires at expiry, so the sign-out shows on time.
     const at = s.token.refreshToken ? s.token.expiresAt - TOKEN_LEAD_MS : s.token.expiresAt;
-    const ms = Math.min(MAX_TIMER_MS, Math.max(0, at - this.now()));
-    this.cancelRefresh = this.schedule(() => void this.refreshIfDue().catch(() => undefined), ms);
+    this.armRefresh(at - this.now());
   }
 
+  private armRefresh(ms: number): void {
+    this.cancelRefresh?.();
+    this.cancelRefresh = this.schedule(() => void this.refreshIfDue(), Math.min(MAX_TIMER_MS, Math.max(0, ms)));
+  }
+
+  /** Re-arms itself until the token is replaced or the session ends. */
   private async refreshIfDue(): Promise<void> {
-    const s = await this.loaded();
-    if (s && this.now() >= s.token.expiresAt - TOKEN_LEAD_MS) await this.refresh(s);
+    let s: Saved | null;
+    try {
+      s = await this.loaded();
+    } catch {
+      this.armRefresh(REFRESH_RETRY_MS);
+      return;
+    }
+    if (!s) return;
+    if (this.now() < s.token.expiresAt - TOKEN_LEAD_MS) return this.scheduleRefresh(s);
+    try {
+      const next = await this.refresh(s);
+      if (next.token.accessToken === s.token.accessToken) this.armRefresh(REFRESH_RETRY_MS);
+    } catch (err) {
+      if (!(err instanceof AwsSignInNeededError)) this.armRefresh(REFRESH_RETRY_MS);
+    }
   }
 
   /** One refresh at a time. Resolves to the pair to use now; throws
@@ -604,7 +624,9 @@ export class AwsSsoService implements AwsBaseSessionSource {
       credentials = await get(s);
     } catch (err) {
       if (!(err instanceof AwsSsoError && err.kind === 'unauthorized')) throw err;
-      const next = await this.refresh(s, true);
+      let next = await this.refresh(s, true);
+      // Joined an unforced refresh that kept the token: force one of our own.
+      if (next.token.accessToken === s.token.accessToken) next = await this.refresh(s, true);
       if (next.token.accessToken === s.token.accessToken) return this.expire(s);
       s = next;
       credentials = await get(s);
