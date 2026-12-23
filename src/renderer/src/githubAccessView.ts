@@ -125,7 +125,7 @@ export function looksLikePem(text: string): boolean {
  * an update (the saved key stays) and required the first time.
  */
 export function appDraftError(appId: string, pem: string, keySaved: boolean): string | null {
-  if (!/^\d{1,20}$/.test(appId.trim())) return 'The App ID is a number, shown on the App’s settings page.';
+  if (!/^[1-9]\d{0,11}$/.test(appId.trim())) return 'The App ID is a number, shown on the App’s settings page.';
   if (pem.trim() === '') return keySaved ? null : 'Paste the App’s private key or choose the .pem file.';
   if (!looksLikePem(pem)) return 'That isn’t a PEM private key. It starts with -----BEGIN RSA PRIVATE KEY-----.';
   return null;

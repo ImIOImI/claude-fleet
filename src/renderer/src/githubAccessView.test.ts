@@ -122,6 +122,7 @@ describe('GitHub App settings draft', () => {
 
   it('needs a numeric App ID, and a key the first time', () => {
     expect(appDraftError('abc', PEM, false)).toMatch(/App ID/);
+    expect(appDraftError('0123', PEM, false)).toMatch(/App ID/);
     expect(appDraftError('123', '', false)).toMatch(/private key/);
     expect(appDraftError('123', '', true)).toBeNull();
     expect(appDraftError('123', 'nope', true)).toMatch(/PEM/);
