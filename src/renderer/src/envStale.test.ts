@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearOnVaultChange, consumeRestart, dismissEnv, missingCredsLabel, recreateBanner, requestRestart, startAction, startPromptNote, startPromptReason } from './envStale';
+import { clearOnVaultChange, consumeRestart, credsRecreateCopy, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, startPromptReason, undismissEnv } from './envStale';
 
 describe('startAction', () => {
   it('prompts only for a stopped container whose env is stale', () => {
@@ -84,12 +84,34 @@ describe('GitHub env missing', () => {
   });
 
   it('names what the recreate turns on; one recreate covers both', () => {
-    expect(missingCredsLabel({ awsEnvMissing: true })).toBe('AWS roles');
-    expect(missingCredsLabel({ githubEnvMissing: true })).toBe('GitHub access');
-    expect(missingCredsLabel({ awsEnvMissing: true, githubEnvMissing: true })).toBe('AWS roles and GitHub access');
-    expect(startPromptNote({ githubEnvMissing: true })).toBe('This container was created before GitHub access. It works after a recreate.');
+    const gh = { repositories: ['o/r'] };
+    expect(credsRecreateCopy({ awsEnvMissing: true }).title).toBe('Recreate to use AWS roles');
+    expect(credsRecreateCopy({ githubEnvMissing: true, githubAccess: gh }).title).toBe('Recreate to use GitHub access');
+    expect(credsRecreateCopy({ awsEnvMissing: true, githubEnvMissing: true, githubAccess: gh }).title).toBe(
+      'Recreate to use AWS roles and GitHub access'
+    );
+    expect(credsRecreateCopy({ awsEnvMissing: true }).note).toBe('This container was created before AWS roles.');
+    expect(startPromptNote({ githubEnvMissing: true, githubAccess: gh })).toBe('This container was created before GitHub access. It works after a recreate.');
     expect(startPromptNote({ awsEnvMissing: true })).toBe('This container was created before AWS roles. They work after a recreate.');
     expect(startPromptNote({ envStale: true, githubEnvMissing: true })).toBe('Env changed since this container was created.');
+  });
+
+  it('a container still wired for removed access asks to remove it, not to use it', () => {
+    for (const githubAccess of [undefined, null, { repositories: [] }]) {
+      const copy = credsRecreateCopy({ githubEnvMissing: true, githubAccess });
+      expect(copy.title).toBe('Recreate to remove GitHub access');
+      expect(copy.note).toBe('This container was created with GitHub access, which has since been removed.');
+      expect(startPromptNote({ githubEnvMissing: true, githubAccess })).toBe(`${copy.note} A recreate removes it.`);
+    }
+    expect(credsRecreateCopy({ awsEnvMissing: true, githubEnvMissing: true }).title).toBe('Recreate to use AWS roles and remove GitHub access');
+  });
+
+  it('an access change brings back a dismissed banner for that workspace only', () => {
+    const dismissed = new Set(['a', 'b']);
+    const next = undismissEnv(dismissed, 'a');
+    expect([...next]).toEqual(['b']);
+    expect(recreateBanner(c, none, next)).toBe('creds-container');
+    expect(undismissEnv(next, 'a')).toBe(next);
   });
 });
 

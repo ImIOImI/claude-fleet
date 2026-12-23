@@ -27,7 +27,7 @@ import {
   type WorkspaceManifest
 } from './workspaceLifecycle';
 import { contextBarSummary } from './contextBarSource';
-import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, missingCredsLabel } from './envStale';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, credsRecreateCopy, undismissEnv } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
@@ -984,7 +984,9 @@ export function App() {
       if (c.cause === 'roles') refresh();
     });
     const offGithub = window.api.github.onChanged((c) => {
-      if (c.cause === 'access') refresh();
+      if (c.cause !== 'access') return;
+      setEnvDismissed((prev) => undismissEnv(prev, c.workspaceId));
+      refresh();
     });
     return () => {
       clearInterval(t);
@@ -1910,7 +1912,7 @@ export function App() {
                   )}
                   inbound={inboundByWorkspace[w.id] ?? null}
                   restartBanner={recreateBanner(w, restartBannerIds, envDismissed)}
-                  missingCreds={missingCredsLabel(w)}
+                  credsCopy={credsRecreateCopy(w)}
                   onRestartFromBanner={() => restartFromBanner(w.id, w.containerId!)}
                   onDismissBanner={() => {
                     if (restartBannerIds.has(w.id)) dismissBanner(w.id);

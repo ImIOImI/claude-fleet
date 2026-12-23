@@ -96,8 +96,8 @@ interface Props {
   summary: WorkspaceObservabilitySummary | null;
   /** Recreate/restart banner above the session-tab strip (`recreateBanner`). */
   restartBanner?: RecreateBanner | null;
-  /** 'creds-container' banner: what the recreate turns on (`missingCredsLabel`). */
-  missingCreds: string;
+  /** 'creds-container' banner wording (`credsRecreateCopy`). */
+  credsCopy: { title: string; note: string };
   onRestartFromBanner?: () => void;
   onDismissBanner?: () => void;
   /** Open the summary drawer for a tab's claude session. */
@@ -242,7 +242,7 @@ export function TerminalPane({
   visible,
   summary,
   restartBanner,
-  missingCreds,
+  credsCopy,
   onRestartFromBanner,
   onDismissBanner,
   onShowSummary,
@@ -846,8 +846,8 @@ export function TerminalPane({
               'Recreate to apply these changes.'
             ) : restartBanner === 'creds-container' ? (
               <>
-                <strong>Recreate to use {missingCreds}</strong>
-                <span className="restart-banner-note">This container was created before {missingCreds}. Rebuilds the container; /workspace, /shared and .claude are kept.</span>
+                <strong>{credsCopy.title}</strong>
+                <span className="restart-banner-note">{credsCopy.note} Rebuilds the container; /workspace, /shared and .claude are kept.</span>
               </>
             ) : (
               <>

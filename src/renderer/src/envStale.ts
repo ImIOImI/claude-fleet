@@ -21,17 +21,30 @@ export function startPromptReason(w: StaleFlags): 'env' | 'creds' {
   return w.envStale ? 'env' : 'creds';
 }
 
-/** What a `creds` recreate turns on, e.g. "AWS roles and GitHub access". */
-export function missingCredsLabel(w: StaleFlags): string {
-  if (w.awsEnvMissing && w.githubEnvMissing) return 'AWS roles and GitHub access';
-  return w.githubEnvMissing ? 'GitHub access' : 'AWS roles';
+type CredsWorkspace = StaleFlags & { githubAccess?: { repositories: readonly string[] } | null };
+
+/**
+ * The `creds` recreate's wording. `githubEnvMissing` with no access left means
+ * the container still has the wiring for access that was since removed.
+ */
+export function credsRecreateCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
+  const githubOff = w.githubEnvMissing === true && (w.githubAccess?.repositories.length ?? 0) === 0;
+  const on = [w.awsEnvMissing && 'AWS roles', w.githubEnvMissing && !githubOff && 'GitHub access'].filter(Boolean).join(' and ') || 'AWS roles';
+  if (!githubOff) {
+    const note = `This container was created before ${on}.`;
+    return { title: `Recreate to use ${on}`, note, start: `${note} ${on === 'GitHub access' ? 'It works' : 'They work'} after a recreate.` };
+  }
+  if (!w.awsEnvMissing) {
+    const note = 'This container was created with GitHub access, which has since been removed.';
+    return { title: 'Recreate to remove GitHub access', note, start: `${note} A recreate removes it.` };
+  }
+  const note = 'This container was created before AWS roles, and with GitHub access, which has since been removed.';
+  return { title: 'Recreate to use AWS roles and remove GitHub access', note, start: `${note} A recreate applies both.` };
 }
 
 /** The start dialog's reason line. */
-export function startPromptNote(w: StaleFlags): string {
-  if (startPromptReason(w) === 'env') return 'Env changed since this container was created.';
-  const label = missingCredsLabel(w);
-  return `This container was created before ${label}. ${label === 'GitHub access' ? 'It works' : 'They work'} after a recreate.`;
+export function startPromptNote(w: CredsWorkspace): string {
+  return startPromptReason(w) === 'env' ? 'Env changed since this container was created.' : credsRecreateCopy(w).start;
 }
 
 export type RecreateBanner = 'edit' | 'env-container' | 'env-local' | 'creds-container';
@@ -54,6 +67,14 @@ export function recreateBanner(
 export function dismissEnv(prev: Set<string>, id: string): Set<string> {
   if (prev.has(id)) return prev;
   return new Set(prev).add(id);
+}
+
+/** A GitHub access change can make a recreate due again, so its banner comes back. */
+export function undismissEnv(prev: Set<string>, id: string): Set<string> {
+  if (!prev.has(id)) return prev;
+  const next = new Set(prev);
+  next.delete(id);
+  return next;
 }
 
 export function clearOnVaultChange(prev: Set<string>): Set<string> {
