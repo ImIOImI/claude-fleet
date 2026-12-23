@@ -16,6 +16,8 @@ export const ENDPOINT_VAULT_PREFIX = 'endpoint:';
 export const IDENTITY_VAULT_PREFIX = 'identity:';
 /** The GitHub sign-in bag: keys TOKEN (OAuth token) and PROFILE (JSON). */
 export const GITHUB_IDENTITY_SCOPE = `${IDENTITY_VAULT_PREFIX}github`;
+/** The AWS Identity Center sign-in bag: keys CLIENT, TOKEN, PROFILE (JSON). */
+export const AWS_IDENTITY_SCOPE = `${IDENTITY_VAULT_PREFIX}aws`;
 /** Scope prefix of the store's own credentials. Host-only. */
 export const STORE_VAULT_PREFIX = 'store:';
 /** The managed Postgres container's bag: key APP_PASSWORD (the fleet_app role's password). */
