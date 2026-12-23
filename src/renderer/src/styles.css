@@ -4266,3 +4266,26 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
   border-bottom-color: color-mix(in oklab, var(--warn) 30%, transparent);
 }
 .daemon-banner.aws-signed-out-banner .dot { background: var(--warn); }
+
+/* GitHub App (Settings → Account), GitHub access (workspace form), rail GitHub section */
+.gh-app-avatar { font-size: 9.5px; }
+.gh-app-card { flex-wrap: wrap; }
+.gh-app-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.gh-owners { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+.gh-owner-chip { font-family: var(--font-mono); font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--rule); background: var(--bg-2); color: var(--ink-1); }
+.gh-key-input { background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-md); padding: 8px 10px; color: var(--ink); font: 11px var(--font-mono); resize: vertical; min-height: 64px; }
+.gh-key-input:focus { outline: none; border-color: var(--ok); }
+.gh-key-file { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-1); padding: 6px 0; }
+.gh-key-pick { margin-top: 4px; }
+.gh-access-box { gap: 8px; }
+.gh-repos { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.gh-repo-chip { cursor: default; }
+.gh-repo-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; border-top: 1px dashed var(--rule); padding-top: 8px; }
+.gh-repo-add input { flex: 1 1 160px; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.gh-repo-add select { padding: 5px 8px; font-size: 12px; }
+.gh-level { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ok); border: 1px solid var(--c2-soft); border-radius: 3px; padding: 0 4px; line-height: 15px; }
+.gh-repo-list { list-style: none; margin: 0; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; }
+.gh-repo { font-family: var(--font-mono); font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-usage { display: flex; flex-direction: column; gap: 1px; padding: 6px 10px; border-top: 1px solid var(--rule); font-size: 10.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.gh-outstanding { color: var(--ink-1); }
+.gh-settings-link { align-self: flex-start; }

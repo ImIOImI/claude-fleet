@@ -34,6 +34,7 @@ export function workspaceToFormInitial(
     resources: w.resources,
     mounts: w.mounts,
     awsRoles: w.kind === 'container' ? w.awsRoles ?? [] : undefined,
+    githubAccess: w.kind === 'container' ? w.githubAccess ?? null : undefined,
     mirror: w.mirror,
     accessibility: w.accessibility,
     inbox: w.inbox,
