@@ -1,7 +1,8 @@
 // `gh-cred.cjs` and the `bin/gh` shim in a container workspace's /fleet/mcp:
 // git's credential helper for github.com and the gh wrapper, each getting one
-// fresh App token per operation over `fleet/githubToken` and handing it back
-// through `fleet/githubRevoke` when the operation ends (D208, D214–D217).
+// fresh repo-scoped user token per operation over `fleet/githubToken` and
+// handing it back through `fleet/githubRevoke` when the operation ends (D208,
+// D214–D217, D219).
 //
 // git calls `store` after its first authenticated request succeeds, while the
 // transport (git-remote-https) is still running; revoking then would break the
@@ -204,7 +205,7 @@ async function gitCredential(op) {
     }
   }
   const token = kv.get('password');
-  if (!token || !token.startsWith('ghs_')) return 0;
+  if (!token || !/^gh[us]_/.test(token)) return 0;
   if (op === 'erase') await revoke(token);
   else if (op === 'store') await deferRevoke(token);
   return 0;
@@ -304,6 +305,6 @@ main(process.argv.slice(2)).then(
 
 /** /fleet/mcp/bin/gh: puts the wrapper first on PATH. */
 export const GH_SHIM_SCRIPT = `#!/bin/sh
-# Written by claude-fleet: runs gh with a per-operation GitHub App token.
+# Written by claude-fleet: runs gh with a per-operation GitHub token.
 exec node "$(dirname "$0")/../gh-cred.cjs" gh -- "$@"
 `;

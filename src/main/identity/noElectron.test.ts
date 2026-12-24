@@ -217,7 +217,7 @@ describe('mcpHelperRpc.ts', () => {
 // src/main/github/ (workspace GitHub tokens) imports no Electron either: github/
 // siblings, ../vaultScopes.js, ../mcpHelperRpc.js, ../aws/configWriter.js (the
 // shared file writer), the host's pure appToken.js and loadoutPins.js,
-// ../../preload/githubTokenTypes.js (pure) and node:*.
+// ../../preload/githubTokenTypes.js and githubClientId.js (pure) and node:*.
 const GH_ROOT = '/src/main/github';
 const GH_ALLOWED = new Set([
   VAULT_SCOPES,
@@ -225,7 +225,8 @@ const GH_ALLOWED = new Set([
   '/src/main/aws/configWriter.js',
   '/src/host/appToken.js',
   '/src/host/loadoutPins.js',
-  '/src/preload/githubTokenTypes.js'
+  '/src/preload/githubTokenTypes.js',
+  '/src/preload/githubClientId.js'
 ]);
 
 describe('src/main/github has no electron dependency', () => {

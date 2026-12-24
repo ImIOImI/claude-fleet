@@ -18,7 +18,7 @@ type Reply = (req: Req) => { result?: unknown; error?: { code: number; message: 
 
 let n = 0;
 const issue: Reply = (r) =>
-  r.method === 'fleet/githubToken' ? { result: { token: `ghs_test${++n}`, expiresAt: '2026-12-23T13:00:00.000Z' } }
+  r.method === 'fleet/githubToken' ? { result: { token: `ghu_test${++n}`, expiresAt: '2026-12-23T13:00:00.000Z' } }
   : r.method === 'fleet/githubRevoke' ? { result: { revoked: true } }
   : null;
 
@@ -144,7 +144,7 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
     const f = await setup();
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET });
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^username=x-access-token\npassword=ghs_test\d+\n$/);
+    expect(r.out).toMatch(/^username=x-access-token\npassword=ghu_test\d+\n$/);
     expect(f.reqs.map((q) => [q.method, q.params])).toEqual([['fleet/githubToken', { repo: 'Acme/API' }]]);
   });
 
@@ -166,18 +166,20 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
     expect(r.err).toBe(msg + '\n');
   });
 
-  it('erase revokes the App token it is given; other passwords are left alone', async () => {
+  it('erase revokes the scoped token it is given; other passwords are left alone', async () => {
     const f = await setup();
     await run(helper(), ['git-credential', 'erase'], { stdin: 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghp_pat\n' });
     expect(f.reqs).toEqual([]);
-    const r = await run(helper(), ['git-credential', 'erase'], { stdin: 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghs_abc\n' });
+    const r = await run(helper(), ['git-credential', 'erase'], { stdin: 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghu_abc\n' });
     expect(r.code).toBe(0);
-    expect(f.reqs.map((q) => [q.method, q.params])).toEqual([['fleet/githubRevoke', { token: 'ghs_abc' }]]);
+    expect(f.reqs.map((q) => [q.method, q.params])).toEqual([['fleet/githubRevoke', { token: 'ghu_abc' }]]);
+    await run(helper(), ['git-credential', 'erase'], { stdin: 'protocol=https\nhost=github.com\npassword=ghs_old\n' });
+    expect(f.reqs.map((q) => q.params)).toEqual([{ token: 'ghu_abc' }, { token: 'ghs_old' }]);
   });
 
   it('store with no git process above it revokes at once', async () => {
     const f = await setup();
-    const r = await run(helper(), ['git-credential', 'store'], { stdin: 'protocol=https\nhost=github.com\npassword=ghs_abc\n' });
+    const r = await run(helper(), ['git-credential', 'store'], { stdin: 'protocol=https\nhost=github.com\npassword=ghu_abc\n' });
     expect(r.code).toBe(0);
     expect(f.reqs.map((q) => q.method)).toEqual(['fleet/githubRevoke']);
   });
@@ -189,13 +191,13 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
     const exitedFile = join(dir, 'exited');
     writeFileSync(
       transport,
-      `#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\npassword=ghs_late\\n' | "${process.execPath}" "${helper()}" git-credential store\necho stored\nsleep 1.5\n"${process.execPath}" -e "require('fs').writeFileSync('${exitedFile}', String(Date.now()))"\n`
+      `#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\npassword=ghu_late\\n' | "${process.execPath}" "${helper()}" git-credential store\necho stored\nsleep 1.5\n"${process.execPath}" -e "require('fs').writeFileSync('${exitedFile}', String(Date.now()))"\n`
     );
     chmodSync(transport, 0o755);
     const r = await run(transport, []);
     expect(r.out).toBe('stored\n');
     await waitFor(() => f.reqs.length > 0);
-    expect(f.reqs[0]).toMatchObject({ method: 'fleet/githubRevoke', params: { token: 'ghs_late' } });
+    expect(f.reqs[0]).toMatchObject({ method: 'fleet/githubRevoke', params: { token: 'ghu_late' } });
     expect(f.reqs[0].at).toBeGreaterThanOrEqual(Number(readFileSync(exitedFile, 'utf8')));
   }, 20_000);
 
@@ -219,7 +221,7 @@ describe('git-credential (tcp transport)', () => {
     const port = (f.server.address() as { port: number }).port;
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_MCP_TCP: `127.0.0.1:${port}` } });
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/password=ghs_test\d+/);
+    expect(r.out).toMatch(/password=ghu_test\d+/);
     expect(f.reqs.map((q) => q.method)).toEqual(['fleet/githubToken']);
   });
 
@@ -244,7 +246,7 @@ describe.skipIf(isWin)('gh shim', () => {
     fakeGh('echo "token=$GH_TOKEN args=$*"; exit 3');
     const r = await run(join(dir, 'bin', 'gh'), ['pr', 'view', '-R', 'acme/api', '--json', 'title'], { env: { PATH: PATH() } });
     expect(r.code).toBe(3);
-    expect(r.out).toMatch(/^token=ghs_test\d+ args=pr view -R acme\/api --json title\n$/);
+    expect(r.out).toMatch(/^token=ghu_test\d+ args=pr view -R acme\/api --json title\n$/);
     const token = /token=(\S+)/.exec(r.out)![1];
     expect(f.reqs.map((q) => [q.method, q.params])).toEqual([
       ['fleet/githubToken', { repo: 'acme/api' }],

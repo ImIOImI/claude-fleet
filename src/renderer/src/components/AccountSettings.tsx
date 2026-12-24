@@ -1,12 +1,12 @@
 // Settings › Account: GitHub device-flow sign-in and sign-out, then AWS. Each action
 // applies at once (no batch Save). This panel only ever sees AccountStatus.
 import { useEffect, useRef, useState } from 'react';
-import type { AccountStatus, GithubClientIdSetting, SignInStart } from '../../../preload';
+import type { AccountStatus, GithubClientIdSetting, GithubClientSecretStatus, GithubReadiness, SignInStart } from '../../../preload';
 import { GITHUB_CLIENT_ID_ENV } from '../../../preload/githubClientId';
 import { AwsAccountSection } from './AwsAccountSection';
-import { GithubAppSection } from './GithubAppSection';
 import { AwsRolesCatalog } from './AwsRolesCatalog';
 import { accountAvatar, accountControls, clientIdDraftError, clientIdField, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, type SignInRun } from '../accountView';
+import { clientIdKindNotice, clientSecretDraftError, clientSecretLine } from '../githubAccessView';
 
 interface ActiveRun extends SignInRun {
   wake: () => void;
@@ -30,8 +30,40 @@ export function AccountSettings({
   const [clientIdDraft, setClientIdDraft] = useState('');
   const [clientIdBusy, setClientIdBusy] = useState(false);
   const [clientIdError, setClientIdError] = useState<string | null>(null);
+  const [secret, setSecret] = useState<GithubClientSecretStatus | null>(null);
+  const [secretDraft, setSecretDraft] = useState('');
+  const [secretBusy, setSecretBusy] = useState(false);
+  const [secretError, setSecretError] = useState<string | null>(null);
+  const [readiness, setReadiness] = useState<GithubReadiness | null>(null);
   const run = useRef<ActiveRun | null>(null);
   const mounted = useRef(true);
+
+  async function loadWorkspaceTokens(): Promise<void> {
+    try {
+      const [s, r] = await Promise.all([window.api.github.clientSecretStatus(), window.api.github.readiness()]);
+      if (!mounted.current) return;
+      setSecret(s);
+      setReadiness(r);
+    } catch (e) {
+      if (mounted.current) setSecretError(parseIdentityError(e).message);
+    }
+  }
+
+  async function saveSecret(clear: boolean): Promise<void> {
+    setSecretBusy(true);
+    setSecretError(null);
+    try {
+      const s = clear ? await window.api.github.clearClientSecret() : await window.api.github.setClientSecret(secretDraft);
+      if (!mounted.current) return;
+      setSecret(s);
+      setSecretDraft('');
+      setReadiness(await window.api.github.readiness());
+    } catch (e) {
+      if (mounted.current) setSecretError(parseIdentityError(e).message);
+    } finally {
+      if (mounted.current) setSecretBusy(false);
+    }
+  }
 
   function showClientId(s: GithubClientIdSetting): void {
     setClientId(s);
@@ -55,6 +87,7 @@ export function AccountSettings({
       if (!mounted.current) return;
       showClientId(s);
       setStatus(await window.api.identity.status());
+      void loadWorkspaceTokens();
     } catch (e) {
       if (mounted.current) setClientIdError(parseIdentityError(e).message);
     } finally {
@@ -75,8 +108,13 @@ export function AccountSettings({
     mounted.current = true;
     void load();
     void loadClientId();
+    void loadWorkspaceTokens();
+    const offGithub = window.api.github.onChanged((c) => {
+      if (c.cause === 'readiness') void loadWorkspaceTokens();
+    });
     return () => {
       mounted.current = false;
+      offGithub();
       // Leaving the tab abandons a half-done sign-in.
       if (run.current) {
         stopRun();
@@ -208,6 +246,10 @@ export function AccountSettings({
   const draftError = field && !field.readOnly ? clientIdDraftError(clientIdDraft) : null;
   const canSaveClientId =
     !!field && !field.readOnly && !clientIdBusy && draftError === null && clientIdDraft.trim() !== '' && clientIdDraft.trim() !== field.initial;
+  const kindNotice = clientIdKindNotice(clientId?.value ?? null);
+  const secretDraftError = clientSecretDraftError(secretDraft);
+  const secretSaved = clientSecretLine(secret);
+  const canSaveSecret = !!clientId?.value && !secretBusy && secretDraft.trim() !== '' && secretDraftError === null;
 
   return (
     <div className="new-tab account-tab" role="tabpanel">
@@ -255,6 +297,48 @@ export function AccountSettings({
           </div>
         )}
         {clientIdError && <div className="form-hint error-text">{clientIdError}</div>}
+        {kindNotice && <p className="setting-desc account-notice gh-client-kind">{kindNotice}</p>}
+
+        {clientId?.value && (
+          <div className="client-secret-block">
+            <label className="setting-desc client-id-label" htmlFor="setting-github-client-secret">
+              Client secret
+            </label>
+            <div className="input-with-button">
+              <input
+                id="setting-github-client-secret"
+                type="password"
+                value={secretDraft}
+                onChange={(e) => setSecretDraft(e.target.value)}
+                placeholder={secret?.saved ? 'Paste a new secret to replace the saved one' : "The GitHub App's client secret"}
+                disabled={secretBusy}
+                spellCheck={false}
+                autoComplete="off"
+                aria-invalid={secretDraftError !== null}
+              />
+              <button type="button" onClick={() => void saveSecret(false)} disabled={!canSaveSecret}>
+                Save
+              </button>
+              <button type="button" onClick={() => void saveSecret(true)} disabled={secretBusy || !secret?.saved}>
+                Clear
+              </button>
+            </div>
+            {secretSaved && <p className="setting-desc gh-secret-saved">{secretSaved}</p>}
+            <p className="setting-desc">
+              Lets workspaces get per-operation tokens that act as you, limited to one repository. Kept in this computer's secret
+              storage; never shown again and never sent to a workspace.
+            </p>
+            {secretDraftError && <div className="form-hint error-text">{secretDraftError}</div>}
+            {secretError && <div className="form-hint error-text">{secretError}</div>}
+            {readiness && (
+              <p className={`setting-desc gh-workspace-readiness${readiness.ok ? '' : ' account-notice'}`}>
+                {readiness.ok
+                  ? `Workspace git and gh act as @${readiness.login}. GitHub's audit log shows their actions as you, via the GitHub App.`
+                  : `Workspaces: ${readiness.message}`}
+              </p>
+            )}
+          </div>
+        )}
 
         {status.signedIn && who && (
           <div className="account-card">
@@ -337,15 +421,14 @@ export function AccountSettings({
         {status.notice && <p className="setting-desc account-notice">{status.notice}</p>}
         {status.signedIn && status.source !== 'pat' && (
           <p className="setting-desc">
-            Sign out removes the token from this computer. To revoke it on GitHub too, use GitHub Settings → Applications
-            → Authorized OAuth Apps.
+            Sign out removes the token from this computer and revokes workspace tokens issued from it. To revoke the sign-in
+            on GitHub too, use GitHub Settings → Applications.
           </p>
         )}
         {error && <div className="form-hint error-text">{error}</div>}
       </div>
       <AwsAccountSection />
       <AwsRolesCatalog />
-      <GithubAppSection />
     </div>
   );
 }

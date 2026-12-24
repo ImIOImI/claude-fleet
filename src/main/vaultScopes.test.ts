@@ -4,7 +4,8 @@ import {
   SOURCE_VAULT_PREFIX,
   IDENTITY_VAULT_PREFIX,
   GITHUB_IDENTITY_SCOPE,
-  GITHUB_APP_SCOPE,
+  GITHUB_CLIENT_SECRET_SCOPE,
+  LEGACY_GITHUB_APP_SCOPE,
   RESERVED_VAULT_PREFIXES,
   sourceVaultScope,
   assertRendererWorkspaceId,
@@ -60,10 +61,14 @@ describe('identity scope', () => {
     expect(() => assertRendererWorkspaceId('identity:github')).toThrow(/workspace id/);
     expect(() => assertNotReservedVaultScope('identity:github')).toThrow(/reserved/);
   });
-  it('keeps the GitHub App key in a host-only scope', () => {
-    expect(GITHUB_APP_SCOPE).toBe('identity:github-app');
-    expect(() => assertRendererWorkspaceId(GITHUB_APP_SCOPE)).toThrow(/workspace id/);
-    expect(() => assertNotReservedVaultScope(GITHUB_APP_SCOPE)).toThrow(/reserved/);
+  it('keeps the GitHub App client secret in a host-only scope apart from the sign-in', () => {
+    expect(GITHUB_CLIENT_SECRET_SCOPE).toBe('identity:github-client');
+    expect(GITHUB_CLIENT_SECRET_SCOPE).not.toBe(GITHUB_IDENTITY_SCOPE);
+    expect(LEGACY_GITHUB_APP_SCOPE).toBe('identity:github-app');
+    for (const s of [GITHUB_CLIENT_SECRET_SCOPE, LEGACY_GITHUB_APP_SCOPE]) {
+      expect(() => assertRendererWorkspaceId(s)).toThrow(/workspace id/);
+      expect(() => assertNotReservedVaultScope(s)).toThrow(/reserved/);
+    }
   });
 });
 

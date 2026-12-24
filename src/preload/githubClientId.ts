@@ -29,3 +29,12 @@ export function resolveGithubClientId(o: { env?: string | null; config?: string 
   }
   return { value: null, source: 'none' };
 }
+
+export type GithubClientIdKind = 'github-app' | 'oauth-app' | 'other';
+
+/** GitHub App client IDs start `Iv`; OAuth Apps' start `Ov` or are 20 hex chars. */
+export function githubClientIdKind(v: string): GithubClientIdKind {
+  if (/^Iv/.test(v)) return 'github-app';
+  if (/^Ov/.test(v) || /^[0-9a-f]{20}$/.test(v)) return 'oauth-app';
+  return 'other';
+}

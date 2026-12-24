@@ -1,35 +1,44 @@
-// The app's GitHub App settings, token broker and workspace access service,
-// wired to config.json, the vault, the manifests, the per-workspace MCP dirs
-// and the MCP listeners.
+// Workspace GitHub tokens wired to the desktop sign-in, the vault, the
+// manifests, the per-workspace MCP dirs and the MCP listeners.
 
 import { app, BrowserWindow } from 'electron';
 import * as vault from './vault.js';
-import { getGithubAppId, setGithubAppId } from './config.js';
 import { readWorkspaceManifest, writeWorkspaceManifestGithubAccess } from './workspaces.js';
 import { createGithubAccess, type GithubAccessService } from './githubAccess.js';
-import { createGithubAppClient, createRevoker } from './github/appClient.js';
-import { GithubAppSettings } from './github/appSettings.js';
-import { GithubTokenBroker } from './github/tokenBroker.js';
+import { createClientSecretStore, type ClientSecretStore } from './github/clientSecret.js';
+import { createUserSource, type UserSource, type WorkspaceTokenResult, type WorkspaceTokenState } from './github/userSource.js';
+import { GithubTokenBroker, type RevokeCause } from './github/tokenBroker.js';
+import { auditRow } from './github/audit.js';
 import { writeGithubFiles, writeGithubShim } from './github/filesWriter.js';
 import { githubShimDir } from './github/containerEnv.js';
+import { LEGACY_GITHUB_APP_SCOPE } from './vaultScopes.js';
 import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setGithubTokenHandlers } from './mcpServer.js';
 import { logError } from './errorLog.js';
-import type { GithubAppIpcApi } from './githubIpc.js';
-import type { GithubAppChange, GithubChange } from '../preload/githubTokenTypes.js';
+import type { GithubAccountIpcApi } from './githubIpc.js';
+import type { GithubChange } from '../preload/githubTokenTypes.js';
 
 const SWEEP_EVERY_MS = 60_000;
 const TOKENS_PUSH_MS = 1_000;
 
-let settings: GithubAppSettings | null = null;
+/** What the broker needs from the desktop sign-in (IdentityService) and the client ID setting. */
+export interface GithubSignIn {
+  clientId(): Promise<string | null>;
+  workspaceToken(): Promise<WorkspaceTokenResult>;
+  workspaceTokenState(): Promise<{ state: WorkspaceTokenState; login: string | null }>;
+}
+
+let signIn: GithubSignIn | null = null;
 let broker: GithubTokenBroker | null = null;
 let access: GithubAccessService | null = null;
+let secrets: ClientSecretStore | null = null;
+let source: UserSource | null = null;
 
-function broadcast(channel: 'github:changed' | 'githubApp:changed', change: GithubChange | GithubAppChange): void {
+function broadcast(change: GithubChange): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (w.isDestroyed() || w.webContents.isDestroyed()) continue;
     try {
-      w.webContents.send(channel, change);
+      w.webContents.send('github:changed', change);
     } catch {
       /* mid-teardown */
     }
@@ -43,50 +52,45 @@ function pushTokens(workspaceId: string): void {
   pendingTokenPush.add(workspaceId);
   setTimeout(() => {
     pendingTokenPush.delete(workspaceId);
-    broadcast('github:changed', { cause: 'tokens', workspaceId });
+    broadcast({ cause: 'tokens', workspaceId });
   }, TOKENS_PUSH_MS).unref?.();
 }
 
-export function getGithubAppSettings(): GithubAppSettings {
-  settings ??= new GithubAppSettings({
-    vault,
-    getAppId: getGithubAppId,
-    setAppId: setGithubAppId,
-    createClient: (appId, key) => createGithubAppClient({ appId, key }),
-    onCleared: () => getGithubTokenBroker().revokeAll(),
-    onChanged: (c) => broadcast('githubApp:changed', c)
-  });
-  return settings;
+/** ipc.ts hands over the sign-in once IdentityService exists. */
+export function setGithubSignIn(s: GithubSignIn): void {
+  signIn = s;
 }
 
-export function getGithubAppService(): GithubAppIpcApi {
-  const s = getGithubAppSettings();
-  return {
-    status: () => s.status(),
-    putSettings: (i) => s.putSettings(i),
-    clear: () => s.clear(),
-    refreshInstallations: () => s.refreshInstallations()
-  };
+function clientId(): Promise<string | null> {
+  return signIn?.clientId() ?? Promise.resolve(null);
+}
+
+function getClientSecrets(): ClientSecretStore {
+  secrets ??= createClientSecretStore({
+    vault,
+    clientId,
+    beforeChange: () => getGithubTokenBroker().revokeAll('client-secret'),
+    onChanged: () => broadcast({ cause: 'readiness' })
+  });
+  return secrets;
+}
+
+function getUserSource(): UserSource {
+  source ??= createUserSource({
+    clientId,
+    clientSecret: (id) => getClientSecrets().get(id),
+    tokenState: () => signIn?.workspaceTokenState() ?? Promise.resolve({ state: 'signed-out' as const, login: null }),
+    workspaceToken: () => signIn?.workspaceToken() ?? Promise.resolve({ ok: false as const, reason: 'signed-out' as const })
+  });
+  return source;
 }
 
 export function getGithubTokenBroker(): GithubTokenBroker {
   broker ??= new GithubTokenBroker({
     readWorkspace: readWorkspaceManifest,
-    minter: () => getGithubAppSettings().minter(),
-    revoke: createRevoker(),
+    source: () => getUserSource().source(),
     onTokensChanged: pushTokens,
-    log: (e) => {
-      if (e.outcome === 'revoked') return;
-      const warn = e.outcome === 'refused' || e.outcome === 'error' || e.outcome === 'revoke-failed';
-      logError({
-        source: 'main',
-        type: 'github-token',
-        level: warn ? 'warn' : 'info',
-        message: `github token for ${e.repo}: ${e.outcome}${e.code ? ` (${e.code})` : ''}`,
-        workspaceId: e.workspaceId,
-        extra: { repo: e.repo, outcome: e.outcome, ...(e.code ? { code: e.code } : {}) }
-      });
-    }
+    log: (e) => logError(auditRow(e))
   });
   return broker;
 }
@@ -97,9 +101,25 @@ export function getGithubAccessService(): GithubAccessService {
     writeManifest: writeWorkspaceManifestGithubAccess,
     accessChanged: (id, next, prev) => void getGithubTokenBroker().accessChanged(id, next, prev),
     usage: (id) => getGithubTokenBroker().usage(id),
-    onChanged: (workspaceId) => broadcast('github:changed', { cause: 'access', workspaceId })
+    onChanged: (workspaceId) => broadcast({ cause: 'access', workspaceId })
   });
   return access;
+}
+
+export function getGithubAccountService(): GithubAccountIpcApi {
+  const s = getClientSecrets();
+  return {
+    readiness: () => getUserSource().readiness(),
+    clientSecretStatus: () => s.status(),
+    setClientSecret: (raw) => s.set(raw),
+    clearClientSecret: () => s.clear()
+  };
+}
+
+/** The sign-in or client ID changed: a new or removed base token ends every outstanding scoped token. */
+export function githubSignInChanged(cause: RevokeCause | null): void {
+  if (cause) void getGithubTokenBroker().revokeAll(cause);
+  broadcast({ cause: 'readiness' });
 }
 
 /** Answer `fleet/githubToken` / `fleet/githubRevoke` on the MCP listeners and run the 15-minute sweep. */
@@ -107,6 +127,16 @@ export function installGithubTokens(): void {
   const b = getGithubTokenBroker();
   setGithubTokenHandlers({ token: (id, p) => b.token(id, p), revoke: (id, p) => b.revokeToken(id, p) });
   setInterval(() => void b.sweep(), SWEEP_EVERY_MS).unref?.();
+  void purgeLegacyAppKey();
+}
+
+/** Workspaces no longer mint App installation tokens; drop a stored App private key. */
+async function purgeLegacyAppKey(): Promise<void> {
+  try {
+    if (await vault.isVaultAvailable()) await vault.deleteAllForWorkspace(LEGACY_GITHUB_APP_SCOPE);
+  } catch (e) {
+    logError({ source: 'main', type: 'github-app-key-purge', level: 'warn', message: String(e) });
+  }
 }
 
 /** The workspace was removed: revoke its outstanding tokens. */

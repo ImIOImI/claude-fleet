@@ -18,9 +18,12 @@ export const IDENTITY_VAULT_PREFIX = 'identity:';
 export const GITHUB_IDENTITY_SCOPE = `${IDENTITY_VAULT_PREFIX}github`;
 /** The AWS Identity Center sign-in bag: keys CLIENT, TOKEN, PROFILE (JSON). */
 export const AWS_IDENTITY_SCOPE = `${IDENTITY_VAULT_PREFIX}aws`;
-/** The GitHub App for workspace tokens: key PRIVATE_KEY (the App's PEM). Never crosses IPC. */
-export const GITHUB_APP_SCOPE = `${IDENTITY_VAULT_PREFIX}github-app`;
-export const GITHUB_APP_KEY = 'PRIVATE_KEY';
+/** The GitHub App's client secret: key CLIENT_SECRET (JSON { clientId, secret }). Apart from
+ *  identity:github so sign-out, which purges that scope, can still revoke workspace tokens. */
+export const GITHUB_CLIENT_SECRET_SCOPE = `${IDENTITY_VAULT_PREFIX}github-client`;
+export const GITHUB_CLIENT_SECRET_KEY = 'CLIENT_SECRET';
+/** No longer written; purged at start. */
+export const LEGACY_GITHUB_APP_SCOPE = `${IDENTITY_VAULT_PREFIX}github-app`;
 /** Scope prefix of the store's own credentials. Host-only. */
 export const STORE_VAULT_PREFIX = 'store:';
 /** The managed Postgres container's bag: key APP_PASSWORD (the fleet_app role's password). */

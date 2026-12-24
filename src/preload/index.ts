@@ -13,8 +13,8 @@ export type {
 } from './inboxTypes';
 import type { AccountStatus, IdentityChange, SignInStart, SignInPoll } from './identityTypes';
 import type { GithubClientIdSetting } from './githubClientId';
-import type { GithubAccess, GithubAppChange, GithubAppSettingsInput, GithubAppStatus, GithubChange, GithubWorkspaceAccessView } from './githubTokenTypes';
-export type { GithubAccess, GithubAccessLevel, GithubAppChange, GithubAppInstallation, GithubAppSettingsInput, GithubAppStatus, GithubChange, GithubWorkspaceAccessView } from './githubTokenTypes';
+import type { GithubAccess, GithubChange, GithubClientSecretStatus, GithubReadiness, GithubWorkspaceAccessView } from './githubTokenTypes';
+export type { GithubAccess, GithubAccessLevel, GithubChange, GithubClientSecretStatus, GithubReadiness, GithubReadinessReason, GithubWorkspaceAccessView } from './githubTokenTypes';
 import type { AwsChange, AwsRoleUsageView, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus, AwsWorkspaceRoleView } from './awsTypes';
 export type { AwsChange, AwsRoleUsageView, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus, AwsWorkspaceRoleView } from './awsTypes';
 export type { GithubClientIdSetting, GithubClientIdSource } from './githubClientId';
@@ -877,21 +877,6 @@ const api = {
       return () => ipcRenderer.removeListener('aws:changed', h);
     }
   },
-  githubApp: {
-    /** The GitHub App used for workspace tokens (never the key). */
-    status: (): Promise<GithubAppStatus> => ipcRenderer.invoke('githubApp:status'),
-    /** Validates and saves the App ID and, when given, the private key PEM (kept in the vault). */
-    putSettings: (s: GithubAppSettingsInput): Promise<GithubAppStatus> => ipcRenderer.invoke('githubApp:putSettings', s),
-    /** Forget the App ID and key; outstanding workspace tokens are revoked. */
-    clear: (): Promise<GithubAppStatus> => ipcRenderer.invoke('githubApp:clear'),
-    /** Re-list the App's installations from GitHub. */
-    refreshInstallations: (): Promise<GithubAppStatus> => ipcRenderer.invoke('githubApp:refreshInstallations'),
-    onChanged: (cb: (c: GithubAppChange) => void): (() => void) => {
-      const h = (_e: unknown, c: GithubAppChange): void => cb(c);
-      ipcRenderer.on('githubApp:changed', h);
-      return () => ipcRenderer.removeListener('githubApp:changed', h);
-    }
-  },
   github: {
     /** A container workspace's GitHub access; null clears it. Takes effect for the container after a recreate. */
     setWorkspaceAccess: (workspaceId: string, access: GithubAccess | null): Promise<void> =>
@@ -899,6 +884,13 @@ const api = {
     /** The rail's view; null when the workspace has no GitHub access. */
     workspaceAccess: (workspaceId: string): Promise<GithubWorkspaceAccessView | null> =>
       ipcRenderer.invoke('github:workspaceAccess', workspaceId),
+    /** Whether workspaces can get tokens now, and as which GitHub user. */
+    readiness: (): Promise<GithubReadiness> => ipcRenderer.invoke('github:readiness'),
+    /** Whether a client secret is saved; never the secret. */
+    clientSecretStatus: (): Promise<GithubClientSecretStatus> => ipcRenderer.invoke('github:clientSecretStatus'),
+    /** Saves the GitHub App's client secret in the vault; outstanding workspace tokens are revoked. */
+    setClientSecret: (secret: string): Promise<GithubClientSecretStatus> => ipcRenderer.invoke('github:setClientSecret', secret),
+    clearClientSecret: (): Promise<GithubClientSecretStatus> => ipcRenderer.invoke('github:clearClientSecret'),
     onChanged: (cb: (c: GithubChange) => void): (() => void) => {
       const h = (_e: unknown, c: GithubChange): void => cb(c);
       ipcRenderer.on('github:changed', h);

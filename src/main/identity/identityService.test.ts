@@ -1670,3 +1670,84 @@ describe('IdentityService change events and recovery', () => {
   });
 });
 
+describe('IdentityService workspaceToken (D219)', () => {
+  const HOUR = 3_600_000;
+  const PAT = 'ghp_vault_pat';
+  const PAT_PROBE: GithubProbe = { identity: { ...IDENT, login: 'pat-user', id: 7 }, scopes: ['read:org'], sso: null };
+  const EXPIRING: PollResult = {
+    status: 'done',
+    token: 'ghu_first',
+    scopes: [],
+    expiresAt: 5000 + 8 * HOUR,
+    refreshToken: 'ghr_first',
+    refreshExpiresAt: 5000 + 180 * 24 * HOUR
+  };
+
+  it('is signed-out with no sign-in', async () => {
+    const s = setup();
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'signed-out' });
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'signed-out', login: null });
+  });
+
+  it('refuses a token that never expires (an OAuth app, not a GitHub App)', async () => {
+    const s = setup({ polls: [DONE] });
+    await signIn(s);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'not-github-app' });
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'not-github-app', login: IDENT.login });
+  });
+
+  it('hands out the expiring device token', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: true, token: 'ghu_first', expiresAt: 5000 + 8 * HOUR, login: IDENT.login });
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'available', login: IDENT.login });
+  });
+
+  it('never hands out a vault PAT, even while it wins', async () => {
+    let pat: string | null = null;
+    const s = setup({ polls: [EXPIRING], patToken: async () => pat });
+    await signIn(s);
+    s.setProbe(PAT_PROBE);
+    pat = PAT;
+    expect(await s.svc.bearerToken()).toBe(PAT);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: true, token: 'ghu_first', expiresAt: 5000 + 8 * HOUR, login: IDENT.login });
+  });
+
+  it('is signed-out with only a vault PAT', async () => {
+    const s = setup({ probe: PAT_PROBE, patToken: async () => PAT });
+    expect(await s.svc.bearerToken()).toBe(PAT);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'signed-out' });
+  });
+
+  it('refreshes a token that is due and returns the new one', async () => {
+    const s = setup({
+      polls: [EXPIRING],
+      refreshes: [{ token: 'ghu_2', scopes: [], expiresAt: 16 * HOUR, refreshToken: 'ghr_2', refreshExpiresAt: 200 * 24 * HOUR }]
+    });
+    await signIn(s);
+    s.advance(8 * HOUR - 5 * 60_000);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: true, token: 'ghu_2', expiresAt: 16 * HOUR, login: IDENT.login });
+  });
+
+  it('keeps the old token on a transient refresh failure before expiry', async () => {
+    const s = setup({ polls: [EXPIRING], refreshes: [new DeviceFlowError('network', 'offline')] });
+    await signIn(s);
+    s.advance(8 * HOUR - 5 * 60_000);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: true, token: 'ghu_first', expiresAt: 5000 + 8 * HOUR, login: IDENT.login });
+  });
+
+  it('is unavailable when a transient refresh failure outlives the token', async () => {
+    const s = setup({ polls: [EXPIRING], refreshes: [new DeviceFlowError('network', 'offline')] });
+    await signIn(s);
+    s.advance(9 * HOUR);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  it('is signed-out once a refused refresh clears an expired token', async () => {
+    const s = setup({ polls: [EXPIRING], refreshes: [new DeviceFlowError('expired', 'refused')] });
+    await signIn(s);
+    s.advance(9 * HOUR);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'signed-out' });
+  });
+});
+

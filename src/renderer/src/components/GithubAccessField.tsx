@@ -1,8 +1,8 @@
 // Workspace form → GitHub access: explicit owner/repo list plus a level ceiling.
 // Saved by the parent through github:setWorkspaceAccess.
 import { useEffect, useState } from 'react';
-import type { GithubAccessLevel } from '../../../preload';
-import { LEVELS, addRepo, removeRepo } from '../githubAccessView';
+import type { GithubAccessLevel, GithubReadiness } from '../../../preload';
+import { LEVELS, addRepo, readinessBlock, removeRepo } from '../githubAccessView';
 
 interface Props {
   repositories: string[];
@@ -15,23 +15,27 @@ interface Props {
 export function GithubAccessField({ repositories, level, onChange, disabled, onOpenSettings }: Props) {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [appConfigured, setAppConfigured] = useState<boolean | null>(null);
+  const [readiness, setReadiness] = useState<GithubReadiness | null>(null);
 
   useEffect(() => {
     let live = true;
     const load = (): void => {
-      window.api.githubApp.status().then(
-        (s) => live && setAppConfigured(s.configured),
+      window.api.github.readiness().then(
+        (r) => live && setReadiness(r),
         () => undefined
       );
     };
     load();
-    const off = window.api.githubApp.onChanged(load);
+    const off = window.api.github.onChanged((c) => {
+      if (c.cause === 'readiness') load();
+    });
     return () => {
       live = false;
       off();
     };
   }, []);
+
+  const blocked = readinessBlock(readiness);
 
   function add(): void {
     const r = addRepo(repositories, draft);
@@ -44,9 +48,9 @@ export function GithubAccessField({ repositories, level, onChange, disabled, onO
   return (
     <div className="form-row gh-access-field" id="ws-github-access">
       <span className="form-label">GitHub access</span>
-      {appConfigured === false && (
+      {blocked && (
         <span className="form-hint account-notice">
-          The GitHub App isn't set up, so git and gh can't get tokens yet.
+          git and gh can't get tokens yet. {blocked}
           {onOpenSettings && (
             <>
               {' '}
@@ -114,8 +118,8 @@ export function GithubAccessField({ repositories, level, onChange, disabled, onO
       </div>
       {error && <span className="form-hint error-text">{error}</span>}
       <span className="form-hint">
-        Each git or gh operation gets its own token, revoked when the operation ends. GITHUB_TOKEN and GH_TOKEN are removed from
-        this workspace.
+        Each git or gh operation gets its own token that acts as you, limited to one repository and revoked when the operation ends.
+        GITHUB_TOKEN and GH_TOKEN are removed from this workspace.
       </span>
     </div>
   );
