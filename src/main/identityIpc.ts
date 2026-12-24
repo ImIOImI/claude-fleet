@@ -3,14 +3,15 @@
 // in main. Renderer arguments are never forwarded beyond a literal refresh flag.
 
 import type { IpcHandleLike } from './vaultIpc.js';
-import type { AccountStatus, SignInPoll, SignInStart } from '../preload/identityTypes.js';
+import type { AccountStatus, SignInPoll, SignInStart, WorkspaceTokenState } from '../preload/identityTypes.js';
 
 export const IDENTITY_CHANNELS = [
   'identity:status',
   'identity:signInStart',
   'identity:signInPoll',
   'identity:signInCancel',
-  'identity:signOut'
+  'identity:signOut',
+  'identity:workspaceTokenState'
 ] as const;
 
 export interface IdentityIpcApi {
@@ -19,6 +20,8 @@ export interface IdentityIpcApi {
   signInPoll(): Promise<SignInPoll>;
   signInCancel(): void;
   signOut(): Promise<void>;
+  /** Whether opted-in container workspaces can get tokens (D208); never the token. */
+  workspaceTokenState(): Promise<WorkspaceTokenState>;
 }
 
 export function registerIdentityIpc(ipc: IpcHandleLike, svc: IdentityIpcApi): void {
@@ -35,4 +38,5 @@ export function registerIdentityIpc(ipc: IpcHandleLike, svc: IdentityIpcApi): vo
   ipc.handle('identity:signOut', async () => {
     await svc.signOut();
   });
+  ipc.handle('identity:workspaceTokenState', () => svc.workspaceTokenState());
 }

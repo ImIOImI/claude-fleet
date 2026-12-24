@@ -10,7 +10,7 @@ import { createGithubProvider, type GithubProbe } from './githubProvider.js';
 import { hasPackagesRead, type SsoHint } from './githubHeaders.js';
 import { IdentityError, displayName, type UserIdentity } from './types.js';
 import { CLIENT_ID_MISSING } from './clientId.js';
-import type { AccountSso, AccountStatus, IdentityChange, SignInPoll, SignInStart } from '../../preload/identityTypes.js';
+import type { AccountSso, AccountStatus, IdentityChange, SignInPoll, SignInStart, WorkspaceTokenState } from '../../preload/identityTypes.js';
 
 export const TOKEN_KEY = 'TOKEN';
 export const PROFILE_KEY = 'PROFILE';
@@ -71,6 +71,10 @@ export type { IdentityChange };
 export type IdentityChangeCause = IdentityChange['cause'];
 /** After a host 401: `retry` with the stored token; `expired` (GitHub refused it and it couldn't be renewed, now cleared); or `host-refused` (GitHub still accepts it, or couldn't be asked). */
 export type RecoverResult = 'retry' | 'expired' | 'host-refused';
+
+export type WorkspaceTokenResult =
+  | { ok: true; token: string; expiresAt: number }
+  | { ok: false; reason: 'signed-out' | 'not-github-app' | 'unavailable' };
 
 interface Profile {
   identity: UserIdentity;
@@ -770,6 +774,28 @@ export class IdentityService {
   /** For RemoteClient: the signed-in token, attached to fleet-host requests. Main process only. */
   async bearerToken(): Promise<string | null> {
     return (await this.current())?.token ?? null;
+  }
+
+  /** For the workspace credential server (D208): the device-flow token, only when it expires
+   *  (a GitHub App sign-in), refreshed first when due. Never a vault PAT. Main process only. */
+  async workspaceToken(): Promise<WorkspaceTokenResult> {
+    let s = await this.device();
+    if (!s) return { ok: false, reason: 'signed-out' };
+    if (s.grant.expiresAt === undefined) return { ok: false, reason: 'not-github-app' };
+    if (this.dueForRefresh(s)) {
+      await this.refresh(s);
+      s = await this.device();
+      if (!s || s.grant.expiresAt === undefined) return { ok: false, reason: 'signed-out' };
+    }
+    if (this.now() >= s.grant.expiresAt) return { ok: false, reason: 'unavailable' };
+    return { ok: true, token: s.token, expiresAt: s.grant.expiresAt };
+  }
+
+  /** The renderer-safe summary of `workspaceToken`; never refreshes. */
+  async workspaceTokenState(): Promise<WorkspaceTokenState> {
+    const s = await this.device();
+    if (!s) return 'signed-out';
+    return s.grant.expiresAt === undefined ? 'not-github-app' : 'available';
   }
 
   /** For RemoteClient after a host 401 on `sentToken`. */

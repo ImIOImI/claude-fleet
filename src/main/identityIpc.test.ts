@@ -15,7 +15,8 @@ function mockSvc() {
     signInStart: vi.fn(async () => ({}) as never),
     signInPoll: vi.fn(async () => ({}) as never),
     signInCancel: vi.fn(),
-    signOut: vi.fn(async () => undefined)
+    signOut: vi.fn(async () => undefined),
+    workspaceTokenState: vi.fn(async () => 'available' as const)
   };
 }
 
@@ -27,8 +28,16 @@ describe('identity:* IPC', () => {
       'identity:signInStart',
       'identity:signInPoll',
       'identity:signInCancel',
-      'identity:signOut'
+      'identity:signOut',
+      'identity:workspaceTokenState'
     ]);
+  });
+
+  it('identity:workspaceTokenState answers the state and takes no arguments', async () => {
+    const svc = mockSvc();
+    const { call } = harness(svc);
+    expect(await call('identity:workspaceTokenState', { token: 'x' })).toBe('available');
+    expect(svc.workspaceTokenState).toHaveBeenCalledWith();
   });
 
   it('passes refresh only when it is literally true, and nothing else', async () => {
