@@ -125,7 +125,7 @@ export function githubSignInChanged(cause: RevokeCause | null): void {
 /** Answer `fleet/githubToken` / `fleet/githubRevoke` on the MCP listeners and run the 15-minute sweep. */
 export function installGithubTokens(): void {
   const b = getGithubTokenBroker();
-  setGithubTokenHandlers({ token: (id, p) => b.token(id, p), revoke: (id, p) => b.revokeToken(id, p) });
+  setGithubTokenHandlers({ token: (id, p) => b.token(id, p), revoke: (id, p) => b.revokeToken(id, p), undelivered: (id, t) => b.revokeUndelivered(id, t) });
   setInterval(() => void b.sweep(), SWEEP_EVERY_MS).unref?.();
   void purgeLegacyAppKey();
 }
