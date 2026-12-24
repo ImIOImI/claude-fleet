@@ -194,7 +194,7 @@ export async function removeWorkspace(
 
 class FakeShell extends Duplex {
   private lineBuf = '';
-  private readonly prompt = '\x1b[32m>\x1b[0m ';
+  private readonly prompt: string;
   // `exit`/`quit` end the readable side via push(null). Without gating
   // subsequent pushes (e.g., the prompt that would otherwise be written
   // right after runCmd returns), we'd push after end — which Node treats
@@ -205,9 +205,11 @@ class FakeShell extends Duplex {
 
   constructor(
     private readonly workspaceName: string,
-    private cols = 80
+    private cols = 80,
+    private readonly shell = false
   ) {
     super();
+    this.prompt = shell ? '\x1b[1;33mmock@workspace\x1b[0m:/workspace$ ' : '\x1b[32m>\x1b[0m ';
     setTimeout(() => this.greet(), 150);
   }
 
@@ -219,6 +221,11 @@ class FakeShell extends Duplex {
 
   private greet(): void {
     if (this._closed) return;
+    if (this.shell) {
+      this.push('\x1b]0;bash · /workspace\x07');
+      this.push(this.prompt);
+      return;
+    }
     this.push('\x1b[1;36mclaude-fleet mock terminal\x1b[0m\r\n');
     this.push(`workspace: ${this.workspaceName}\r\n`);
     this.push("Type 'help' to see available mock commands.\r\n\r\n");
@@ -340,7 +347,8 @@ export async function attachPty(
   _sessionId: string,
   cols: number,
   _rows: number,
-  _resumeOf?: string
+  _resumeOf?: string,
+  opts?: { shell?: boolean }
 ): Promise<PtyHandle> {
   // Mock mode doesn't run a real broker — sessionId is accepted so the
   // signature matches the real backend, but each attach gets a fresh
@@ -361,7 +369,7 @@ export async function attachPty(
         `Is the runner image new enough to include the broker?`
     );
   }
-  const shell = new FakeShell(ws?.name ?? containerId, cols);
+  const shell = new FakeShell(ws?.name ?? containerId, cols, opts?.shell === true);
   return {
     stream: shell,
     resize: async (c: number) => shell.setCols(c),

@@ -1900,6 +1900,8 @@ export function App() {
                   workspaceId={w.id}
                   endpointId={w.authMode === 'endpoint' ? w.endpointId : undefined}
                   onEndpointError={(m) => pushToast(m, 'Model server', 10_000, 'error')}
+                  canShell={w.kind === 'container'}
+                  onShellError={(m) => pushToast(m, 'Shell', 10_000, 'error')}
                   mirrorDefault={w.mirror.default}
                   cleanupDefault={w.mirror.cleanup}
                   containerId={w.containerId!}

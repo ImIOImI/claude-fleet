@@ -55,6 +55,7 @@ type Session struct {
 	done     chan struct{}
 
 	headless    bool
+	shell       bool
 	mark        string // end reason a drain action chose; applied at exit
 	terminating bool
 	endReason   string
@@ -80,8 +81,9 @@ type ChannelWriter interface {
 	WriteChannelData(channel uint32, body []byte) error
 }
 
-func newSession(id, command string, args []string, cols, rows uint16, ringBytes int, headless bool) (*Session, error) {
+func newSession(id, command string, args []string, cols, rows uint16, ringBytes int, headless bool, dir string) (*Session, error) {
 	cmd := exec.Command(command, args...)
+	cmd.Dir = dir
 	// TERM for the TUI; CLAUDE_FLEET_BROKER_SESSION_ID so in-container hooks
 	// can pair their claude session with the tab that owns this PTY (#207).
 	cmd.Env = append(cmd.Environ(),
@@ -264,6 +266,8 @@ func (s *Session) Pid() int {
 }
 
 func (s *Session) Headless() bool { return s.headless }
+
+func (s *Session) IsShell() bool { return s.shell }
 
 // EndReason is "" while the session is alive.
 func (s *Session) EndReason() string {

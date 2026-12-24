@@ -175,6 +175,10 @@ interface Props {
   remoteName?: string;
   /** Remote only: Refresh, Resume conversation and Start new session restart claude on the host. */
   canRestart?: boolean;
+  /** A container shell tab (D232): no mirror, no busy detection, its own ended card. */
+  shell?: boolean;
+  /** Shell tabs only: the terminal title the shell sets. */
+  onTitle?: (sessionId: string, title: string) => void;
 }
 
 export function TerminalSession({
@@ -198,6 +202,8 @@ export function TerminalSession({
   ssoUrl = null,
   remoteName,
   canRestart = false,
+  shell = false,
+  onTitle,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   // The live xterm, so effects outside the attach effect can force a repaint
@@ -627,7 +633,7 @@ export function TerminalSession({
         // Pin the durable-mirror decision before the PTY (and thus the
         // transcript) starts, so no line is ingested under the wrong setting.
         // Non-fatal: a failure here must never block the attach.
-        await window.api.mirror.setOverride(workspaceId, sessionId, mirrorSetting).catch(() => {});
+        if (!shell) await window.api.mirror.setOverride(workspaceId, sessionId, mirrorSetting).catch(() => {});
         // A reload's override wins over the resumeOf prop for this one attach; after a host restart neither applies.
         afterRestart = afterRestartRef.current;
         const resumeTarget = attachResumeTarget(afterRestart, resumeOverrideRef.current, resumeOf);
@@ -642,7 +648,8 @@ export function TerminalSession({
           spawnRows,
           resumeTarget,
           visibleRef.current,
-          afterRestart
+          afterRestart,
+          shell
         );
         attachingRef.current = false;
         if (disposed) {
@@ -688,6 +695,10 @@ export function TerminalSession({
         // upstream change surfaces as a diagnostic, not a dead indicator.
         let reportedUnknownGlyph = false;
         term.onTitleChange((title) => {
+          if (shell) {
+            onTitle?.(sessionId, title.trim());
+            return;
+          }
           if (!reportedUnknownGlyph && isUnknownTitleGlyph(title)) {
             reportedUnknownGlyph = true;
             void window.api.app.logError({
@@ -1136,7 +1147,17 @@ export function TerminalSession({
             </div>
           );
         })()}
-        {endedReason?.kind === 'natural' && !shown && !remote && (
+        {endedReason?.kind === 'natural' && !shown && !remote && shell && (
+          <div className="session-ended-overlay" role="alertdialog" aria-label="Shell exited">
+            <div className="session-ended-card">
+              <div className="session-ended-title">shell exited</div>
+              <button className="btn primary" onClick={() => setSessionEpoch((e) => e + 1)}>
+                Start new shell
+              </button>
+            </div>
+          </div>
+        )}
+        {endedReason?.kind === 'natural' && !shown && !remote && !shell && (
           <div className="session-ended-overlay" role="alertdialog" aria-label="Session ended">
             <div className="session-ended-card">
               <div className="session-ended-title">claude session ended</div>

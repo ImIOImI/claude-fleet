@@ -207,3 +207,41 @@ test('Session tab menu: Refresh is disabled for an ended session', async () => {
     await app.close();
   }
 });
+
+test('Shell tabs: the + caret opens a mock shell tab with a $ glyph; ✕ closes it', async () => {
+  const { app, window } = await launch({ CLAUDE_FLEET_MOCK: '1' });
+  try {
+    await window.locator('.ws-chip', { hasText: 'mock-alpha' }).click();
+    const pane = activePane(window);
+    const strip = pane.locator('.session-tab-strip');
+    const tabs = strip.locator('.session-tab');
+    await expect(tabs).toHaveCount(1);
+
+    await strip.getByRole('button', { name: 'New tab menu' }).click();
+    await window.getByRole('menuitem', { name: /New shell/ }).click();
+    await expect(tabs).toHaveCount(2);
+    const shellTab = tabs.nth(1);
+    await expect(shellTab).toHaveClass(/shell/);
+    await expect(shellTab).toHaveClass(/active/);
+    await expect(shellTab.locator('.session-tab-kind')).toHaveText('$');
+    await expect(shellTab).toContainText('bash · /workspace');
+    await expect(pane.locator('.terminal-session').nth(1).locator('.xterm-rows')).toContainText('mock@workspace', { timeout: 3_000 });
+
+    await expect
+      .poll(() =>
+        window.evaluate(async () => {
+          const list = (await window.api.workspace.list()) as Array<{ id: string; name: string }>;
+          const ws = list.find((w) => w.name === 'mock-alpha');
+          const inv = await window.api.sessions.read(ws!.id);
+          return inv.sessions.map((s) => s.kind ?? null);
+        })
+      )
+      .toEqual([null, 'shell']);
+
+    await shellTab.getByRole('button', { name: /Close/ }).click();
+    await expect(tabs).toHaveCount(1);
+    await expect(tabs.nth(0)).toHaveClass(/active/);
+  } finally {
+    await app.close();
+  }
+});

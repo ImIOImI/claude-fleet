@@ -88,7 +88,7 @@ func TestScriptCreateResultAndFeatures(t *testing.T) {
 	_ = proto.WriteFrame(c, proto.FrameStatus, []byte("{}"))
 	var st proto.StateNotice
 	_ = json.Unmarshal(expectFrame(t, c, proto.FrameState), &st)
-	if len(st.Features) != 1 || st.Features[0] != proto.FeatureScript {
+	if len(st.Features) != 2 || st.Features[0] != proto.FeatureScript || st.Features[1] != proto.FeatureShell {
 		t.Fatalf("features: %+v", st.Features)
 	}
 }
@@ -134,7 +134,7 @@ func TestScriptCreateIsRefusedWhileDraining(t *testing.T) {
 	_ = proto.WriteFrame(c, proto.FrameStatus, []byte("{}"))
 	var st proto.StateNotice
 	_ = json.Unmarshal(readUntilFrame(t, c, proto.FrameState), &st)
-	if len(st.Features) != 1 || st.Features[0] != proto.FeatureScript {
+	if len(st.Features) != 2 || st.Features[0] != proto.FeatureScript {
 		t.Fatalf("features while draining: %+v", st)
 	}
 }

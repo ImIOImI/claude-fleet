@@ -218,7 +218,7 @@ import { PortExposureService, type PortPopup } from './portExposure.js';
 import { PortExposureStore, gatedSink, type OpenVia } from './portExposureStore.js';
 import { probeLocalHttp } from './localPortProbe.js';
 import { brokerEndpoint } from './docker.js';
-import { BrokerClient } from './broker.js';
+import { BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
 import { MCP_TCP_PORT } from './mcpSocket.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { mergeWorkspaces } from './workspaceMerge.js';
@@ -1710,6 +1710,15 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     }
   );
 
+  /** Mint a shell tab id (D232); its first `pty:attach` with `shell` CREATEs `$SHELL -l` in the container. */
+  ipcMain.handle('sessions:createShell', async (_e, workspaceId: string): Promise<{ id: string }> => {
+    if (!MOCK_MODE) {
+      if ((await resolveKind(workspaceId)) !== 'container') throw new Error(SHELL_CONTAINER_ONLY);
+      await realDocker.assertShellSupported(workspaceId);
+    }
+    return { id: `shell-${randomUUID()}` };
+  });
+
   /**
    * Start an existing (live, possibly stopped) workspace by id. Returns
    * the workspace if a container with that id exists; null otherwise,
@@ -2508,19 +2517,23 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       rows: number,
       resumeOf?: string,
       foreground?: boolean,
-      afterRestart?: boolean
+      afterRestart?: boolean,
+      shell?: boolean
     ) => {
       // Internal handle id, used by the renderer to address subsequent
       // input/resize/detach calls. Distinct from brokerSessionId (which
       // is the workspace-persistent id the broker keys its session map
       // by). The renderer doesn't need to learn the broker id.
       const ptyHandleId = randomUUID();
+      const isShell = shell === true;
+      if (isShell && !MOCK_MODE && (await resolveKind(containerId)) !== 'container') throw new Error(SHELL_CONTAINER_ONLY);
       const b = await backendFor(containerId);
       let handle: PtyHandle;
       try {
-        handle = await b.attachPty(containerId, brokerSessionId, cols, rows, resumeOf, {
+        handle = await b.attachPty(containerId, brokerSessionId, cols, rows, isShell ? undefined : resumeOf, {
           foreground: foreground === true,
-          noCreate: afterRestart === true
+          noCreate: afterRestart === true,
+          ...(isShell ? { shell: true } : {})
         });
       } catch (err) {
         if (err instanceof SpawnCancelledError) throw err;
@@ -2559,7 +2572,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       );
       if (owner) handleWorkspaceId.set(ptyHandleId, owner.id);
       staleHandles.minted(ptyHandleId, owner?.id ?? null);
-      const signalOwner = owner && hostRunsSignals(owner.kind) ? owner : null;
+      const signalOwner = owner && !isShell && hostRunsSignals(owner.kind) ? owner : null;
       handleBrokerSessionId.set(ptyHandleId, brokerSessionId);
       // No-op unless CLAUDE_FLEET_CAPTURE_PTY is set (ptyCapture.ts, #268).
       const capture = createPtyCapture({

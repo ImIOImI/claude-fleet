@@ -186,6 +186,8 @@ type CreateRequest struct {
 	Headless bool `json:"headless,omitempty"`
 	// Script, when set, excludes Args and implies Headless.
 	Script *ScriptSpec `json:"script,omitempty"`
+	// Shell runs $SHELL (else bash) -l in /workspace instead of claude; excludes Args and Script.
+	Shell bool `json:"shell,omitempty"`
 }
 
 // ScriptSpec runs a script with no PTY instead of claude (fleet-host script steps). Exactly one of Run and Exec.
@@ -217,7 +219,10 @@ type ResultResponse struct {
 	StderrTruncated bool   `json:"stderrTruncated,omitempty"`
 }
 
-const FeatureScript = "script"
+const (
+	FeatureScript = "script"
+	FeatureShell  = "shell"
+)
 
 type CreateResponse struct {
 	ID    string `json:"id"`
@@ -255,6 +260,7 @@ type SessionInfo struct {
 	ID    string `json:"id"`
 	Alive bool   `json:"alive"`
 	Ended string `json:"ended,omitempty"`
+	Shell bool   `json:"shell,omitempty"`
 }
 
 type SessionsResponse struct {
@@ -314,6 +320,7 @@ type StateSession struct {
 	Alive    bool   `json:"alive"`
 	Headless bool   `json:"headless,omitempty"`
 	Ended    string `json:"ended,omitempty"`
+	Shell    bool   `json:"shell,omitempty"`
 }
 
 // StateNotice times are epoch milliseconds, present once a drain has started.

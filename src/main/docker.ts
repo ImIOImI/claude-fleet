@@ -48,7 +48,7 @@ import { applyGithubEnv, githubShimDir, githubShimMount, pathFromImageEnv } from
 import { writeGithubShim } from './github/filesWriter.js';
 import type { GithubAccess } from '../preload/githubTokenTypes.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
-import { BrokerClient, brokerPtyStream } from './broker.js';
+import { BrokerClient, brokerPtyStream, FEATURE_SHELL, SHELL_TOO_OLD } from './broker.js';
 import { randomUUID } from 'node:crypto';
 import { recordBrokerSessionMapping, recordUsageEvent } from './db.js';
 import { autoResumeOf } from './autoResume.js';
@@ -1000,7 +1000,7 @@ export async function committeePost(
   const client = new BrokerClient(await brokerEndpoint(workspaceId));
   try {
     await client.ready();
-    const alive = (await client.listSessions()).filter((s) => s.alive);
+    const alive = (await client.listSessions()).filter((s) => s.alive && !s.shell);
     if (alive.length === 0) {
       throw new Error(`expert ${workspaceId} has no live session yet — open/attach it before posting`);
     }
@@ -1099,9 +1099,31 @@ export function attachPty(
   sessionId: string,
   cols: number,
   rows: number,
-  resumeOf?: string
+  resumeOf?: string,
+  opts?: { shell?: boolean }
 ): Promise<PtyHandle> {
-  return perfSpanAsync('claude_fleet.docker.attach_pty', () => attachPtyInner(containerId, sessionId, cols, rows, resumeOf), { session_id: sessionId });
+  return perfSpanAsync('claude_fleet.docker.attach_pty', () => attachPtyInner(containerId, sessionId, cols, rows, resumeOf, opts?.shell === true), { session_id: sessionId });
+}
+
+// A broker without STATUS never answers it; don't wait out the 30 s RPC budget.
+const SHELL_PROBE_MS = 3_000;
+
+async function brokerHasShell(client: BrokerClient): Promise<boolean> {
+  const st = client.status();
+  st.catch(() => undefined);
+  const r = await Promise.race([st, new Promise<null>((res) => setTimeout(() => res(null), SHELL_PROBE_MS))]);
+  return r?.features?.includes(FEATURE_SHELL) === true;
+}
+
+/** Throws SHELL_TOO_OLD unless the workspace's broker accepts `CREATE {shell: true}`. */
+export async function assertShellSupported(workspaceId: string): Promise<void> {
+  const client = new BrokerClient(await brokerEndpoint(workspaceId));
+  try {
+    await client.ready();
+    if (!(await brokerHasShell(client))) throw new Error(SHELL_TOO_OLD);
+  } finally {
+    client.close();
+  }
 }
 
 async function attachPtyInner(
@@ -1109,7 +1131,8 @@ async function attachPtyInner(
   sessionId: string,
   cols: number,
   rows: number,
-  resumeOf?: string
+  resumeOf: string | undefined,
+  shell: boolean
 ): Promise<PtyHandle> {
   const c = docker.getContainer(containerId);
   const info = await c.inspect();
@@ -1155,7 +1178,18 @@ async function attachPtyInner(
     attachResp = await client.attachSession(sessionId, HOST_CHANNEL);
   }
 
-  if (!attachResp.ok && /no such session/i.test(attachResp.error ?? '')) {
+  if (shell && !attachResp.ok && /no such session/i.test(attachResp.error ?? '')) {
+    // An old broker ignores `shell` and would start claude.
+    const createResp = (await brokerHasShell(client))
+      ? await client.createSession(sessionId, cols, rows, undefined, { shell: true })
+      : { ok: false, error: SHELL_TOO_OLD };
+    if (!createResp.ok) {
+      stream.destroy();
+      client.close();
+      throw new Error(createResp.error === SHELL_TOO_OLD ? SHELL_TOO_OLD : `broker CREATE failed: ${createResp.error}`);
+    }
+    attachResp = await client.attachSession(sessionId, HOST_CHANNEL);
+  } else if (!attachResp.ok && /no such session/i.test(attachResp.error ?? '')) {
     // Resume only matters at CREATE time — if the broker already has this
     // session alive (reattach after an app restart where the broker kept
     // claude running), ATTACH succeeds above and the resume args are

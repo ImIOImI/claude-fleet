@@ -76,6 +76,8 @@ export interface SessionEntry {
   mirror?: 'on' | 'off';
   /** When true, the tab name tracks Claude's session summary (auto-rename). */
   autoName?: boolean;
+  /** 'shell': a container shell tab (D232), never mapped to a transcript. Absent = a Claude session. */
+  kind?: 'shell';
 }
 export interface SessionInventory {
   version: 1;
@@ -552,6 +554,9 @@ const api = {
       ipcRenderer.invoke('sessions:read', workspaceId),
     write: (workspaceId: string, inventory: SessionInventory): Promise<void> =>
       ipcRenderer.invoke('sessions:write', workspaceId, inventory),
+    /** A new shell tab id for a container workspace; rejects for other kinds or a runner image without shell support. */
+    createShell: (workspaceId: string): Promise<{ id: string }> =>
+      ipcRenderer.invoke('sessions:createShell', workspaceId),
     /**
      * Sessions table (#3). Omit `workspaceId` for the global list; pass it to
      * scope to one workspace. Returns newest-active first, with sessions whose
@@ -1002,9 +1007,11 @@ const api = {
       // The tab is visible; local workspaces spawn it ahead of hidden tabs.
       foreground?: boolean,
       // Remote: the attach follows a host restart, so a missing session fails instead of being CREATEd.
-      afterRestart?: boolean
+      afterRestart?: boolean,
+      // A shell tab: a missing session is CREATEd as `$SHELL -l`, not claude.
+      shell?: boolean
     ): Promise<string> =>
-      ipcRenderer.invoke('pty:attach', containerId, brokerSessionId, cols, rows, resumeOf, foreground, afterRestart),
+      ipcRenderer.invoke('pty:attach', containerId, brokerSessionId, cols, rows, resumeOf, foreground, afterRestart, shell),
     input: (sessionId: string, data: string, ts?: number) =>
       ipcRenderer.invoke('pty:input', sessionId, data, ts),
     /** Push a new terminal size to the PTY. Resolves the *outcome* — a resize

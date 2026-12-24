@@ -2571,6 +2571,43 @@ label.setting-title { display: block; cursor: pointer; }
   cursor: pointer;
 }
 .session-tab-new:hover { color: var(--ink); background: var(--bg-card); }
+/* Split `+`: the button opens a Claude session, the caret opens the New tab menu (D233). */
+.session-tab-new-split { display: inline-flex; align-items: stretch; }
+.session-tab-new-split .session-tab-new { width: 24px; }
+.session-tab-new-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+.session-tab-new-caret:hover:not(:disabled) { color: var(--ink); background: var(--bg-card); }
+.session-new-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 11px;
+}
+.session-new-glyph.claude::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.session-new-glyph.shell { color: var(--warn); }
+/* Shell tab (D232): a `$` kind glyph in place of the status dot. */
+.session-tab .session-tab-kind {
+  flex-shrink: 0;
+  color: var(--warn);
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 1;
+}
+.session-tab.shell.ended .session-tab-kind { color: var(--ink-3); }
 
 /* Per-session durable-mirror toggle, pinned to the right of the tab strip. */
 .session-mirror-toggle {

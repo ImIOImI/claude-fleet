@@ -96,11 +96,19 @@ describe('remote bookmark wiring', () => {
     expect(fn('hostEnsureRunning')).toMatch(/> \{\s*const kind = await resolveAutomationKind\(targetId\);/);
   });
 
-  it('a remote owner feeds neither committee busy nor session.idle', () => {
+  it('a remote owner or a shell tab feeds neither committee busy nor session.idle', () => {
     const attach = handlerSource('pty:attach');
-    expect(attach).toMatch(/const signalOwner = owner && hostRunsSignals\(owner\.kind\) \? owner : null;/);
+    expect(attach).toMatch(/const signalOwner = owner && !isShell && hostRunsSignals\(owner\.kind\) \? owner : null;/);
     expect(attach).toMatch(/if \(signalOwner && detector\.push\([\s\S]*?committeeBusy\.set\(signalOwner\.id[\s\S]*?emitFleetEvent\(\{ on: 'session\.idle', workspaceId: signalOwner\.id \}\)/);
     expect(attach).not.toMatch(/committeeBusy\.set\(owner\.id/);
+  });
+
+  it('shell tabs are container-only and skip claude CREATE plumbing', () => {
+    const attach = handlerSource('pty:attach');
+    expect(attach).toMatch(/if \(isShell && !MOCK_MODE && \(await resolveKind\(containerId\)\) !== 'container'\) throw new Error\(SHELL_CONTAINER_ONLY\)/);
+    expect(attach).toMatch(/isShell \? undefined : resumeOf/);
+    const create = handlerSource('sessions:createShell');
+    expect(create).toMatch(/resolveKind\(workspaceId\)\) !== 'container'\) throw new Error\(SHELL_CONTAINER_ONLY\);\s*await realDocker\.assertShellSupported\(workspaceId\)/);
   });
 
   it('port forwarding is reconciled for containers only', () => {
