@@ -221,9 +221,17 @@ export async function runCredCli(argv: string[], io: CredIo): Promise<number> {
   switch (argv[0]) {
     case 'git-credential': {
       const input = await io.stdin();
-      if (argv[1] !== 'get' || badBearer) return 0;
+      if (argv[1] !== 'get') return 0;
       const r = repoFromCredentialInput(input);
       if (!r) return 0;
+      // An explicit token wins for git as it does for gh (GH_TOKEN first, gh's order), so a
+      // workspace that sets one can push even with no credential server (D211).
+      const explicit = io.env.GH_TOKEN?.trim() || io.env.GITHUB_TOKEN?.trim();
+      if (explicit) {
+        io.out(`username=x-access-token\npassword=${explicit}\n`);
+        return 0;
+      }
+      if (badBearer) return 0;
       try {
         const token = await requestToken(sock, { owner: r.owner, repositories: [r.repo] }, bearer);
         if (token) io.out(`username=x-access-token\npassword=${token}\n`);

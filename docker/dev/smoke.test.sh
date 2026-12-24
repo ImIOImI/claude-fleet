@@ -36,4 +36,10 @@ docker run --rm --user fleet --entrypoint sh "$IMG" -c '[ "$(command -v gh)" = /
 run '[ "$(git config --system --get-all credential.https://github.com.helper | tail -1)" = "!fleet-host-cred git-credential" ] && echo "git credential helper: ok"'
 run 'out=$(printf "protocol=https\nhost=github.com\npath=acme/a\n\n" | FLEET_HOST_CRED_SOCKET=/nonexistent fleet-host-cred git-credential get 2>&1) && [ -z "$out" ] && echo "helper with no server is silent: ok"'
 run 'FLEET_HOST_CRED_SOCKET=/nonexistent gh --version | sed -n "1p"'
+# A workspace's own GITHUB_TOKEN (a Vault line, injected at every create) reaches git
+# with no `gh auth setup-git`, so git auth survives a recreate. git asks the helper
+# itself: `git credential fill` runs the configured helpers for github.com.
+docker run --rm --user fleet -e GITHUB_TOKEN=ghp_smoke --entrypoint sh "$IMG" -c \
+  'printf "protocol=https\nhost=github.com\npath=acme/a.git\n\n" | git credential fill' | grep -qx 'password=ghp_smoke' \
+  && echo "env GITHUB_TOKEN reaches git with no setup: ok"
 echo "== GitHub credential helper wired =="

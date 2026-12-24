@@ -389,6 +389,32 @@ describe('runCredCli against the desktop credential server (D210–D212)', () =>
     expect(seen).toEqual([]);
   });
 
+  it('git-credential answers with an explicit GH_TOKEN or GITHUB_TOKEN and asks nothing (D211)', async () => {
+    const { sock, seen } = await desktop(ok);
+    const input = 'protocol=https\nhost=github.com\npath=acme/a.git\n\n';
+    for (const [env, want] of [
+      [{ GITHUB_TOKEN: 'ghp_mine' }, 'ghp_mine'],
+      [{ GH_TOKEN: 'ghp_gh', GITHUB_TOKEN: 'ghp_other' }, 'ghp_gh']
+    ] as const) {
+      const a = io({ FLEET_HOST_CRED_SOCKET: sock, ...env }, input);
+      expect(await runCredCli(['git-credential', 'get'], a.o)).toBe(0);
+      expect(a.out.join('')).toBe(`username=x-access-token\npassword=${want}\n`);
+    }
+    // With no credential server at all (the override case sets no FLEET_HOST_CRED_* env).
+    const b = io({ GITHUB_TOKEN: 'ghp_mine' }, input);
+    await runCredCli(['git-credential', 'get'], b.o);
+    expect(b.out.join('')).toBe('username=x-access-token\npassword=ghp_mine\n');
+    // Only github.com, and never to a terminal.
+    const other = io({ GITHUB_TOKEN: 'ghp_mine' }, 'protocol=https\nhost=example.com\npath=acme/a\n\n');
+    await runCredCli(['git-credential', 'get'], other.o);
+    expect(other.out).toEqual([]);
+    const tty = io({ GITHUB_TOKEN: 'ghp_mine' }, input);
+    tty.o.stdoutIsTty = true;
+    expect(await runCredCli(['git-credential', 'get'], tty.o)).toBe(1);
+    expect(tty.out).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
   it("a refusal names the server's reason in one line", async () => {
     const { sock } = await desktop(() => ({ status: 403, body: { error: 'GitHub sign-in: not signed in' } }));
     const a = io({ FLEET_HOST_CRED_SOCKET: sock });
