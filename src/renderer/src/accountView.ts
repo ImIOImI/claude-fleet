@@ -48,6 +48,14 @@ export function packagesNote(signedIn: boolean, packagesAccess: boolean): string
     : 'This sign-in lacks the read:packages scope, so private ghcr.io loadout sources still need their own token. Sign out and sign in again to grant it.';
 }
 
+/** The Workspace tokens line (D208); null while signed out or unknown. */
+export function workspaceTokensNote(state: 'available' | 'signed-out' | 'not-github-app' | null): string | null {
+  if (state === 'available') return 'Workspace tokens: available to container workspaces that opt in (8-hour tokens for git and gh).';
+  if (state === 'not-github-app')
+    return "Workspace tokens: unavailable. This sign-in isn't from a GitHub App with expiring tokens, so it can't be handed to workspaces.";
+  return null;
+}
+
 /** `signingIn` covers a cancelled flow whose last poll hasn't settled yet. */
 export function accountControls(s: { busy: boolean; signingIn: boolean }): {
   signInDisabled: boolean;

@@ -35,7 +35,7 @@ interface Props {
   /** Workspace was deleted — caller refreshes + closes. */
   onDeleted: () => void;
   /** Open Settings modal on a specific tab (e.g. deep-link to Model Endpoints). */
-  onOpenSettings?: (tab: 'endpoints') => void;
+  onOpenSettings?: (tab: 'endpoints' | 'account') => void;
 }
 
 export function EditWorkspaceModal({

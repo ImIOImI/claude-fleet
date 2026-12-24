@@ -169,6 +169,8 @@ export interface WorkspaceSummary {
   resources?: WorkspaceResources;
   /** kind 'container' only: extra host folders bound into the container. */
   mounts?: ExtraMount[];
+  /** kind 'container' only: git and gh use the GitHub sign-in (D210). */
+  githubSignIn?: true;
   /** Local and container only: remote workspaces this one publishes to (main sets `since`). */
   publish?: WorkspacePublish;
   mirror: WorkspaceMirror;
@@ -344,7 +346,7 @@ export function App() {
     [workspaces]
   );
   const [createOpen, setCreateOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<null | 'settings' | 'endpoints' | 'notifications'>(null);
+  const [settingsTab, setSettingsTab] = useState<null | 'settings' | 'endpoints' | 'notifications' | 'account'>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
   // Observability rail collapse, persisted across restarts (pure UI pref —
   // localStorage, not the main-side config.json).
@@ -1293,6 +1295,7 @@ export function App() {
         env: { plain: {}, secretKeys: [] },
         resources: submit.resources,
         mounts: submit.mounts,
+        githubSignIn: submit.githubSignIn === true,
         mirror: submit.mirror
       });
     } catch (err) {
@@ -1354,6 +1357,7 @@ export function App() {
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
+      githubSignIn: submit.githubSignIn === true,
       mirror: submit.mirror,
       accessibility: submit.accessibility,
       createdAt: Date.now(),
@@ -1426,6 +1430,7 @@ export function App() {
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
+      githubSignIn: submit.githubSignIn === true,
       mirror: submit.mirror
     });
     focusWorkspaceWhenWarm(id);
@@ -1461,6 +1466,7 @@ export function App() {
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
+      githubSignIn: submit.githubSignIn === true,
       mirror: submit.mirror,
       accessibility: submit.accessibility,
       inbox: submit.inbox,

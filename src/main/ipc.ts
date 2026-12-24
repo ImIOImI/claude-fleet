@@ -1510,6 +1510,11 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         mounts,
         mirror: input.mirror ?? FACTORY_MIRROR,
         knowledgeCapture,
+        // A recreate that doesn't name it keeps the opt-in (D210).
+        ...(kind === 'container' &&
+        (Object.hasOwn(input, 'githubSignIn') ? (input as { githubSignIn?: unknown }).githubSignIn : prior?.githubSignIn) === true
+          ? { githubSignIn: true as const }
+          : {}),
         // Recreating a deleted workspace keeps its opt-in; the renderer can't set it here.
         publish: prior?.publish,
         createdAt: ws.createdAt,
@@ -1785,6 +1790,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         mounts,
         publish,
         harness: sanitizeHarness(spec.harness, spec),
+        // Container only, and only a literal true (D210, D213); a save without the key keeps it.
+        githubSignIn:
+          spec.kind === 'container' &&
+          (Object.hasOwn(spec, 'githubSignIn') ? (spec as { githubSignIn?: unknown }).githubSignIn : existing?.githubSignIn) === true
+            ? true
+            : undefined,
         env: manifestEnvOnWrite(await vault.isMigrated(), existing?.env),
         remote: undefined
       });

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AccountStatus, SignInPoll } from '../../preload/identityTypes';
-import { SIGN_IN_EXPIRED, accountAvatar, clientIdDraftError, clientIdField, accountControls, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, type SignInRun } from './accountView';
+import { SIGN_IN_EXPIRED, accountAvatar, clientIdDraftError, clientIdField, accountControls, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, workspaceTokensNote, type SignInRun } from './accountView';
 
 describe('parseIdentityError', () => {
   it('unwraps the IPC prefix and recognises not-configured', () => {
@@ -302,5 +302,14 @@ describe('Settings → Account source text', () => {
     expect(outside).not.toMatch(/CLAUDE_FLEET_|GITHUB_CLIENT_ID_ENV|environment variable/);
     const badge = src.slice(src.indexOf('client-id-override'), src.indexOf('</p>', src.indexOf('client-id-override')));
     expect(badge).toMatch(/Set by <code>\{GITHUB_CLIENT_ID_ENV\}<\/code>; the environment variable takes precedence\./);
+  });
+});
+
+describe('workspaceTokensNote', () => {
+  it('says whether opted-in container workspaces can get tokens', () => {
+    expect(workspaceTokensNote('available')).toMatch(/^Workspace tokens: available/);
+    expect(workspaceTokensNote('not-github-app')).toMatch(/^Workspace tokens: unavailable/);
+    expect(workspaceTokensNote('signed-out')).toBeNull();
+    expect(workspaceTokensNote(null)).toBeNull();
   });
 });

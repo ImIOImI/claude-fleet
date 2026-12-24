@@ -1,9 +1,9 @@
 // Settings › Account: GitHub device-flow sign-in and sign-out. Each action
 // applies at once (no batch Save). This panel only ever sees AccountStatus.
 import { useEffect, useRef, useState } from 'react';
-import type { AccountStatus, GithubClientIdSetting, SignInStart } from '../../../preload';
+import type { AccountStatus, GithubClientIdSetting, SignInStart, WorkspaceTokenState } from '../../../preload';
 import { GITHUB_CLIENT_ID_ENV } from '../../../preload/githubClientId';
-import { accountAvatar, accountControls, clientIdDraftError, clientIdField, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, type SignInRun } from '../accountView';
+import { accountAvatar, accountControls, clientIdDraftError, clientIdField, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, workspaceTokensNote, type SignInRun } from '../accountView';
 
 interface ActiveRun extends SignInRun {
   wake: () => void;
@@ -14,6 +14,7 @@ export function AccountSettings({
   onManageVault
 }: { onStatus?: (s: AccountStatus) => void; onManageVault?: (key: string) => void } = {}) {
   const [status, setStatus] = useState<AccountStatus | null>(null);
+  const [tokens, setTokens] = useState<WorkspaceTokenState | null>(null);
   useEffect(() => {
     if (status) onStatus?.(status);
   }, [status, onStatus]);
@@ -81,6 +82,14 @@ export function AccountSettings({
       }
     };
   }, []);
+
+  // Re-read with every status change (sign-in, sign-out, client id save).
+  useEffect(() => {
+    void window.api.identity
+      .workspaceTokenState()
+      .then((t) => mounted.current && setTokens(t))
+      .catch(() => undefined);
+  }, [status]);
 
   useEffect(() => {
     if (!flow) return;
@@ -199,6 +208,7 @@ export function AccountSettings({
   const controls = accountControls({ busy, signingIn });
   const sso = status.signedIn ? ssoPrompt(status.sso) : null;
   const pkg = packagesNote(status.signedIn, status.packagesAccess);
+  const wsTokens = workspaceTokensNote(tokens);
   const who = status.identity;
   const avatar = who ? accountAvatar(who) : null;
   const field = clientId ? clientIdField(clientId) : null;
@@ -328,6 +338,7 @@ export function AccountSettings({
           </p>
         )}
         {pkg && <p className="setting-desc">{pkg}</p>}
+        {wsTokens && <p className="setting-desc">{wsTokens}</p>}
         {!status.persisted && (
           <p className="setting-desc">Secret storage isn't available on this system, so your sign-in lasts until the app quits.</p>
         )}

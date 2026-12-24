@@ -47,7 +47,7 @@ describe('credEnv (D211, D212)', () => {
   });
 
   it("sets nothing when the workspace's env names a GitHub token", () => {
-    for (const env of [{ GH_TOKEN: 'ghp_x' }, { GITHUB_TOKEN: 'ghp_y' }]) {
+    for (const env of [{ GH_TOKEN: 'ghp_x' }, { GITHUB_TOKEN: 'ghp_y' }] as Record<string, string>[]) {
       expect(credEnv(env, 'linux')).toEqual([]);
       expect(credEnv(env, 'win32')).toEqual([]);
     }

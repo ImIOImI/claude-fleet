@@ -33,6 +33,7 @@ export function workspaceToFormInitial(
     harness: w.harness,
     resources: w.resources,
     mounts: w.mounts,
+    githubSignIn: w.githubSignIn === true,
     mirror: w.mirror,
     accessibility: w.accessibility,
     inbox: w.inbox,

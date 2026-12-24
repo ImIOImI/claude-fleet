@@ -9,6 +9,8 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useState } from 'react';
+import type { WorkspaceTokenState } from '../../../preload/identityTypes';
+import { githubSignInHint } from './githubSignInHint';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
 import type {
   AuthMode,
@@ -94,6 +96,8 @@ export interface WorkspaceFormSubmit {
   resources?: WorkspaceResources;
   /** Container kind only: extra host folders bound into the container. */
   mounts?: ExtraMount[];
+  /** Container kind only: git and gh use short-lived tokens from the GitHub sign-in (D210). */
+  githubSignIn?: boolean;
   /** Durable-transcript-mirror defaults for this workspace. */
   mirror: WorkspaceMirror;
   /**
@@ -181,7 +185,7 @@ interface Props {
   extraFooterLeft?: ReactNode;
   /** Opens the app Settings modal on a tab — used by "＋ Add endpoint…" and
    *  the endpoint auth note's "edit" link. Threaded from App.tsx. */
-  onOpenSettings?: (tab: 'endpoints') => void;
+  onOpenSettings?: (tab: 'endpoints' | 'account') => void;
   /** Create mode: offers the Remote kind; called with the bookmarked workspace id. */
   onRemoteAdded?: (id: string) => void;
 }
@@ -231,6 +235,17 @@ export function WorkspaceForm({
 
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
   const [mountsOpen, setMountsOpen] = useState(false);
+  const [githubSignIn, setGithubSignIn] = useState(initial?.githubSignIn === true);
+  const [tokenState, setTokenState] = useState<{ state: WorkspaceTokenState; login: string | null } | null>(null);
+  useEffect(() => {
+    let live = true;
+    void Promise.all([window.api.identity.workspaceTokenState(), window.api.identity.status()])
+      .then(([state, st]) => live && setTokenState({ state, login: st.identity?.login ?? null }))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
   const mountErrors = mountRowErrors(mountRows);
   const updateMountRow = (i: number, patch: Partial<MountRow>) =>
     setMountRows((rows) => rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -499,6 +514,7 @@ export function WorkspaceForm({
       copyVaultFrom: isRemote ? undefined : initial?.copyVaultFrom,
       resources,
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
+      githubSignIn: kind === 'container' ? githubSignIn : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,
@@ -1071,6 +1087,38 @@ export function WorkspaceForm({
           onResolvedKeysChange={setResolvedKeys}
         />
       )}
+
+      {kind === 'container' && (() => {
+        const hint = githubSignInHint({
+          state: tokenState?.state ?? null,
+          login: tokenState?.login ?? null,
+          envKeys: resolvedKeys,
+          checked: githubSignIn,
+          newlyOn: mode === 'edit' && initial?.githubSignIn !== true
+        });
+        return (
+          <div className="form-row" aria-label="GitHub sign-in">
+            <label>GitHub</label>
+            <div>
+              <label className="committee-reachable-row">
+                <input type="checkbox" checked={githubSignIn} onChange={(e) => setGithubSignIn(e.target.checked)} disabled={busy} />
+                <span>Use my GitHub sign-in for git and gh</span>
+              </label>
+              <span className="form-hint">
+                {hint.text}
+                {hint.account && onOpenSettings && (
+                  <>
+                    {' '}
+                    <a className="auth-note-edit" onClick={() => onOpenSettings('account')}>
+                      Open Account
+                    </a>
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+        );
+      })()}
 
       {kind === 'container' && (
         <details
