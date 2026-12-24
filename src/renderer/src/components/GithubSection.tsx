@@ -1,8 +1,8 @@
-// Observability rail → GitHub: a container workspace's repositories, level and
-// token usage. Read-only; Manage… opens the edit form.
+// Observability rail → GitHub: a container workspace's repositories, level, the
+// GitHub user its tokens act as, and token usage. Read-only; Manage… opens the edit form.
 import { useEffect, useState } from 'react';
-import type { GithubAccess, GithubAppStatus, GithubWorkspaceAccessView } from '../../../preload';
-import { RAIL_REFRESH_MS, lastUsedLine, levelLabel, outstandingLine, railAccess, railAppState, tokensLine } from '../githubAccessView';
+import type { GithubAccess, GithubReadiness, GithubWorkspaceAccessView } from '../../../preload';
+import { RAIL_REFRESH_MS, actingAsLine, lastUsedLine, levelLabel, outstandingLine, railAccess, readinessBlock, tokensLine } from '../githubAccessView';
 
 interface Props {
   workspaceId: string;
@@ -14,7 +14,7 @@ interface Props {
 
 export function GithubSection({ workspaceId, access, onManage, onOpenSettings }: Props) {
   const [loaded, setLoaded] = useState<{ workspaceId: string; view: GithubWorkspaceAccessView | null } | null>(null);
-  const [app, setApp] = useState<GithubAppStatus | null>(null);
+  const [readiness, setReadiness] = useState<GithubReadiness | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const accessKey = `${access.level}\n${access.repositories.join('\n')}`;
 
@@ -29,28 +29,26 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
         () => undefined
       );
     };
-    const loadApp = (): void => {
-      window.api.githubApp.status().then(
-        (s) => {
-          if (current) setApp(s);
+    const loadReadiness = (): void => {
+      window.api.github.readiness().then(
+        (r) => {
+          if (current) setReadiness(r);
         },
         () => undefined
       );
     };
     load();
-    loadApp();
-    const offAccess = window.api.github.onChanged((c) => {
-      if (c.workspaceId === workspaceId) load();
-    });
-    const offApp = window.api.githubApp.onChanged(() => {
-      loadApp();
-      load();
+    loadReadiness();
+    const off = window.api.github.onChanged((c) => {
+      if (c.cause === 'readiness') {
+        loadReadiness();
+        load();
+      } else if (c.workspaceId === workspaceId) load();
     });
     const t = setInterval(load, RAIL_REFRESH_MS);
     return () => {
       current = false;
-      offAccess();
-      offApp();
+      off();
       clearInterval(t);
     };
   }, [workspaceId, accessKey]);
@@ -58,7 +56,8 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
   const view = railAccess(loaded, workspaceId);
   const repos = view?.repositories ?? access.repositories;
   const level = view?.level ?? access.level;
-  const appState = railAppState(app);
+  const blocked = readinessBlock(readiness);
+  const actingAs = actingAsLine(readiness);
   const outstanding = view ? outstandingLine(view.outstanding) : null;
 
   return (
@@ -68,14 +67,15 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
         <span className="gh-level">{levelLabel(level)}</span>
       </div>
       <div className="obs-ws-card">
-        {appState && !appState.ok && (
+        {blocked && (
           <div className="aws-signin">
-            <span>The GitHub App isn't set up. git and gh can't get tokens in this workspace until it is.</span>
+            <span>git and gh can't get tokens in this workspace. {blocked}</span>
             <button type="button" className="aws-linkbtn gh-settings-link" onClick={onOpenSettings}>
-              Set up in Settings → Account
+              Open Settings → Account
             </button>
           </div>
         )}
+        {actingAs && <div className="gh-acting-as">{actingAs}</div>}
         <ul className="gh-repo-list" aria-label="GitHub repositories">
           {repos.map((r) => (
             <li key={r} className="gh-repo">
@@ -101,7 +101,7 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
           </button>
         </div>
       </div>
-      <div className="aws-hint">Each git or gh operation gets its own token, revoked when it ends.</div>
+      <div className="aws-hint">Each git or gh operation gets its own token that acts as you, revoked when it ends.</div>
     </section>
   );
 }

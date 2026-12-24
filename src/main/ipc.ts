@@ -102,7 +102,7 @@ import { createAwsEnvProbe } from './awsEnvMissing.js';
 import { registerGithubIpc } from './githubIpc.js';
 import { validateGithubAccess } from '../preload/githubTokenTypes.js';
 import { createGithubEnvProbe } from './githubEnvMissing.js';
-import { forgetGithubWorkspace, getGithubAccessService, getGithubAppService, installGithubTokens, refreshGithubFiles } from './githubTokensInstance.js';
+import { forgetGithubWorkspace, getGithubAccessService, getGithubAccountService, githubSignInChanged, installGithubTokens, refreshGithubFiles, setGithubSignIn } from './githubTokensInstance.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
@@ -2402,7 +2402,11 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   const githubClientId: GithubClientIdDeps = {
     env: () => process.env[GITHUB_CLIENT_ID_ENV],
     getConfig: getGithubClientIdConfig,
-    setConfig: setGithubClientIdConfig,
+    // A different App's client ID can't scope or revoke this App's tokens.
+    setConfig: async (v) => {
+      await setGithubClientIdConfig(v);
+      githubSignInChanged('client-id');
+    },
     builtin: BUILTIN_GITHUB_CLIENT_ID
   };
   const identity = new IdentityService({
@@ -2418,7 +2422,14 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   remoteLogin = () => identity.currentLogin();
   identity.startRefresh().catch((err: unknown) => logError({ source: 'main', level: 'warn', type: 'identity-start-refresh', message: String(err) }));
   remoteSso = async () => ssoLink((await identity.status().catch(() => null))?.sso);
+  setGithubSignIn({
+    clientId: async () => (await readGithubClientId(githubClientId)).value,
+    workspaceToken: () => identity.workspaceToken(),
+    workspaceTokenState: () => identity.workspaceTokenState()
+  });
   identity.onChange(({ cause, signedIn }) => {
+    // A refresh keeps outstanding scoped tokens: each is revoked when its operation ends.
+    githubSignInChanged(cause === 'token-refreshed' ? null : cause === 'revoked' ? 'sign-in-revoked' : cause);
     // Reconnects on sign-in and token refresh (D174).
     void remoteAuth.identityChanged({ cause, signedIn });
     for (const w of BrowserWindow.getAllWindows()) {
@@ -2914,10 +2925,11 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   installAwsCredentials();
   const githubAccess = getGithubAccessService();
   // Access writes change workspace:list rows (githubAccess, githubEnvMissing).
-  registerGithubIpc(ipcMain, getGithubAppService(), {
-    ...githubAccess,
-    setWorkspaceAccess: thenInvalidate(githubAccess.setWorkspaceAccess)
-  });
+  registerGithubIpc(
+    ipcMain,
+    { ...githubAccess, setWorkspaceAccess: thenInvalidate(githubAccess.setWorkspaceAccess) },
+    getGithubAccountService()
+  );
   installGithubTokens();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();

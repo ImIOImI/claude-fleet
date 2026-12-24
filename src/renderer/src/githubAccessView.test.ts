@@ -2,17 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
   accessFrom,
   addRepo,
-  appDraftDirty,
-  appDraftError,
+  actingAsLine,
+  clientIdKindNotice,
+  clientSecretDraftError,
+  clientSecretLine,
   formGithubAccess,
   hasGithubAccess,
   lastUsedLine,
   levelLabel,
-  looksLikePem,
   normalizeRepo,
   outstandingLine,
   railAccess,
-  railAppState,
+  readinessBlock,
   removeRepo,
   repoError,
   sameAccess,
@@ -20,7 +21,6 @@ import {
 } from './githubAccessView';
 
 const M = 60_000;
-const PEM = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n';
 
 describe('repository list', () => {
   it('normalizes typed text, URLs and .git paths to lowercase owner/repo', () => {
@@ -107,32 +107,35 @@ describe('rail', () => {
     expect(lastUsedLine(now - 2 * 24 * 60 * M, now)).toBe('last used 2d ago');
     expect(outstandingLine(0)).toBeNull();
     expect(outstandingLine(3)).toBe('3 in use');
-    expect(railAppState(null)).toBeNull();
-    expect(railAppState({ configured: false })).toEqual({ text: 'not set up', ok: false });
+    expect(actingAsLine(null)).toBeNull();
+    expect(actingAsLine({ ok: true, reason: 'ready', login: 'octocat', message: null })).toBe('as @octocat');
+    expect(actingAsLine({ ok: false, reason: 'no-secret', login: 'octocat', message: 'x' })).toBeNull();
+    expect(readinessBlock(null)).toBeNull();
+    expect(readinessBlock({ ok: true, reason: 'ready', login: 'octocat', message: null })).toBeNull();
+    expect(readinessBlock({ ok: false, reason: 'signed-out', login: null, message: 'Sign in.' })).toBe('Sign in.');
   });
 });
 
-describe('GitHub App settings draft', () => {
-  it('recognizes PEM private keys', () => {
-    expect(looksLikePem(PEM)).toBe(true);
-    expect(looksLikePem(PEM.replace(/RSA /g, ''))).toBe(true);
-    expect(looksLikePem('ghp_abc')).toBe(false);
-    expect(looksLikePem('-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----')).toBe(false);
+describe('Settings → Account client ID and secret', () => {
+  it('flags a client ID that is not a GitHub App', () => {
+    expect(clientIdKindNotice(null)).toBeNull();
+    expect(clientIdKindNotice('Iv23liAAZlpUnK5QwwCB')).toBeNull();
+    expect(clientIdKindNotice('Ov23liXYZ')).toMatch(/OAuth App.*Iv…/);
+    expect(clientIdKindNotice('0123456789abcdef0123')).toMatch(/OAuth App/);
+    expect(clientIdKindNotice('something-else')).toMatch(/not a GitHub App's/);
   });
 
-  it('needs a numeric App ID, and a key the first time', () => {
-    expect(appDraftError('abc', PEM, false)).toMatch(/App ID/);
-    expect(appDraftError('0123', PEM, false)).toMatch(/App ID/);
-    expect(appDraftError('123', '', false)).toMatch(/private key/);
-    expect(appDraftError('123', '', true)).toBeNull();
-    expect(appDraftError('123', 'nope', true)).toMatch(/PEM/);
-    expect(appDraftError(' 123 ', PEM, false)).toBeNull();
+  it('checks the secret draft', () => {
+    expect(clientSecretDraftError('')).toBeNull();
+    expect(clientSecretDraftError('0123456789abcdef0123456789abcdef01234567')).toBeNull();
+    expect(clientSecretDraftError('short')).toMatch(/client secret/);
+    expect(clientSecretDraftError('has spaces 0123456789abcdef')).toMatch(/client secret/);
   });
 
-  it('is dirty on a new App ID or any key', () => {
-    expect(appDraftDirty('123', '', '123')).toBe(false);
-    expect(appDraftDirty('124', '', '123')).toBe(true);
-    expect(appDraftDirty('123', PEM, '123')).toBe(true);
-    expect(appDraftDirty('1', '', null)).toBe(true);
+  it('says saved, never what', () => {
+    expect(clientSecretLine(null)).toBeNull();
+    expect(clientSecretLine({ saved: false, forCurrentClientId: false })).toBeNull();
+    expect(clientSecretLine({ saved: true, forCurrentClientId: true })).toBe('Saved');
+    expect(clientSecretLine({ saved: true, forCurrentClientId: false })).toMatch(/different client ID/);
   });
 });

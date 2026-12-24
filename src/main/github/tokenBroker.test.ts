@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AppTokenError } from '../../host/appToken.js';
-import { GithubAppNotInstalledError } from './appClient.js';
+import { GithubScopeError } from './userTokens.js';
+import { READINESS_MESSAGES, type UserSourceResult } from './userSource.js';
 import {
   GithubTokenBroker,
   levelPermissions,
   MSG_ACCESS_CHANGED,
-  MSG_NOT_CONFIGURED,
   MSG_NOT_CONTAINER,
+  msgNoAccess,
   msgNotInList,
-  msgNotInstalled,
+  msgNotReady,
   msgRefused,
+  msgUnauthorized,
   SWEEP_AFTER_MS,
   type TokenBrokerLogEntry,
   type TokenBrokerWorkspace
@@ -20,29 +21,33 @@ const A = 'WS_A';
 const B = 'WS_B';
 const HOUR = 3_600_000;
 
-function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Record<string, string>; configured?: boolean } = {}) {
+type NotReady = Extract<UserSourceResult, { ok: false }>;
+
+function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Record<string, string>; notReady?: NotReady } = {}) {
   let now = 1_000_000;
   let n = 0;
   const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: { repositories: ['acme/api', 'acme/web'], level: 'write' }, [B]: { repositories: ['acme/api'], level: 'read' } };
   const kinds: Record<string, string> = o.kinds ?? {};
-  let configured = o.configured ?? true;
-  const mint = vi.fn(async (_repo: string, _p: unknown) => ({ token: `ghs_tok${++n}`, expiresAt: now + HOUR }));
-  const revoke = vi.fn(async (_t: string) => true);
+  let notReady: NotReady | null = o.notReady ?? null;
+  let login = 'octocat';
+  const revoke = vi.fn(async (_t: string) => undefined);
+  const minted = (token: string, expiresAt: number) => ({ token, expiresAt, revoke: () => revoke(token) });
+  const mint = vi.fn(async (_repo: string, _p: unknown) => minted(`ghu_tok${++n}`, now + HOUR));
   const logs: TokenBrokerLogEntry[] = [];
   const changed = vi.fn();
   const broker = new GithubTokenBroker({
     readWorkspace: async (id): Promise<TokenBrokerWorkspace | null> =>
       id === 'GONE' ? null : { id, kind: kinds[id] ?? 'container', githubAccess: access[id] },
-    minter: () => (configured ? { mint } : null),
-    revoke,
+    source: async () => (notReady ?? { ok: true, minter: { login, mint } }),
     now: () => now,
     log: (e) => logs.push(e),
     onTokensChanged: changed
   });
   return {
-    broker, mint, revoke, logs, changed, access,
+    broker, mint, revoke, logs, changed, access, minted,
     tick: (ms: number) => (now += ms),
-    unconfigure: () => (configured = false)
+    setNotReady: (v: NotReady | null) => (notReady = v),
+    setLogin: (v: string) => (login = v)
   };
 }
 
@@ -60,7 +65,7 @@ describe('GithubTokenBroker.token', () => {
   it('mints one repo at the workspace level and counts it', async () => {
     const r = rig();
     const reply = await r.broker.token(A, { repo: 'Acme/API.git' });
-    expect(reply).toEqual({ token: 'ghs_tok1', expiresAt: new Date(1_000_000 + HOUR).toISOString() });
+    expect(reply).toEqual({ token: 'ghu_tok1', expiresAt: new Date(1_000_000 + HOUR).toISOString() });
     expect(r.mint).toHaveBeenCalledWith('acme/api', levelPermissions('write'));
     await r.broker.token(B, { repo: 'acme/api' });
     expect(r.mint).toHaveBeenLastCalledWith('acme/api', levelPermissions('read'));
@@ -88,24 +93,45 @@ describe('GithubTokenBroker.token', () => {
     expect(r.mint).not.toHaveBeenCalled();
   });
 
-  it('refuses when the App is not configured', async () => {
-    const r = rig({ configured: false });
-    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(MSG_NOT_CONFIGURED);
+  it('refuses with the readiness message when no user token can be scoped', async () => {
+    for (const reason of ['no-client-id', 'not-app-client-id', 'no-secret', 'signed-out', 'not-expiring', 'unavailable'] as const) {
+      const r = rig({ notReady: { ok: false, reason, message: READINESS_MESSAGES[reason] } });
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNotReady(READINESS_MESSAGES[reason]));
+      expect(r.mint).not.toHaveBeenCalled();
+      expect(r.logs).toEqual([{ workspaceId: A, repo: 'acme/api', outcome: 'refused', code: reason }]);
+    }
+    expect(msgNotReady(READINESS_MESSAGES['signed-out'])).toBe('claude-fleet: Sign in with GitHub in Settings → Account.');
   });
 
-  it('maps GitHub failures to the spec lines', async () => {
+  it('maps GitHub failures to user-facing lines', async () => {
     const r = rig();
-    r.mint.mockRejectedValueOnce(new GithubAppNotInstalledError('acme'));
-    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNotInstalled('acme'));
     for (const status of [403, 404, 422]) {
-      r.mint.mockRejectedValueOnce(new AppTokenError(`GitHub POST → ${status}`, 502, status));
-      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgRefused('acme/api', status));
+      r.mint.mockRejectedValueOnce(new GithubScopeError(status, 'the token scope request'));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
     }
-    r.mint.mockRejectedValueOnce(new AppTokenError('GitHub rate limit; retry in 30 s', 503));
-    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub error for acme/api: GitHub rate limit; retry in 30 s.');
-    r.mint.mockRejectedValueOnce(new Error('boom ghs_leak'));
+    expect(msgNoAccess('acme/api', 'octocat')).toBe("claude-fleet: the GitHub App isn't installed on acme, or octocat doesn't have access to acme/api.");
+    r.mint.mockRejectedValueOnce(new GithubScopeError(401, 'the token scope request'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgUnauthorized('acme/api'));
+    r.mint.mockRejectedValueOnce(new GithubScopeError(500, 'the token scope request'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub error for acme/api: GitHub answered 500 to the token scope request.');
+    r.mint.mockRejectedValueOnce(new Error('boom ghu_leak'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub error for acme/api: unexpected error.');
-    expect(r.logs.map((l) => l.outcome)).toEqual(['refused', 'refused', 'refused', 'refused', 'error', 'error']);
+    expect(r.logs.map((l) => [l.outcome, l.code])).toEqual([
+      ['refused', '403'], ['refused', '404'], ['refused', '422'], ['refused', '401'], ['error', '500'], ['error', 'Error']
+    ]);
+    expect(msgRefused('x', 403)).toContain('403');
+  });
+
+  it('audits issue and revoke with workspace, repo, level, login and times, never the token', async () => {
+    const r = rig();
+    const { token } = await r.broker.token(A, { repo: 'acme/api' });
+    r.tick(5000);
+    await r.broker.revokeToken(A, { token });
+    expect(r.logs).toEqual([
+      { workspaceId: A, repo: 'acme/api', outcome: 'issued', login: 'octocat', level: 'write', issuedAt: 1_000_000, expiresAt: 1_000_000 + HOUR },
+      { workspaceId: A, repo: 'acme/api', outcome: 'revoked', login: 'octocat', level: 'write', issuedAt: 1_000_000, expiresAt: 1_000_000 + HOUR, revokedAt: 1_005_000, cause: 'op-end' }
+    ]);
+    expect(JSON.stringify(r.logs)).not.toContain(token);
   });
 
   it('revokes and refuses a token minted while the access changed', async () => {
@@ -113,7 +139,7 @@ describe('GithubTokenBroker.token', () => {
     let release!: () => void;
     r.mint.mockImplementationOnce(async () => {
       await new Promise<void>((res) => (release = res));
-      return { token: 'ghs_race', expiresAt: 1_000_000 + HOUR };
+      return r.minted('ghu_race', 1_000_000 + HOUR);
     });
     const p = r.broker.token(A, { repo: 'acme/api' });
     await vi.waitFor(() => expect(release).toBeDefined());
@@ -122,7 +148,8 @@ describe('GithubTokenBroker.token', () => {
     await r.broker.accessChanged(A, r.access[A], prev);
     release();
     await expect(p).rejects.toThrow(MSG_ACCESS_CHANGED);
-    expect(r.revoke).toHaveBeenCalledWith('ghs_race');
+    expect(r.revoke).toHaveBeenCalledWith('ghu_race');
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'revoked', cause: 'access-changed-mid-mint' });
     expect(r.broker.usage(A).outstanding).toBe(0);
   });
 
@@ -131,7 +158,7 @@ describe('GithubTokenBroker.token', () => {
     const { token } = await r.broker.token(A, { repo: 'acme/api' });
     await r.broker.revokeToken(A, { token });
     await r.broker.token(A, { repo: `acme/${token}` }).catch(() => undefined);
-    expect(JSON.stringify(r.logs)).not.toContain('ghs_tok1');
+    expect(JSON.stringify(r.logs)).not.toContain('ghu_tok1');
   });
 });
 
@@ -166,12 +193,13 @@ describe('GithubTokenBroker revocation', () => {
 
   it('drops expired tokens without calling GitHub', async () => {
     const r = rig();
-    r.mint.mockResolvedValueOnce({ token: 'ghs_short', expiresAt: 1_000_000 + 1000 });
+    r.mint.mockResolvedValueOnce(r.minted('ghu_short', 1_000_000 + 1000));
     await r.broker.token(A, { repo: 'acme/api' });
     r.tick(2000);
     await r.broker.sweep();
     expect(r.revoke).not.toHaveBeenCalled();
     expect(r.broker.usage(A).outstanding).toBe(0);
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'expired', repo: 'acme/api', login: 'octocat' });
   });
 
   it('access change revokes tokens for dropped repos; a level change or removal revokes all', async () => {
@@ -198,21 +226,53 @@ describe('GithubTokenBroker revocation', () => {
     expect(r.broker.usage(B).outstanding).toBe(1);
   });
 
-  it('clearing the App revokes everything', async () => {
+  it('sign-out revokes everything, with the cause in the audit', async () => {
     const r = rig();
     await r.broker.token(A, { repo: 'acme/api' });
     await r.broker.token(B, { repo: 'acme/api' });
-    await r.broker.revokeAll();
+    await r.broker.revokeAll('sign-out');
     expect(r.revoke).toHaveBeenCalledTimes(2);
     expect(r.broker.usage(A).outstanding + r.broker.usage(B).outstanding).toBe(0);
+    expect(r.logs.filter((l) => l.outcome === 'revoked').map((l) => l.cause)).toEqual(['sign-out', 'sign-out']);
+  });
+
+  it('revokes a token minted while the user signed out, and refuses it', async () => {
+    const r = rig();
+    let release!: () => void;
+    r.mint.mockImplementationOnce(async () => {
+      await new Promise<void>((res) => (release = res));
+      return r.minted('ghu_race', 1_000_000 + HOUR);
+    });
+    const p = r.broker.token(A, { repo: 'acme/api' });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    r.setNotReady({ ok: false, reason: 'signed-out', message: READINESS_MESSAGES['signed-out'] });
+    await r.broker.revokeAll('sign-out');
+    release();
+    await expect(p).rejects.toThrow(MSG_ACCESS_CHANGED);
+    expect(r.revoke).toHaveBeenCalledWith('ghu_race');
+  });
+
+  it('revokes a token minted while another user signed in', async () => {
+    const r = rig();
+    let release!: () => void;
+    r.mint.mockImplementationOnce(async () => {
+      await new Promise<void>((res) => (release = res));
+      return r.minted('ghu_race', 1_000_000 + HOUR);
+    });
+    const p = r.broker.token(A, { repo: 'acme/api' });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    r.setLogin('someone-else');
+    await r.broker.revokeAll('sign-in');
+    release();
+    await expect(p).rejects.toThrow(MSG_ACCESS_CHANGED);
   });
 
   it('a failed revoke is logged and the token dropped (it expires at GitHub)', async () => {
     const r = rig();
     const a = await r.broker.token(A, { repo: 'acme/api' });
-    r.revoke.mockRejectedValueOnce(new AppTokenError('GitHub is unreachable', 503));
+    r.revoke.mockRejectedValueOnce(new GithubScopeError(404, 'the token revoke request'));
     expect(await r.broker.revokeToken(A, { token: a.token })).toEqual({ revoked: true });
-    expect(r.logs.at(-1)).toMatchObject({ outcome: 'revoke-failed', repo: 'acme/api' });
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'revoke-failed', repo: 'acme/api', code: '404', login: 'octocat' });
     expect(r.broker.usage(A).outstanding).toBe(0);
   });
 

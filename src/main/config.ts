@@ -129,8 +129,6 @@ interface AppConfig {
   ports?: { undeclaredToastAfterSec?: number };
   /** Settings → Account → AWS: Identity Center sign-in fields and the role catalog. */
   aws?: AwsSettings;
-  /** Settings → Account → GitHub App: the App ID; the private key is in the vault (identity:github-app). */
-  githubApp?: { appId: string };
 }
 
 /** Defensively parse the persisted usageBudget (untrusted JSON on disk). */
@@ -182,13 +180,6 @@ function parseIdentityConfig(v: unknown): AppConfig['identity'] {
   if (!gh || typeof gh !== 'object') return undefined;
   const clientId = (gh as { clientId?: unknown }).clientId;
   return typeof clientId === 'string' && clientId.trim() ? { github: { clientId: clientId.trim() } } : undefined;
-}
-
-export const GITHUB_APP_ID_RE = /^[1-9]\d{0,11}$/;
-
-function parseGithubAppConfig(v: unknown): AppConfig['githubApp'] {
-  const appId = v && typeof v === 'object' ? (v as { appId?: unknown }).appId : undefined;
-  return typeof appId === 'string' && GITHUB_APP_ID_RE.test(appId) ? { appId } : undefined;
 }
 
 /** Defensively parse the persisted ports config (untrusted JSON on disk). */
@@ -257,8 +248,7 @@ async function read(): Promise<AppConfig> {
         typeof parsed.knowledgeCaptureDailyCap === 'number' ? clampDailyCap(parsed.knowledgeCaptureDailyCap) : undefined,
       store: parsed.store,
       ports: parsePortsConfig(parsed.ports),
-      aws: parseAwsConfig(parsed.aws),
-      githubApp: parseGithubAppConfig(parsed.githubApp)
+      aws: parseAwsConfig(parsed.aws)
     };
   } catch (e) {
     unreadable = (e as NodeJS.ErrnoException).code !== 'ENOENT';
@@ -448,17 +438,6 @@ export async function setGithubClientIdConfig(value: string | null): Promise<voi
   }
   const cfg = await read();
   await write({ ...cfg, identity: v ? { github: { clientId: v } } : undefined });
-}
-
-/** config.json `githubApp.appId`, or null. */
-export async function getGithubAppId(): Promise<string | null> {
-  return (await read()).githubApp?.appId ?? null;
-}
-
-/** Validated by the caller; null removes it. */
-export async function setGithubAppId(appId: string | null): Promise<void> {
-  const cfg = await read();
-  await write({ ...cfg, githubApp: appId ? { appId } : undefined });
 }
 
 /** config.json `aws`, or null when absent. Validation: aws/settings.ts. */

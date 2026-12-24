@@ -152,12 +152,12 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     expect(readFileSync(path.join(userDataDir, 'mcp', id, 'aws-cred.cjs'), 'utf8')).toContain('fleet/awsCredentials');
 
     // fleet/githubToken and fleet/githubRevoke: unlisted, answered before MCP routing; with
-    // no GitHub App set up a token is refused, and an unknown token isn't revoked.
+    // no GitHub App client ID set a token is refused, and an unknown token isn't revoked.
     expect(names.filter((n) => /github/i.test(n))).toEqual([]);
     const ghTok = await client.call('fleet/githubToken', { repo: 'acme/api' });
     expect(ghTok.result).toBeUndefined();
     expect((ghTok.error as { message?: string }).message).toBe(
-      "claude-fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App."
+      "claude-fleet: GitHub sign-in isn't set up. Enter the GitHub App's client ID in Settings → Account."
     );
     expect((await client.call('fleet/githubRevoke', { token: 'ghs_unknown' })).result).toEqual({ revoked: false });
     await expect

@@ -1,8 +1,9 @@
 // Answers `fleet/githubToken` and `fleet/githubRevoke` for a container
-// workspace: authorize the repo against the manifest at call time, mint one
-// single-repo App token at the workspace's level, and revoke it when the
-// operation ends, its access changes, or 15 minutes pass. Spec:
-// 2026-12-23-workspace-github-tokens-design.md (D207–D218).
+// workspace: authorize the repo against the manifest at call time, scope the
+// signed-in user's token to that one repo at the workspace's level, and revoke
+// it when the operation ends, its access changes, the sign-in changes, or 15
+// minutes pass. Spec: 2026-12-23-workspace-github-tokens-design.md (D207–D218,
+// D219–).
 //
 // An outstanding token is held in memory only, keyed by its SHA-256, because
 // revoking it needs the token itself; it is never logged, persisted or returned
@@ -11,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { parseGithubRepo, type GithubAccess, type GithubAccessLevel } from '../../preload/githubTokenTypes.js';
 import type { Permissions } from '../../host/appToken.js';
+import type { UserMinter, UserSourceResult } from './userSource.js';
 
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
 export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
@@ -19,12 +21,15 @@ export const SWEEP_AFTER_MS = 15 * 60_000;
 const HOUR_MS = 60 * 60_000;
 const MAX_TOKEN_CHARS = 512;
 
-export const MSG_NOT_CONFIGURED = "claude-fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App.";
 export const MSG_NOT_CONTAINER = 'claude-fleet: GitHub access is only available in container workspaces.';
 export const MSG_ACCESS_CHANGED = "claude-fleet: this workspace's GitHub access changed during the request. Retry.";
 export const msgNotInList = (repo: string): string =>
   `claude-fleet: ${repo} isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.`;
-export const msgNotInstalled = (owner: string): string => `claude-fleet: the GitHub App isn't installed on ${owner}.`;
+export const msgNotReady = (message: string): string => `claude-fleet: ${message}`;
+export const msgNoAccess = (repo: string, login: string): string =>
+  `claude-fleet: the GitHub App isn't installed on ${repo.slice(0, repo.indexOf('/'))}, or ${login} doesn't have access to ${repo}.`;
+export const msgUnauthorized = (repo: string): string =>
+  `claude-fleet: GitHub refused the client secret or your sign-in (401) for ${repo}. Check the client secret in Settings → Account, or sign in again.`;
 export const msgRefused = (repo: string, status: number): string => `claude-fleet: GitHub refused a token for ${repo}: ${status}.`;
 
 /** D211: the level is a ceiling; each token asks for exactly this. */
@@ -41,23 +46,27 @@ export interface TokenBrokerWorkspace {
   githubAccess?: GithubAccess;
 }
 
-export interface GithubMinter {
-  mint(repo: string, permissions: Permissions): Promise<{ token: string; expiresAt: number }>;
-}
-
+/** Audit record; never carries a token. */
 export interface TokenBrokerLogEntry {
   workspaceId: string;
   repo: string;
-  outcome: 'issued' | 'refused' | 'error' | 'revoked' | 'swept' | 'revoke-failed';
-  /** GitHub's status or an error name; never a token. */
+  outcome: 'issued' | 'refused' | 'error' | 'revoked' | 'swept' | 'revoke-failed' | 'expired';
+  /** GitHub's status, an error name or a refusal reason. */
   code?: string;
+  /** The GitHub user the token acts as. */
+  login?: string;
+  level?: GithubAccessLevel;
+  issuedAt?: number;
+  revokedAt?: number;
+  expiresAt?: number;
+  /** Why a revoke ran. */
+  cause?: RevokeCause;
 }
 
 export interface TokenBrokerDeps {
   readWorkspace: (id: string) => Promise<TokenBrokerWorkspace | null>;
-  /** null: the App isn't configured. */
-  minter: () => GithubMinter | null | Promise<GithubMinter | null>;
-  revoke: (token: string) => Promise<boolean>;
+  /** The signed-in user's minter, or why there is none. */
+  source: () => Promise<UserSourceResult>;
   now?: () => number;
   log?: (e: TokenBrokerLogEntry) => void;
   /** Issued or outstanding counts changed for the workspace. */
@@ -80,31 +89,36 @@ export interface GithubTokenReply {
 interface Outstanding {
   workspaceId: string;
   repo: string;
+  level: GithubAccessLevel;
+  login: string;
   issuedAt: number;
   expiresAt: number;
   token: string;
+  revoke: () => Promise<void>;
 }
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
-function refusal(err: unknown, repo: string): { message: string; code: string; refused: boolean } {
-  const e = err as { name?: unknown; owner?: unknown; githubStatus?: unknown; status?: unknown; message?: unknown };
-  if (e?.name === 'GithubAppNotInstalledError' && typeof e.owner === 'string') {
-    return { message: msgNotInstalled(e.owner), code: 'not-installed', refused: true };
-  }
+function refusal(err: unknown, repo: string, login: string | null): { message: string; code: string; refused: boolean } {
+  const e = err as { name?: unknown; githubStatus?: unknown };
   const gs = typeof e?.githubStatus === 'number' ? e.githubStatus : null;
-  if (gs !== null && [401, 403, 404, 422].includes(gs)) return { message: msgRefused(repo, gs), code: String(gs), refused: true };
-  // AppTokenError messages carry no token, key or JWT (appToken.test.ts).
-  const detail = e?.name === 'AppTokenError' && typeof e.message === 'string' ? e.message.split('\n')[0].slice(0, 160) : 'unexpected error';
+  if (gs === 401) return { message: msgUnauthorized(repo), code: '401', refused: true };
+  if (gs !== null && [403, 404, 422].includes(gs)) {
+    return { message: login && repo.includes('/') ? msgNoAccess(repo, login) : msgRefused(repo, gs), code: String(gs), refused: true };
+  }
   const code = gs !== null ? String(gs) : typeof e?.name === 'string' ? e.name.slice(0, 64) : 'Error';
+  // Only GithubScopeError's own message is known token-free.
+  const detail = e?.name === 'GithubScopeError' && err instanceof Error ? err.message.slice(0, 160) : 'unexpected error';
   return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false };
 }
+
+export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id';
 
 export class GithubTokenBroker {
   private readonly outstanding = new Map<string, Outstanding>();
   private readonly issued = new Map<string, number[]>();
   private readonly lastUsed = new Map<string, number>();
-  /** Bumped when a workspace's access changes or it's removed (per id), or the App is cleared (global). */
+  /** Bumped when a workspace's access changes or it's removed (per id), or on revokeAll (global). */
   private readonly wsEpoch = new Map<string, number>();
   private epoch = 0;
   private readonly now: () => number;
@@ -120,29 +134,33 @@ export class GithubTokenBroker {
     // Echoed into the refusal and the log: bounded, and anything token-shaped masked.
     const shown = (repo ?? String(raw ?? '').replace(/[^\w./-]/g, '?').slice(0, 140)).replace(/\bgh[a-z]_\w+/gi, 'gh?_…');
     const epochAt = (): string => `${this.epoch}:${this.wsEpoch.get(callerId) ?? 0}`;
+    let login: string | null = null;
     try {
       const start = epochAt();
       const { minter, level } = await this.authorize(callerId, repo, shown);
-      let t: { token: string; expiresAt: number };
+      login = minter.login;
+      let t: { token: string; expiresAt: number; revoke: () => Promise<void> };
       try {
         t = await minter.mint(repo!, levelPermissions(level));
       } catch (err) {
-        const r = refusal(err, shown);
-        this.log({ workspaceId: callerId, repo: shown, outcome: r.refused ? 'refused' : 'error', code: r.code });
+        const r = refusal(err, shown, login);
+        this.log({ workspaceId: callerId, repo: shown, outcome: r.refused ? 'refused' : 'error', code: r.code, login, level });
         throw new GithubTokenError(r.message);
       }
       const issuedAt = this.now();
-      this.outstanding.set(sha256(t.token), { workspaceId: callerId, repo: repo!, issuedAt, expiresAt: t.expiresAt, token: t.token });
+      const key = sha256(t.token);
+      this.outstanding.set(key, { workspaceId: callerId, repo: repo!, level, login, issuedAt, expiresAt: t.expiresAt, token: t.token, revoke: t.revoke });
       if (epochAt() !== start) {
-        // Access changed or the App was cleared while minting: the revoke-all already ran without this token.
+        // Access or the sign-in changed while minting: the revoke-all already ran without this token.
         let still = false;
         try {
-          still = (await this.authorize(callerId, repo, shown)).level === level;
+          const now = await this.authorize(callerId, repo, shown);
+          still = now.level === level && now.minter.login === login;
         } catch {
           /* refused now */
         }
         if (!still) {
-          await this.revokeEntries([sha256(t.token)], 'revoked');
+          await this.revokeEntries([key], 'revoked', 'access-changed-mid-mint');
           throw new GithubTokenError(MSG_ACCESS_CHANGED);
         }
       }
@@ -150,30 +168,30 @@ export class GithubTokenBroker {
       list.push(issuedAt);
       this.issued.set(callerId, list);
       this.lastUsed.set(callerId, issuedAt);
-      this.log({ workspaceId: callerId, repo: repo!, outcome: 'issued' });
+      this.log({ workspaceId: callerId, repo: repo!, outcome: 'issued', login, level, issuedAt, expiresAt: t.expiresAt });
       this.changed(callerId);
       return { token: t.token, expiresAt: new Date(t.expiresAt).toISOString() };
     } catch (err) {
       if (err instanceof GithubTokenError) throw err;
-      const r = refusal(err, shown);
-      this.log({ workspaceId: callerId, repo: shown, outcome: 'error', code: r.code });
+      const r = refusal(err, shown, login);
+      this.log({ workspaceId: callerId, repo: shown, outcome: 'error', code: r.code, ...(login ? { login } : {}) });
       throw new GithubTokenError(r.message);
     }
   }
 
   /** Throws the refusal for a caller that may not have a token for `repo` now. */
-  private async authorize(callerId: string, repo: string | null, shown: string): Promise<{ minter: GithubMinter; level: GithubAccessLevel }> {
+  private async authorize(callerId: string, repo: string | null, shown: string): Promise<{ minter: UserMinter; level: GithubAccessLevel }> {
     const refuse = (message: string, code: string): never => {
       this.log({ workspaceId: callerId, repo: shown, outcome: 'refused', code });
       throw new GithubTokenError(message);
     };
     const ws = await this.deps.readWorkspace(callerId);
     if (!ws || ws.kind !== 'container') return refuse(MSG_NOT_CONTAINER, 'not-container');
-    const minter = await this.deps.minter();
-    if (!minter) return refuse(MSG_NOT_CONFIGURED, 'not-configured');
+    const src = await this.deps.source();
+    if (!src.ok) return refuse(msgNotReady(src.message), src.reason);
     const access = ws.githubAccess;
     if (!repo || !access || !access.repositories.includes(repo)) return refuse(msgNotInList(shown), 'not-in-list');
-    return { minter, level: access.level };
+    return { minter: src.minter, level: access.level };
   }
 
   /** Revoke `params.token` if this workspace was issued it and it's outstanding. */
@@ -183,7 +201,7 @@ export class GithubTokenBroker {
     const key = sha256(token);
     const e = this.outstanding.get(key);
     if (!e || e.workspaceId !== callerId) return { revoked: false };
-    await this.revokeEntries([key], 'revoked');
+    await this.revokeEntries([key], 'revoked', 'op-end');
     return { revoked: true };
   }
 
@@ -194,17 +212,18 @@ export class GithubTokenBroker {
     for (const [k, e] of this.outstanding) {
       if (e.expiresAt <= now) {
         this.outstanding.delete(k);
+        this.log({ workspaceId: e.workspaceId, repo: e.repo, outcome: 'expired', login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt });
         this.changed(e.workspaceId);
       } else if (now - e.issuedAt >= SWEEP_AFTER_MS) due.push(k);
     }
-    await this.revokeEntries(due, 'swept');
+    await this.revokeEntries(due, 'swept', 'sweep');
   }
 
   /** The workspace's access changed: revoke tokens it no longer covers (all, if the level changed or access was removed). */
   accessChanged(workspaceId: string, next: GithubAccess | undefined, prev: GithubAccess | undefined): Promise<void> {
     this.wsEpoch.set(workspaceId, (this.wsEpoch.get(workspaceId) ?? 0) + 1);
     const keep = next && prev && next.level === prev.level ? new Set(next.repositories) : null;
-    return this.revokeEntries(this.keysWhere((e) => e.workspaceId === workspaceId && !keep?.has(e.repo)), 'revoked');
+    return this.revokeEntries(this.keysWhere((e) => e.workspaceId === workspaceId && !keep?.has(e.repo)), 'revoked', 'access');
   }
 
   /** The workspace was removed. */
@@ -212,13 +231,13 @@ export class GithubTokenBroker {
     this.wsEpoch.set(workspaceId, (this.wsEpoch.get(workspaceId) ?? 0) + 1);
     this.issued.delete(workspaceId);
     this.lastUsed.delete(workspaceId);
-    return this.revokeEntries(this.keysWhere((e) => e.workspaceId === workspaceId), 'revoked');
+    return this.revokeEntries(this.keysWhere((e) => e.workspaceId === workspaceId), 'revoked', 'workspace-removed');
   }
 
-  /** The App was cleared. */
-  revokeAll(): Promise<void> {
+  /** The sign-in or the App credentials changed. */
+  revokeAll(cause: RevokeCause): Promise<void> {
     this.epoch++;
-    return this.revokeEntries([...this.outstanding.keys()], 'revoked');
+    return this.revokeEntries([...this.outstanding.keys()], 'revoked', cause);
   }
 
   usage(workspaceId: string): { issuedLastHour: number; lastUsedAt: number | null; outstanding: number } {
@@ -236,17 +255,18 @@ export class GithubTokenBroker {
     return [...this.outstanding].filter(([, e]) => pred(e)).map(([k]) => k);
   }
 
-  private async revokeEntries(keys: string[], outcome: 'revoked' | 'swept'): Promise<void> {
+  private async revokeEntries(keys: string[], outcome: 'revoked' | 'swept', cause: RevokeCause): Promise<void> {
     const entries = keys.map((k) => [k, this.outstanding.get(k)] as const).filter((x): x is readonly [string, Outstanding] => !!x[1]);
     for (const [k] of entries) this.outstanding.delete(k);
     await Promise.all(
       entries.map(async ([, e]) => {
+        const audit = { workspaceId: e.workspaceId, repo: e.repo, login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt, cause };
         try {
-          await this.deps.revoke(e.token);
-          this.log({ workspaceId: e.workspaceId, repo: e.repo, outcome });
+          await e.revoke();
+          this.log({ ...audit, outcome, revokedAt: this.now() });
         } catch (err) {
-          // Still expires at GitHub's 1 h.
-          this.log({ workspaceId: e.workspaceId, repo: e.repo, outcome: 'revoke-failed', code: refusal(err, e.repo).code });
+          // Still expires with the sign-in's token.
+          this.log({ ...audit, outcome: 'revoke-failed', code: refusal(err, e.repo, null).code });
         }
         this.changed(e.workspaceId);
       })

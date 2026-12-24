@@ -1,6 +1,6 @@
-// githubApp:* and github:* IPC payloads (Settings → Account → GitHub App, the
-// workspace form's GitHub access, the rail). Main imports them, the renderer via
-// FleetApi. The App private key and installation tokens never appear here.
+// github:* IPC payloads (Settings → Account client secret, the workspace form's
+// GitHub access, the rail). Main imports them, the renderer via FleetApi. The
+// client secret and tokens never appear here.
 
 export type GithubAccessLevel = 'read' | 'write' | 'write-prs';
 export const GITHUB_ACCESS_LEVELS: readonly GithubAccessLevel[] = ['read', 'write', 'write-prs'];
@@ -14,26 +14,23 @@ export interface GithubAccess {
   level: GithubAccessLevel;
 }
 
-export interface GithubAppInstallation {
-  /** The account login the App is installed on. */
-  owner: string;
-  id: number;
+export type GithubReadinessReason = 'ready' | 'no-client-id' | 'not-app-client-id' | 'no-secret' | 'signed-out' | 'not-expiring' | 'unavailable';
+
+/** github:readiness: whether workspaces can get tokens now, and as whom. */
+export interface GithubReadiness {
+  ok: boolean;
+  reason: GithubReadinessReason;
+  /** The signed-in GitHub login tokens act as. */
+  login: string | null;
+  /** What to do when not ok. */
+  message: string | null;
 }
 
-/** githubApp:status. */
-export interface GithubAppStatus {
-  /** An App ID and a private key are saved. */
-  configured: boolean;
-  appId: string | null;
-  installations: GithubAppInstallation[];
-  /** One-off explanation, e.g. GitHub rejected the App ID or key. */
-  notice: string | null;
-}
-
-/** githubApp:putSettings. `privateKeyPem` may be omitted to keep the saved key. */
-export interface GithubAppSettingsInput {
-  appId: string;
-  privateKeyPem?: string;
+/** github:clientSecretStatus. Never the secret. */
+export interface GithubClientSecretStatus {
+  saved: boolean;
+  /** Saved for the client ID in use now. */
+  forCurrentClientId: boolean;
 }
 
 /** github:workspaceAccess: null when the workspace has no GitHub access. */
@@ -48,16 +45,8 @@ export interface GithubWorkspaceAccessView {
   outstanding: number;
 }
 
-/** Push `githubApp:changed`. */
-export interface GithubAppChange {
-  cause: 'settings' | 'cleared' | 'installations';
-}
-
-/** Push `github:changed`. */
-export interface GithubChange {
-  cause: 'access' | 'tokens';
-  workspaceId: string;
-}
+/** Push `github:changed`: one workspace's access or tokens, or readiness for all. */
+export type GithubChange = { cause: 'access' | 'tokens'; workspaceId: string } | { cause: 'readiness' };
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO = /^[A-Za-z0-9_.-]{1,100}$/;

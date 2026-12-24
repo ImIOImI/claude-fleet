@@ -1,6 +1,6 @@
 # Workspace GitHub tokens (short-lived, per-operation App tokens) — design
 
-Status: owner (Troy) chose option B on 2026-12-23. The direction: "workspaces should use tokens that are minted for as short of a length of time as possible and they should be replaced as needed." Decisions D207–D218. Sibling of the AWS roles design (`2026-12-22-workspace-aws-roles-design.md`, D194–D206), whose transport this reuses.
+Status: owner (Troy) chose option B on 2026-12-23. **Superseded in part on 2026-12-24 by the addendum below (D219–D230): workspaces now act as the signed-in user, not the App's bot.** D207, D210 and D213 are replaced; the Failures table is replaced by the addendum's. The direction: "workspaces should use tokens that are minted for as short of a length of time as possible and they should be replaced as needed." Decisions D207–D218. Sibling of the AWS roles design (`2026-12-22-workspace-aws-roles-design.md`, D194–D206), whose transport this reuses.
 
 ## Goal
 
@@ -87,3 +87,57 @@ The helper and shim write one line to stderr, then exit 1 (git helper) or with g
 - Wildcard repositories (D212).
 - Sub-hour token TTL from GitHub, which doesn't exist; revocation stands in for it (D208).
 - Signing commits as the App.
+
+## Addendum 2026-12-24 — repo-scoped user tokens (D219–D230)
+
+Owner requirement (Troy, 2026-12-24): "Users need to be logged in as users. They can't be bots. Everything needs to be auditable." The earlier requirement stands: tokens as short-lived as possible, replaced as needed. Issue #694.
+
+Verified against the App `sumer-fleet-agent` (client ID `Iv23liAAZlpUnK5QwwCB`): the device-flow token is `ghu_` with an 8 h lifetime when the App has "Expire user authorization tokens" and Device Flow on. `POST /applications/{client_id}/token/scoped` (Basic `client_id:client_secret`, body `{ access_token, target, repositories, permissions }`) returns a token that acts as the user, reaches only the named repository, and expires with the base token. The base token stays valid and several scoped tokens can be live at once. `DELETE /applications/{client_id}/token` revokes exactly one token. Refreshing a user token invalidates the old access token, so per-op tokens are never minted by refreshing.
+
+- **D219 — User tokens, not installation tokens (replaces D207).** Each `git`/`gh` operation gets the signed-in user's device-flow token scoped to the one repository. Pushes, PRs and comments are made by the user. GitHub's audit log records them as the user "via sumer-fleet-agent" (the App). There is no bot identity anywhere on the desktop.
+- **D220 — Base token source.** `IdentityService.workspaceToken()` (ported from PR #699): the stored device-flow token, only when it expires (a GitHub App sign-in), refreshed first when due. It is never a Vault PAT, even while a PAT wins for remote hosts. Missing → "Sign in with GitHub in Settings → Account."; non-expiring (an OAuth App or older client ID) → refused with a sign-in-again message; expired and not renewable → refused.
+- **D221 — Per-op scoping.** The broker scopes the base token with `target` = owner, `repositories` = [name], and the D211 permissions for the workspace's level. The read-only clamp for `SumerSports/claude-fleet-loadouts` (D168) still applies. Every request scopes a fresh token; there is no cache.
+- **D222 — Revocation.** Revocation uses `DELETE /applications/{client_id}/token` on the scoped token only, never the base. The same triggers as D208 apply: git `store`/`erase` (detached revoker), gh exit, the 15-minute sweep, access change, workspace removal. Added triggers: sign-out, the sign-in being revoked or expiring, a new sign-in, a client ID change, and a client secret save or clear each revoke every outstanding scoped token. A base-token refresh does not: in-flight operations keep their token until they end. Each outstanding token carries a revoke closure bound to the client ID and secret it was minted with, so it is still revocable after those change. Outstanding tokens live in main memory only.
+- **D223 — Client secret on the desktop.** Scoping and revoking need the App's client secret. Settings → Account gets a **Client secret** field under the client ID. It is write-only: status says "Saved" (or "saved for a different client ID"), never the value. It is stored in a **new host-only vault scope `identity:github-client`**, key `CLIENT_SECRET`, as JSON `{ clientId, secret }`.
+  - *Why not `identity:github`:* sign-out and a revoked sign-in delete that whole scope, but tokens must still be revocable after sign-out.
+  - *Why the client ID is stored with it:* a secret is used only with the client ID it was saved for, so switching IDs can't pair a new App with an old secret.
+
+  Saving requires the vault: there is no memory fallback.
+- **D224 — Client secret risk, accepted.** Anyone who can read this user's `secrets.enc` (the same OS-user boundary as every other vault secret) gets the App's client secret. With it plus a user token they could scope or revoke that user's tokens, or run the web OAuth flow as the App. It doesn't grant access to any repository by itself. Mitigations:
+  - the secret never crosses IPC back, never reaches a container, log or error, and is sent only to `api.github.com` as Basic auth
+  - rotate it on the App's settings page if a desktop is compromised
+
+  The alternative, a server-side token exchange, needs a hosted service and was out of scope.
+- **D225 — Client ID check.** A GitHub App client ID starts `Iv`; `Ov…` or 20 hex characters is an OAuth App. A non-`Iv` client ID still allows desktop sign-in (remote hosts, GHCR), but Settings → Account shows a notice and workspaces are refused.
+- **D226 — Readiness.** `github:readiness` reports whether tokens can be issued now, and as whom. The checks run in this order, and the first that fails gives the message: client ID set → GitHub App client ID → secret saved for it → signed in → expiring sign-in. It never refreshes or calls GitHub. The workspace form, the rail and Settings → Account show it.
+- **D227 — Refusals are user-facing.** A 403/404/422 from scoping becomes `claude-fleet: the GitHub App isn't installed on <owner>, or <login> doesn't have access to <owner/repo>.` A 401 becomes "GitHub refused the client secret or your sign-in (401) … Check the client secret in Settings → Account, or sign in again."
+- **D228 — Audit.** Every issue, revoke, sweep, refusal, failed revoke and expiry writes a `github-token` row to the errors table. The row carries the workspace id, repo, level, the user's login, `issuedAt`/`revokedAt`/`expiresAt` (ISO), the revoke cause and GitHub's status or the refusal reason. It never carries the token. The rail's GitHub section shows "as @<login>" and the token counts.
+- **D229 — The bot path is removed.** Removed: Settings → Account → GitHub App (App ID + private key), `githubApp:*` IPC, `config.json` `githubApp`, and the desktop's App client. A stored `identity:github-app` scope is purged at every start. fleet-host's `appToken.ts` installation-token minting is unchanged and stays fleet-host's own.
+- **D230 — Container wiring unchanged.** The transport (`fleet/githubToken`/`fleet/githubRevoke`), helper, shim, env and mounts are as in D214–D217. The helper now revokes `ghu_` as well as `ghs_` passwords on `store`/`erase`. It is rewritten at app start, so no image change and no recreate are needed.
+
+### Failures (replaces the table above)
+
+| Case | Message |
+|---|---|
+| No client ID | `claude-fleet: GitHub sign-in isn't set up. Enter the GitHub App's client ID in Settings → Account.` |
+| Client ID isn't a GitHub App's | `claude-fleet: The client ID in Settings → Account isn't a GitHub App's (Iv…), so workspaces can't use this sign-in.` |
+| No client secret | `claude-fleet: Add the GitHub App's client secret in Settings → Account.` |
+| Signed out | `claude-fleet: Sign in with GitHub in Settings → Account.` |
+| Sign-in doesn't expire | `claude-fleet: Your GitHub sign-in doesn't expire, so it isn't a GitHub App sign-in. Sign in with GitHub again in Settings → Account.` |
+| Sign-in expired, not renewable | `claude-fleet: Your GitHub sign-in expired and couldn't be renewed. Check the connection, or sign in again in Settings → Account.` |
+| Repository not in the list | unchanged |
+| GitHub 403/404/422 | `claude-fleet: the GitHub App isn't installed on <owner>, or <login> doesn't have access to <owner/repo>.` |
+| GitHub 401 | `claude-fleet: GitHub refused the client secret or your sign-in (401) for <owner/repo>. Check the client secret in Settings → Account, or sign in again.` |
+
+### Host setup
+
+1. In Settings → Account, set the client ID to `Iv23liAAZlpUnK5QwwCB`.
+2. Paste a client secret generated on the App's settings page.
+3. Sign in with GitHub again.
+4. Install the App on every owner whose repositories workspaces use.
+
+### Out of scope
+
+- Revoking the base token on sign-out. It's possible now that the secret is on the desktop, but it isn't done here.
+- A server-side exchange that keeps the secret off desktops.
+- Distinguishing a Vault-PAT-driven `sign-in`/`sign-out` identity event from a device one: both revoke outstanding tokens.
