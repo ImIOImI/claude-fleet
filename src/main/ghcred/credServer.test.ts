@@ -4,6 +4,8 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCredServers, type CredServers } from './credServer.js';
+import { CredBroker } from './credBroker.js';
+import { runCredCli } from '../../host/credCli.js';
 
 type Where = { socketPath: string } | { host: string; port: number };
 
@@ -80,6 +82,33 @@ describe('credServer', () => {
     expect(handle).not.toHaveBeenCalled();
     const ok = await post(at, '{"owner":"W1"}', { authorization: 'Bearer tok-W2' });
     expect(JSON.parse(ok.body).id).toBe('W2');
+  });
+
+  it('end to end: fleet-host-cred gets the token only while the workspace opts in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghcred-e2e-'));
+    const manifest = { kind: 'container', githubSignIn: true };
+    const broker = new CredBroker({
+      manifest: async () => manifest,
+      workspaceToken: async () => ({ ok: true, token: 'ghu_e2e', expiresAt: Date.parse('2026-12-24T08:00:00Z') }),
+      log: () => undefined
+    });
+    servers = createCredServers({ handle: (id, raw) => broker.handle(id, raw), socketPath: (id) => join(dir, id, 'cred.sock'), resolveToken: () => null });
+    servers.ensureWorkspace('W1');
+    const sock = join(dir, 'W1', 'cred.sock');
+    await ready(sock);
+    const git = async () => {
+      const out: string[] = [];
+      const err: string[] = [];
+      await runCredCli(['git-credential', 'get'], {
+        env: { FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_UNSCOPED: '1' },
+        stdin: async () => 'protocol=https\nhost=github.com\npath=acme/a.git\n\n',
+        out: (s) => out.push(s), err: (s) => err.push(s), stdoutIsTty: false, cwdRemotes: () => [], exec: async () => 0
+      });
+      return { out: out.join(''), err: err.join('') };
+    };
+    expect(await git()).toEqual({ out: 'username=x-access-token\npassword=ghu_e2e\n', err: '' });
+    manifest.githubSignIn = false;
+    expect(await git()).toEqual({ out: '', err: '' });
   });
 
   it('a broker throw is a bare 500', async () => {

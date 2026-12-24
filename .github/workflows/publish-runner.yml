@@ -84,6 +84,7 @@ on:
       - 'package-lock.json'
       - 'tsconfig.host.json'
       - 'vite.host.config.ts'
+      - 'vite.cred.config.ts'
       - '.github/workflows/publish-runner.yml'
   workflow_dispatch:
 

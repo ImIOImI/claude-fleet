@@ -27,3 +27,13 @@ run 'go version           | sed -n "1p"'
 run 'cargo --version      | sed -n "1p"'
 run 'rustc --version      | sed -n "1p"'
 echo "== all toolchains reachable as fleet =="
+
+# GitHub credentials from the desktop sign-in (D212), inherited FROM base: the gh
+# shim wins on PATH even in a login shell, git asks fleet-host-cred, and with no
+# credential server both fall through silently.
+run '[ "$(command -v gh)" = /usr/local/lib/fleet-host/bin/gh ] && echo "gh shim first on PATH (login shell): ok"'
+docker run --rm --user fleet --entrypoint sh "$IMG" -c '[ "$(command -v gh)" = /usr/local/lib/fleet-host/bin/gh ]' && echo "gh shim first on PATH (env): ok"
+run '[ "$(git config --system --get-all credential.https://github.com.helper | tail -1)" = "!fleet-host-cred git-credential" ] && echo "git credential helper: ok"'
+run 'out=$(printf "protocol=https\nhost=github.com\npath=acme/a\n\n" | FLEET_HOST_CRED_SOCKET=/nonexistent fleet-host-cred git-credential get 2>&1) && [ -z "$out" ] && echo "helper with no server is silent: ok"'
+run 'FLEET_HOST_CRED_SOCKET=/nonexistent gh --version | sed -n "1p"'
+echo "== GitHub credential helper wired =="

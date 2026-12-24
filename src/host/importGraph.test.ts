@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 
 const SRC = resolve(__dirname, '..');
 const ROOT = resolve(SRC, '..');
-const ENTRIES = [join(SRC, 'host', 'cli.ts'), join(SRC, 'host', 'credMain.ts'), join(SRC, 'main', 'mcpCore.ts'), join(SRC, 'host', 'hostAutomations.ts')];
+const ENTRIES = [join(SRC, 'host', 'cli.ts'), join(SRC, 'host', 'credMain.ts'), join(SRC, 'host', 'credClientMain.ts'), join(SRC, 'main', 'mcpCore.ts'), join(SRC, 'host', 'hostAutomations.ts')];
 // better-sqlite3 resolves to src/host/sqliteStub.ts in the bundle (vite.host.config.ts).
 const BARE_ALLOWED = new Set(['ws', 'yaml', 'ulid', 'kysely', 'pg', 'pg-connection-string', '@aws-sdk', '@opentelemetry', 'better-sqlite3']);
 const MAIN_ALLOWED = [/^main\/identity\/[^/]+\.ts$/, /^main\/broker\.ts$/, /^main\/claudeArgs\.ts$/, /^main\/vaultScopes\.ts$/, /^preload\/identityTypes\.ts$/,
@@ -114,6 +114,13 @@ describe('fleet-host build inputs', () => {
     const push = pathGlobs('.github/workflows/publish-runner.yml', (y) => y.on.push.paths);
     const pr = pathGlobs('.github/workflows/test-runner-images.yml', (y) => y.on.pull_request.paths);
     expect(inputs.filter((f) => !push.some((re) => re.test(f)) || !pr.some((re) => re.test(f)))).toEqual([]);
+  });
+
+  it("the runner image's cred bundle config is in the build context and triggers the image workflows", () => {
+    expect(dockerIncluded(read('.dockerignore'), 'vite.cred.config.ts')).toBe(true);
+    const push = pathGlobs('.github/workflows/publish-runner.yml', (y) => y.on.push.paths);
+    const pr = pathGlobs('.github/workflows/test-runner-images.yml', (y) => y.on.pull_request.paths);
+    expect([push.some((re) => re.test('vite.cred.config.ts')), pr.some((re) => re.test('vite.cred.config.ts'))]).toEqual([true, true]);
   });
 
   it('publishes the host images for amd64 only (D82)', () => {

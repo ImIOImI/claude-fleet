@@ -17,6 +17,19 @@ COPY broker/ .
 # the runtime image small (~6 MB instead of ~20 MB).
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/broker ./cmd/broker
 
+# ─── Stage 1b: fleet-host-cred (git credential helper + gh shim) ─────────
+# One self-contained file: git and gh get short-lived GitHub tokens from the
+# desktop's credential server over /fleet/mcp/cred.sock (or loopback TCP on
+# Windows) when the workspace opts in. With no server it falls through silently.
+FROM node:22-bookworm-slim AS cred-build
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY tsconfig.host.json vite.cred.config.ts ./
+COPY src/host ./src/host
+COPY src/main/identity ./src/main/identity
+RUN npx vite build --config vite.cred.config.ts
+
 # ─── Stage 2: runtime image ──────────────────────────────────────────────
 FROM node:22-bookworm-slim
 
@@ -111,10 +124,23 @@ RUN chmod 0755 /usr/local/lib/claude-fleet/input-wait-report.sh \
  && chmod 0644 /usr/local/lib/claude-fleet/hooks.settings.json \
  && chmod 0755 /usr/local/bin/fleet-emit
 
+# GitHub credentials from the desktop sign-in (D212): git asks fleet-host-cred
+# for github.com, and the gh shim (first on PATH) runs the real gh with a token
+# in its env only. The host image installs its full bundle over these paths.
+COPY --from=cred-build /src/out/cred/fleet-host-cred.mjs /usr/local/lib/fleet-host/fleet-host-cred.mjs
+COPY docker/host/gh /usr/local/lib/fleet-host/bin/gh
+COPY docker/host/gitconfig /etc/gitconfig
+RUN printf '#!/bin/sh\nexec node /usr/local/lib/fleet-host/fleet-host-cred.mjs "$@"\n' > /usr/local/bin/fleet-host-cred \
+ && chmod 0755 /usr/local/bin/fleet-host-cred /usr/local/lib/fleet-host /usr/local/lib/fleet-host/bin /usr/local/lib/fleet-host/bin/gh \
+ && chmod 0644 /usr/local/lib/fleet-host/fleet-host-cred.mjs /etc/gitconfig \
+ && printf 'case ":$PATH:" in *:/usr/local/lib/fleet-host/bin:*) ;; *) PATH="/usr/local/lib/fleet-host/bin:$PATH" ;; esac\n' > /etc/profile.d/fleet-host-cred.sh \
+ && chmod 0644 /etc/profile.d/fleet-host-cred.sh
+
 USER fleet
 WORKDIR /workspace
 
-ENV TERM=xterm-256color \
+ENV PATH=/usr/local/lib/fleet-host/bin:$PATH \
+    TERM=xterm-256color \
     DISABLE_AUTOUPDATER=1 \
     DISABLE_TELEMETRY=1 \
     CLAUDE_FLEET_BROKER_SOCKET=/run/broker/broker.sock

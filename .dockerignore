@@ -19,6 +19,7 @@
 !package-lock.json
 !tsconfig.host.json
 !vite.host.config.ts
+!vite.cred.config.ts
 !src/host/**
 !src/main/identity/**
 !src/main/broker.ts

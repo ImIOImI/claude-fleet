@@ -26,11 +26,12 @@ LABEL org.opencontainers.image.title="claude-fleet runner · dev" \
       com.claude-fleet.capabilities="gh gcc g++ make pkg-config python3 pip uv go rust cargo playwright-deps electron-rebuild"
 
 # World-readable toolchain roots so any container UID (docker run --user) can
-# use them; PATH picks up each toolchain's bin.
+# use them; PATH picks up each toolchain's bin. The base's gh shim stays first,
+# ahead of the real gh in /usr/local/bin.
 ENV GOTOOLCHAIN=local \
     CARGO_HOME=/opt/cargo \
     RUSTUP_HOME=/opt/rustup \
-    PATH=/usr/local/go/bin:/opt/cargo/bin:/usr/local/bin:$PATH
+    PATH=/usr/local/lib/fleet-host/bin:/usr/local/go/bin:/opt/cargo/bin:/usr/local/bin:$PATH
 
 USER root
 COPY docker/scripts/ /opt/install-scripts/
