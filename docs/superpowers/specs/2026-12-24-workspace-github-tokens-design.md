@@ -29,7 +29,7 @@ Container workspaces get GitHub credentials for `git` and `gh` from the desktop'
 - Due for refresh (within `REFRESH_LEAD_MS`) ⇒ `refresh(s)` (shared with every other caller). A refresh that clears the token ⇒ `signed-out`. A refresh that returns the same, now-expired token (a transient failure past expiry) ⇒ `unavailable`.
 - Otherwise `{ ok: true, token, expiresAt }`.
 
-`AccountStatus` gains `workspaceTokens: 'available' | 'signed-out' | 'not-github-app'` (no token, no expiry). A PAT-active status reports the device token's state.
+`workspaceTokenState(): Promise<'available' | 'signed-out' | 'not-github-app'>` summarizes it for the renderer (device token only, no refresh, no token) over a new IPC channel `identity:workspaceTokenState`. It is a separate channel, not an `AccountStatus` field, so existing status consumers are untouched.
 
 ### Credential server (main, `src/main/ghcred/`)
 
@@ -50,7 +50,7 @@ Container workspaces get GitHub credentials for `git` and `gh` from the desktop'
 
 ### Renderer
 
-- Workspace form (container only): checkbox **Use my GitHub sign-in for git and gh**, saved as `githubSignIn`. Hint under it: "Signed in as @login — short-lived tokens" when `workspaceTokens === 'available'`; "Your sign-in can't mint workspace tokens (it isn't a GitHub App sign-in)" for `not-github-app`, and "Sign in with GitHub in Settings → Account" for `signed-out`, each with a link to Settings → Account; "Overridden: this workspace sets GH_TOKEN/GITHUB_TOKEN" when its Vault lines include either. A container created before this change shows "Recreate once to enable".
+- Workspace form (container only): checkbox **Use my GitHub sign-in for git and gh**, saved as `githubSignIn`. Hint under it: "Signed in as @login — short-lived tokens" when `workspaceTokenState()` is `available`; "Your sign-in can't mint workspace tokens (it isn't a GitHub App sign-in)" for `not-github-app`, and "Sign in with GitHub in Settings → Account" for `signed-out`, each with a link to Settings → Account; "Overridden: this workspace sets GH_TOKEN/GITHUB_TOKEN" when its Vault lines include either. A container created before this change shows "Recreate once to enable".
 - Settings → Account: a **Workspace tokens** line — "Available to opted-in container workspaces (8-hour tokens)" or the reason.
 
 ## Error handling
