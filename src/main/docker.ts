@@ -69,6 +69,13 @@ import { claudeCreateArgs } from './claudeArgs.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { perfSpan, perfSpanAsync, perfSetSpanContext } from './perf.js';
 import { pullErrorFromEvent, needsRecreateForImage, shouldCheckResumeImage } from './imagePull.js';
+import {
+  connectWorkspaceNetwork,
+  ensureWorkspaceNetwork,
+  onDefaultBridge,
+  removeWorkspaceNetwork,
+  type NetworkDocker
+} from './workspaceNetwork.js';
 
 export const FLEET_LABEL = 'com.claude-fleet.managed';
 export const ID_LABEL = 'com.claude-fleet.id';
@@ -78,6 +85,13 @@ export const WORKSPACE_ROOT_LABEL = 'com.claude-fleet.workspace-root';
 export const RUNNER_IMAGE = 'ghcr.io/imioimi/claude-fleet/runner:latest';
 
 const docker = new Docker();
+
+const networkDocker: NetworkDocker = {
+  inspectNetwork: (name) => docker.getNetwork(name).inspect(),
+  createNetwork: (spec) => docker.createNetwork(spec),
+  connectNetwork: (name, containerId) => docker.getNetwork(name).connect({ Container: containerId }),
+  removeNetwork: (name) => docker.getNetwork(name).remove()
+};
 
 const isWindows = process.platform === 'win32';
 
@@ -436,7 +450,8 @@ export async function listLiveWorkspaces(): Promise<Workspace[]> {
         lastUsedAt: c.Created * 1000,
         state,
         containerId: c.Id,
-        status: c.Status
+        status: c.Status,
+        sharedNetwork: onDefaultBridge({ networks: c.NetworkSettings?.Networks, networkMode: c.HostConfig?.NetworkMode })
       };
     })
     .filter((w): w is Workspace => w !== null);
@@ -719,8 +734,10 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     fleetRoot: await getFleetRoot(),
     docker: await dockerSocketDirs()
   };
+  const network = await ensureWorkspaceNetwork(networkDocker, spec.id);
   const hostCfg: Docker.HostConfig = {
     Binds: binds,
+    NetworkMode: network,
     // Mounts, not Binds strings: Windows drive letters make host:ctr:ro ambiguous,
     // and Binds silently creates a missing host dir as root.
     Mounts: [...(await toDockerMounts(spec.mounts, mountCtx)), ...(hasGithubAccess ? [githubShimMount(app.getPath('userData'))] : [])],
@@ -764,7 +781,8 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
       [SUBDIR_LABEL]: spec.workspaceSubdir,
       [WORKSPACE_ROOT_LABEL]: privateDir
     },
-    HostConfig: hostCfg
+    HostConfig: hostCfg,
+    NetworkingConfig: { EndpointsConfig: { [network]: {} } }
   });
   await recordEnvAppliedQuietly(spec.id, workspaceEnv);
 
@@ -812,6 +830,7 @@ async function startWorkspaceInner(id: string): Promise<string | null> {
   const found = await findContainerById(id);
   if (!found) return null;
 
+  await joinWorkspaceNetworkQuietly(id, found);
   const c = docker.getContainer(found.Id);
   if (found.State === 'paused') {
     try {
@@ -827,6 +846,21 @@ async function startWorkspaceInner(id: string): Promise<string | null> {
     }
   }
   return found.Id;
+}
+
+async function joinWorkspaceNetworkQuietly(id: string, found: Docker.ContainerInfo): Promise<void> {
+  try {
+    await connectWorkspaceNetwork(networkDocker, id, { id: found.Id, networks: found.NetworkSettings?.Networks });
+  } catch (e) {
+    logError({ source: 'main', level: 'warn', type: 'workspace-network', message: String(e), workspaceId: id });
+  }
+}
+
+/** Attach an existing container to `fleet-<id>` without a restart. Missing container ⇒ no-op. */
+export async function joinWorkspaceNetwork(id: string): Promise<void> {
+  assertValidWorkspaceId(id);
+  const found = await findContainerById(id);
+  if (found) await joinWorkspaceNetworkQuietly(id, found);
 }
 
 /**
@@ -902,6 +936,8 @@ export async function removeWorkspace(
   }
 
   if (opts.deleteState && id) {
+    await removeWorkspaceNetwork(networkDocker, id).catch((e) =>
+      logError({ source: 'main', level: 'warn', type: 'workspace-network', message: String(e), workspaceId: id }));
     await rm(workspaceStateDir(id), { recursive: true, force: true });
   }
 }

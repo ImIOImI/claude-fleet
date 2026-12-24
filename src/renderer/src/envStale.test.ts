@@ -127,3 +127,25 @@ describe('restart-sessions requests', () => {
     expect(consumeRestart(consumed, 'a')).toBe(consumed);
   });
 });
+
+describe('shared default bridge', () => {
+  const none = new Set<string>();
+  const c = { id: 'a', kind: 'container' as const, state: 'running' as const, sharedNetwork: true };
+
+  it('offers a recreate, never forces one', () => {
+    expect(recreateBanner(c, none, none)).toBe('creds-container');
+    expect(recreateBanner(c, none, new Set(['a']))).toBeNull();
+    expect(startAction({ ...c, state: 'stopped' })).toBe('prompt');
+    expect(startPromptReason(c)).toBe('creds');
+    expect(recreateBanner({ ...c, kind: 'local' }, none, none)).toBeNull();
+  });
+
+  it('has its own wording alone and appends to the creds wording otherwise', () => {
+    expect(credsRecreateCopy(c).title).toBe('Recreate to leave the shared network');
+    expect(startPromptNote(c)).toContain('A recreate gives it its own network.');
+    const both = credsRecreateCopy({ ...c, awsEnvMissing: true });
+    expect(both.title).toBe('Recreate to use AWS roles');
+    expect(both.note).toMatch(/AWS roles\. It also moves the container off Docker's shared network\.$/);
+    expect(credsRecreateCopy({ awsEnvMissing: true }).note).toBe('This container was created before AWS roles.');
+  });
+});

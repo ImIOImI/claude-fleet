@@ -148,6 +148,8 @@ export interface WorkspaceSummary {
   awsEnvMissing?: boolean;
   /** The container's GitHub token wiring doesn't match `githubAccess`; a recreate applies it. */
   githubEnvMissing?: boolean;
+  /** Container still on Docker's default bridge; a recreate moves it to its own network. */
+  sharedNetwork?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;

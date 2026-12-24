@@ -64,7 +64,8 @@ import type { StoreStatus } from '../preload/storeTypes.js';
 import { openPgMcpReadSource } from './store/pgReadSource.js';
 import { schemaOf } from './store/postgres.js';
 import { storeStartupOutcome, storeStartupPrompt } from './store/startupPrompt.js';
-import { ensureWorkspaceClaudeJson } from './docker.js';
+import { ensureWorkspaceClaudeJson, joinWorkspaceNetwork } from './docker.js';
+import { isDaemonConnectError } from './workspaceMerge.js';
 import { hardwareAccelDisabledAtStartup } from './config.js';
 import { setWorkspaceDefault } from './mirrorPolicy.js';
 import { makeEmbedder } from './embeddings.js';
@@ -660,6 +661,11 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
       );
       ensureContainerRetention(m.id, effectiveCaptureSettings(m).transcriptRetentionDays).catch((e) =>
         logError({ source: 'main', type: 'claude-retention', level: 'warn', message: String(e), workspaceId: m.id }));
+      if (!isMock) {
+        joinWorkspaceNetwork(m.id).catch((e) => {
+          if (!isDaemonConnectError(e)) logError({ source: 'main', type: 'workspace-network', level: 'warn', message: String(e), workspaceId: m.id });
+        });
+      }
     }
     // #483 §5a: re-apply container retention when a workspace's setting changes
     // (form save, MCP set_capture_settings, or an approved proposal). Local
