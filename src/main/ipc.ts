@@ -98,6 +98,7 @@ import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type Vault
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
+import { ensureWorkspaceCred, removeWorkspaceCred, setWorkspaceTokenSource } from './ghcred/service.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
 import { readGithubClientId, registerGithubClientIdIpc, type GithubClientIdDeps } from './githubClientIdIpc.js';
 import { registerIdentityIpc } from './identityIpc.js';
@@ -1461,6 +1462,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // off the live socket, and a container's reconnecting socat bridge wants
       // the socket present as soon as it starts.
       ensureWorkspaceSocket(input.id);
+      if (kind === 'container') ensureWorkspaceCred(input.id);
 
       const knowledgeCapture = input.knowledgeCapture === undefined ? undefined : normalizeCaptureSettings(input.knowledgeCapture);
       const ws = await backendForKind(kind).createWorkspace({
@@ -1947,6 +1949,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     }
     // Tear down the per-id MCP listener + socket dir (#117). Keyed by workspace
     // id, which lives in opts.id (containerId is the Docker id). Best-effort.
+    if (opts?.id) removeWorkspaceCred(opts.id);
     if (opts?.id) removeWorkspaceSocket(opts.id);
     if (opts?.id) jsonlWatcher?.unregisterLocalWorkspace(opts.id);
     // Drop a container workspace's peer-status watch (its state dir, incl.
@@ -2382,6 +2385,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   patChanged = (write) => identity.patChanged(write);
   registerIdentityIpc(ipcMain, identity);
   registerGithubClientIdIpc(ipcMain, githubClientId);
+  setWorkspaceTokenSource(() => identity.workspaceToken());
   remoteToken = () => identity.bearerToken();
   remoteRecover = (t) => identity.recover(t);
   remoteLogin = () => identity.currentLogin();

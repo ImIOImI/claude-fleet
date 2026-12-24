@@ -122,6 +122,17 @@ it('drops an unrecognised terminalRenderer rather than persisting it', async () 
   expect((await readWorkspaceManifest(ID))?.terminalRenderer).toBeUndefined();
 });
 
+it('keeps githubSignIn: true for a container only (D210, D213)', async () => {
+  const spec = (kind: string, githubSignIn: unknown) =>
+    ({ ...rendererSpec(undefined), kind, githubSignIn }) as unknown as Parameters<typeof writeWorkspaceManifest>[0];
+  await writeWorkspaceManifest(spec('container', true));
+  expect((await readWorkspaceManifest(ID))?.githubSignIn).toBe(true);
+  for (const [kind, v] of [['local', true], ['container', 'yes'], ['container', false]] as const) {
+    await writeWorkspaceManifest(spec(kind, v));
+    expect((await readWorkspaceManifest(ID))?.githubSignIn).toBeUndefined();
+  }
+});
+
 // #483 §5a: knowledgeCapture is an object of capture settings. Absent ⇒ all
 // defaults; the parser is a strict allowlist that clamps every value; the
 // task-10 boolean `false` still reads as { enabled: false }.

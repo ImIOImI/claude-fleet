@@ -190,6 +190,12 @@ function ensureWorkspaceToken(id: string): void {
   idToToken.set(id, token);
 }
 
+/** Windows: the workspace a per-workspace MCP token belongs to, or null. The
+ *  credential server (ghcred/credServer.ts) authenticates callers with it (D212). */
+export function workspaceIdForToken(token: string): string | null {
+  return tokenToId.get(token) ?? null;
+}
+
 /** Tear down a workspace's listener + remove its socket dir. Best-effort
  *  cleanup on workspace removal; surviving listeners are harmless and get
  *  rebuilt from the manifest list on next launch. */

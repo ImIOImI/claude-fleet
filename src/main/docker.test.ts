@@ -23,12 +23,36 @@ vi.mock('./envApplied.js', () => ({
   recordEnvApplied: (...args: unknown[]) => recordEnvAppliedMock(...args)
 }));
 
-const { recordResumeUsageQuietly, recordEnvAppliedQuietly } = await import('./docker.js');
+const { recordResumeUsageQuietly, recordEnvAppliedQuietly, credEnv } = await import('./docker.js');
 
 beforeEach(() => {
   recordUsageEventMock.mockReset();
   logErrorMock.mockReset();
   recordEnvAppliedMock.mockReset();
+});
+
+describe('credEnv (D211, D212)', () => {
+  it('points fleet-host-cred at the per-workspace socket on Linux and macOS', () => {
+    for (const p of ['linux', 'darwin'] as const) {
+      expect(credEnv({}, p)).toEqual(['FLEET_HOST_CRED_SOCKET=/fleet/mcp/cred.sock', 'FLEET_HOST_CRED_UNSCOPED=1']);
+    }
+  });
+
+  it('points it at the loopback listener with the MCP token on Windows', () => {
+    expect(credEnv({ OTHER: 'x' }, 'win32')).toEqual([
+      'FLEET_HOST_CRED_ADDR=host.docker.internal:7072',
+      'FLEET_HOST_CRED_TOKEN_FILE=/fleet/mcp/token',
+      'FLEET_HOST_CRED_UNSCOPED=1'
+    ]);
+  });
+
+  it("sets nothing when the workspace's env names a GitHub token", () => {
+    for (const env of [{ GH_TOKEN: 'ghp_x' }, { GITHUB_TOKEN: 'ghp_y' }]) {
+      expect(credEnv(env, 'linux')).toEqual([]);
+      expect(credEnv(env, 'win32')).toEqual([]);
+    }
+    expect(credEnv({ GH_TOKEN: '  ' }, 'linux')).toHaveLength(2);
+  });
 });
 
 describe('recordResumeUsageQuietly', () => {

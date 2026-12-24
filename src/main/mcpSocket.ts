@@ -61,6 +61,21 @@ export function mcpWorkspaceBind(userDataDir: string, id: string): string {
   return `${mcpWorkspaceSocketDir(userDataDir, id)}:${CONTAINER_MCP_DIR}:rw`;
 }
 
+/** `<userData>/mcp/<id>/cred.sock` — the workspace's GitHub credential socket
+ *  (ghcred/credServer.ts, D212). Lives in the same leaf dir as `mcp.sock`, so the
+ *  existing `/fleet/mcp` bind carries it into that one container. */
+export function mcpWorkspaceCredSocketPath(userDataDir: string, id: string): string {
+  return join(mcpWorkspaceSocketDir(userDataDir, id), 'cred.sock');
+}
+
+/** In-container path of the credential socket (Linux/macOS). */
+export const CONTAINER_CRED_SOCKET = '/fleet/mcp/cred.sock';
+
+/** Loopback-TCP port of the Windows credential listener, dialed from containers
+ *  as host.docker.internal. Fixed for the same reason as MCP_TCP_PORT: the address
+ *  is baked into the container env at create. Override with CLAUDE_FLEET_CRED_TCP_PORT. */
+export const CRED_TCP_PORT = Number(process.env.CLAUDE_FLEET_CRED_TCP_PORT) || 7072;
+
 /** In-container mount point for a workspace's own socket dir. */
 export const CONTAINER_MCP_DIR = '/fleet/mcp';
 

@@ -237,6 +237,9 @@ export interface WorkspaceSpec {
    *  (preload/captureSettings.ts). Clamped on read and write; a legacy
    *  boolean `false` reads as `{ ...defaults, enabled: false }`. */
   knowledgeCapture?: CaptureSettings;
+  /** kind 'container' only: git and gh get short-lived tokens from the desktop's
+   *  GitHub sign-in (ghcred/, D210). Read on every token request. Absent ⇒ off. */
+  githubSignIn?: true;
   /** kind 'remote' only. */
   remote?: RemoteBookmark;
   createdAt: number;
@@ -413,6 +416,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       accessibility: sanitizeAccessibility(parsed.accessibility),
       inbox: sanitizeInboxConfig(parsed.inbox),
       role: parsed.role === 'automations' ? 'automations' : undefined,
+      ...(kind === 'container' && parsed.githubSignIn === true ? { githubSignIn: true as const } : {}),
       ...(() => {
         const kc = (parsed as { knowledgeCapture?: unknown }).knowledgeCapture;
         return kc === undefined || kc === null || kc === true ? {} : { knowledgeCapture: normalizeCaptureSettings(kc) };

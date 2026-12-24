@@ -41,6 +41,8 @@ import {
   CONTAINER_MCP_DIR,
   CONTAINER_MCP_SOCKET,
   CONTAINER_MCP_TOKEN,
+  CONTAINER_CRED_SOCKET,
+  CRED_TCP_PORT,
   MCP_TCP_PORT
 } from './mcpSocket.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
@@ -562,6 +564,19 @@ export async function ensureWorkspaceClaudeJson(
   return filePath;
 }
 
+/** The in-container `fleet-host-cred` address of the desktop's GitHub credential
+ *  server (ghcred/, D212). Set for every container, opted in or not: the server
+ *  reads the opt-in per request (D210). None when the workspace's own env names a
+ *  GitHub token, which then wins (D211). */
+export function credEnv(resolvedEnv: Record<string, string>, platform: NodeJS.Platform): string[] {
+  if (resolvedEnv.GH_TOKEN?.trim() || resolvedEnv.GITHUB_TOKEN?.trim()) return [];
+  const at =
+    platform === 'win32'
+      ? [`FLEET_HOST_CRED_ADDR=host.docker.internal:${CRED_TCP_PORT}`, `FLEET_HOST_CRED_TOKEN_FILE=${CONTAINER_MCP_TOKEN}`]
+      : [`FLEET_HOST_CRED_SOCKET=${CONTAINER_CRED_SOCKET}`];
+  return [...at, 'FLEET_HOST_CRED_UNSCOPED=1'];
+}
+
 export function createWorkspace(spec: CreateWorkspaceInput): Promise<Workspace> {
   return perfSpanAsync('claude_fleet.docker.create', () => createWorkspaceInner(spec), { workspace_id: spec.id });
 }
@@ -603,6 +618,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   // Windows: tell the broker to listen on loopback TCP instead of a unix
   // socket. The host connects via the published 127.0.0.1:<hostPort>.
   if (isWindows) envArr.push(`CLAUDE_FLEET_BROKER_TCP_PORT=${BROKER_TCP_PORT}`);
+  envArr.push(...credEnv(resolvedEnv, process.platform));
 
   // In-container cwd. Reused for the WorkingDir below and for seeding the
   // trust acceptance in ~/.claude.json (claude keys trust by directory).

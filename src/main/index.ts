@@ -17,6 +17,7 @@ import { resolvePerfConfig } from './perfConfig.js';
 import { getPerfTelemetry, getPerfOtlp, getKnowledgeCapture, getKnowledgeCaptureDailyCap } from './config.js';
 import { instrumentIpcHandle } from './perfIpc.js';
 import { EMBED_MODEL_ID } from './vectors.js';
+import { ensureWorkspaceCred, startCredServer, stopCredServer } from './ghcred/service.js';
 import { startMcpServer, stopMcpServer, ensureWorkspaceSocket, setMcpStatusListener, setQueryEmbedder, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, setReadSource, TOOLS } from './mcpServer.js';
 import { broadcastMcpStatus } from './mcpStatusBroadcast.js';
 import { ensureBuiltinLoadouts } from './loadouts.js';
@@ -635,6 +636,9 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
     // so a paused container that survived the restart finds its socket again
     // (its bind points at <userData>/mcp/<id>/, whose listener must be rebuilt).
     perfSpan('claude_fleet.boot.workspace_sockets', () => { for (const m of manifests) ensureWorkspaceSocket(m.id); });
+    // GitHub credential sockets for container workspaces (D212), in the same MCP leaf dirs.
+    startCredServer(userData);
+    for (const m of manifests) if (m.kind === 'container') ensureWorkspaceCred(m.id);
     // Reconcile the app-managed mcpServers entry in every container workspace's
     // bind-mounted ~/.claude.json at startup — not just at container create.
     // Without this, a bridge fix never reaches an existing workspace until its
@@ -899,6 +903,7 @@ app.on('before-quit', (e) => {
     retention = null;
     await jsonlWatcher?.stop();
     await peerStatusWatcher?.stop();
+    await stopCredServer();
     await stopMcpServer();
     await inboxStore?.close();
     inboxStore = null;
