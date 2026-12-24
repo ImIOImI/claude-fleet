@@ -2404,8 +2404,9 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     getConfig: getGithubClientIdConfig,
     // A different App's client ID can't scope or revoke this App's tokens.
     setConfig: async (v) => {
+      const before = await getGithubClientIdConfig();
       await setGithubClientIdConfig(v);
-      githubSignInChanged('client-id');
+      if ((await getGithubClientIdConfig()) !== before) githubSignInChanged('client-id');
     },
     builtin: BUILTIN_GITHUB_CLIENT_ID
   };
