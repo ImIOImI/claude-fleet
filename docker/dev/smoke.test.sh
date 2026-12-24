@@ -9,9 +9,9 @@ run() { docker run --rm --user fleet --entrypoint bash "$IMG" -lc "$1"; }
 
 echo "== dev runner smoke ($IMG, user=fleet) =="
 # Base-image env contract, inherited FROM base (docker/Dockerfile): the
-# fullscreen-copy/paste fix. Guards against the ENV being renamed/dropped in a
-# Dockerfile refactor. See SPEC §4 + anthropics/claude-code#70857, #72681.
-run '[ "$CLAUDE_CODE_DISABLE_MOUSE_CLICKS" = "1" ] && echo "CLAUDE_CODE_DISABLE_MOUSE_CLICKS: ok"'
+# classic-renderer pin (no fullscreen). Guards against the ENV being renamed/dropped in a
+# Dockerfile refactor. See SPEC §4.
+run '[ "$CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN" = "1" ] && echo "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: ok"'
 run 'pi --version         | sed -n "1p"'
 run 'fdfind --version     | sed -n "1p"'
 run 'gh --version         | sed -n "1p"'
