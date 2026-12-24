@@ -112,7 +112,7 @@ function refusal(err: unknown, repo: string, login: string | null): { message: s
   return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false };
 }
 
-export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id';
+export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered';
 
 export class GithubTokenBroker {
   private readonly outstanding = new Map<string, Outstanding>();
@@ -133,10 +133,11 @@ export class GithubTokenBroker {
     const repo = parseGithubRepo(raw);
     // Echoed into the refusal and the log: bounded, and anything token-shaped masked.
     const shown = (repo ?? String(raw ?? '').replace(/[^\w./-]/g, '?').slice(0, 140)).replace(/\bgh[a-z]_\w+/gi, 'gh?_…');
-    const epochAt = (): string => `${this.epoch}:${this.wsEpoch.get(callerId) ?? 0}`;
+    const wsEpochAt = (): number => this.wsEpoch.get(callerId) ?? 0;
     let login: string | null = null;
     try {
-      const start = epochAt();
+      const startGlobal = this.epoch;
+      const startWs = wsEpochAt();
       const { minter, level } = await this.authorize(callerId, repo, shown);
       login = minter.login;
       let t: { token: string; expiresAt: number; revoke: () => Promise<void> };
@@ -150,14 +151,16 @@ export class GithubTokenBroker {
       const issuedAt = this.now();
       const key = sha256(t.token);
       this.outstanding.set(key, { workspaceId: callerId, repo: repo!, level, login, issuedAt, expiresAt: t.expiresAt, token: t.token, revoke: t.revoke });
-      if (epochAt() !== start) {
-        // Access or the sign-in changed while minting: the revoke-all already ran without this token.
+      if (this.epoch !== startGlobal || wsEpochAt() !== startWs) {
+        // A revoke ran while minting without this token. After a revoke-all (sign-in, client ID or secret) it never survives.
         let still = false;
-        try {
-          const now = await this.authorize(callerId, repo, shown);
-          still = now.level === level && now.minter.login === login;
-        } catch {
-          /* refused now */
+        if (this.epoch === startGlobal) {
+          try {
+            const now = await this.authorize(callerId, repo, shown);
+            still = now.level === level && now.minter.login === login;
+          } catch {
+            /* refused now */
+          }
         }
         if (!still) {
           await this.revokeEntries([key], 'revoked', 'access-changed-mid-mint');
@@ -203,6 +206,12 @@ export class GithubTokenBroker {
     if (!e || e.workspaceId !== callerId) return { revoked: false };
     await this.revokeEntries([key], 'revoked', 'op-end');
     return { revoked: true };
+  }
+
+  /** The reply carrying `token` to `callerId` couldn't be sent (the helper gave up or exited). */
+  async revokeUndelivered(callerId: string, token: string): Promise<void> {
+    const key = sha256(token);
+    if (this.outstanding.get(key)?.workspaceId === callerId) await this.revokeEntries([key], 'revoked', 'undelivered');
   }
 
   /** Revoke what's been outstanding past SWEEP_AFTER_MS; drop what's expired. */

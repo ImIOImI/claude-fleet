@@ -285,6 +285,8 @@ async function awsCredentials(params: Record<string, unknown>, callerId: string)
 export interface GithubTokenHandlers {
   token: (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
   revoke: (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** The `token` reply to `callerId` was never sent. */
+  undelivered: (callerId: string, token: string) => Promise<unknown>;
 }
 let githubTokenHandlers: GithubTokenHandlers | null = null;
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
@@ -301,6 +303,13 @@ async function githubToken(method: string, params: Record<string, unknown>, call
   } catch (err) {
     throw new RpcError(-32001, err instanceof Error ? err.message : String(err));
   }
+}
+
+/** A minted token whose reply couldn't be sent: no one holds it, so revoke it now rather than at the sweep. */
+function revokeUndelivered(result: unknown, callerId: string): void {
+  const token = (result as { token?: unknown } | null)?.token;
+  if (typeof token !== 'string' || !githubTokenHandlers) return;
+  githubTokenHandlers.undelivered(callerId, token).catch(() => undefined);
 }
 
 const CREDENTIAL_METHODS: ReadonlySet<string> = new Set([AWS_CREDENTIALS_METHOD, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]);
@@ -545,11 +554,12 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
   }
   inFlight.set(sock, busy + 1);
   const tool = method === 'tools/call' && typeof params?.name === 'string' ? params.name : undefined;
-  const reply = (obj: unknown): void => {
+  /** False when the connection closed first and nothing was sent. */
+  const reply = (obj: unknown): boolean => {
     // After the client's FIN the socket is ended (not yet destroyed): a write would be lost too.
     const s = sock as Partial<Socket>;
     if (s.destroyed || s.writableEnded || s.writable === false) {
-      if (tool && FIRE_AND_FORGET_TOOLS.has(tool)) return;
+      if (tool && FIRE_AND_FORGET_TOOLS.has(tool)) return false;
       logError({
         source: 'main',
         type: 'mcp-reply-dropped',
@@ -558,9 +568,10 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
         workspaceId: callerId,
         extra: { method: method ?? null, ...(tool ? { tool } : {}) }
       });
-      return;
+      return false;
     }
     send(sock, obj);
+    return true;
   };
 
   // handleMethod may return a Promise (the committee_* tools call async backend
@@ -574,7 +585,7 @@ export function dispatchLine(line: string, sock: Out, callerId: string): void {
     )
     .then((result) => {
       if (!isNotification && result !== NO_REPLY) {
-        reply({ jsonrpc: '2.0', id, result });
+        if (!reply({ jsonrpc: '2.0', id, result }) && method === GITHUB_TOKEN_METHOD) revokeUndelivered(result, callerId);
       }
     })
     .catch((err) => {

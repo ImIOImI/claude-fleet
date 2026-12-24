@@ -2418,8 +2418,9 @@ In the GitHub section of Settings → Account (`AccountSettings.tsx`, pure rules
       - every token a workspace holds for a repo its new access drops (all of them on a level change or removal)
       - every token of a removed workspace
       - every outstanding token on sign-out, a revoked or expired sign-in, a new sign-in, a client ID change, or a client secret save or clear
+      - a token whose `fleet/githubToken` reply couldn't be sent because the connection had closed (cause `undelivered`)
     - A base-token refresh revokes nothing.
-    - A token minted while its workspace's access or the sign-in changed is revoked and refused.
+    - A token minted while any of those revoke-alls ran is revoked and refused. One minted while only its workspace's access changed is revoked and refused unless the new access still covers its repo at the same level.
     - Each outstanding token keeps a revoke bound to the client ID and secret it was minted with.
     - A token that is never reported back and that the host can't revoke (app quit, GitHub unreachable) lives until the base token's expiry.
     - The app does not revoke on quit: containers keep running and may be mid-operation.

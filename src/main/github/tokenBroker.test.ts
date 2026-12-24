@@ -267,6 +267,23 @@ describe('GithubTokenBroker revocation', () => {
     await expect(p).rejects.toThrow(MSG_ACCESS_CHANGED);
   });
 
+  it.each(['sign-in', 'client-secret', 'client-id'] as const)('revokes a token minted across a revoke-all (%s) even when the same user is still ready', async (cause) => {
+    const r = rig();
+    let release!: () => void;
+    r.mint.mockImplementationOnce(async () => {
+      await new Promise<void>((res) => (release = res));
+      return r.minted('ghu_race', 1_000_000 + HOUR);
+    });
+    const p = r.broker.token(A, { repo: 'acme/api' });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await r.broker.revokeAll(cause);
+    release();
+    await expect(p).rejects.toThrow(MSG_ACCESS_CHANGED);
+    expect(r.revoke).toHaveBeenCalledWith('ghu_race');
+    expect(r.logs.some((l) => l.outcome === 'issued')).toBe(false);
+    expect(r.broker.usage(A).outstanding).toBe(0);
+  });
+
   it('a failed revoke is logged and the token dropped (it expires at GitHub)', async () => {
     const r = rig();
     const a = await r.broker.token(A, { repo: 'acme/api' });
