@@ -11,10 +11,10 @@ export type {
   Automation, AutomationDef, ParamDef, ParamType, ParamValue, RunRow, RunStatus, StepRunRow, TriggerDef, StepDef,
   Proposal, ProposalItem, ProposalKind, ProposalStatus, ItemDecision, LoadoutAutomationPreview, ScriptStepDef, PromptStepDef, HostShell, ScriptShell
 } from './inboxTypes';
-import type { AccountStatus, IdentityChange, SignInStart, SignInPoll } from './identityTypes';
+import type { AccountStatus, IdentityChange, SignInStart, SignInPoll, WorkspaceTokenState } from './identityTypes';
 import type { GithubClientIdSetting } from './githubClientId';
 export type { GithubClientIdSetting, GithubClientIdSource } from './githubClientId';
-export type { AccountStatus, AccountIdentity, AccountSso, SignInStart, SignInPoll } from './identityTypes';
+export type { AccountStatus, AccountIdentity, AccountSso, SignInStart, SignInPoll, WorkspaceTokenState } from './identityTypes';
 import type { OwnerCostRow, SessionOwner } from './sessionOwner';
 export type { OwnerCostRow, SessionOwner } from './sessionOwner';
 import type { PtyEndInfo, RemoteAddOptions, RemoteDrain, RemoteLiveSession, RemoteProbe, RemoteRestartOptions, RemoteRestartResult } from './remoteTypes';
@@ -836,6 +836,8 @@ const api = {
     signInCancel: (): Promise<void> => ipcRenderer.invoke('identity:signInCancel'),
     /** Delete the token from this computer's vault. */
     signOut: (): Promise<void> => ipcRenderer.invoke('identity:signOut'),
+    /** Whether opted-in container workspaces can get GitHub tokens from this sign-in (D208). */
+    workspaceTokenState: (): Promise<WorkspaceTokenState> => ipcRenderer.invoke('identity:workspaceTokenState'),
     /** The stored GitHub token changed. Never carries the token. */
     onChanged: (cb: (c: IdentityChange) => void): (() => void) => {
       const h = (_e: unknown, c: IdentityChange): void => cb(c);

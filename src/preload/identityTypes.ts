@@ -39,6 +39,9 @@ export interface AccountStatus {
   source: 'device' | 'pat' | null;
 }
 
+/** Whether opted-in container workspaces can get GitHub tokens from the sign-in (D208). */
+export type WorkspaceTokenState = 'available' | 'signed-out' | 'not-github-app';
+
 export interface SignInStart {
   userCode: string;
   verificationUri: string;
