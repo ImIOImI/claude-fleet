@@ -44,6 +44,9 @@ import {
   MCP_TCP_PORT
 } from './mcpSocket.js';
 import { awsConfigEnv } from './aws/configWriter.js';
+import { applyGithubEnv, githubShimDir, githubShimMount, pathFromImageEnv } from './github/containerEnv.js';
+import { writeGithubShim } from './github/filesWriter.js';
+import type { GithubAccess } from '../preload/githubTokenTypes.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
 import { BrokerClient, brokerPtyStream } from './broker.js';
 import { randomUUID } from 'node:crypto';
@@ -141,6 +144,15 @@ export async function containerEnvHas(containerId: string, key: string): Promise
   }
 }
 
+/** The image's PATH; null when it can't be inspected or sets none. */
+async function imagePathEnv(image: string): Promise<string | null> {
+  try {
+    return pathFromImageEnv((await docker.getImage(image).inspect()).Config?.Env);
+  } catch {
+    return null;
+  }
+}
+
 /** Human-readable form of a broker endpoint, for error messages. */
 function describeEndpoint(ep: BrokerEndpoint): string {
   return typeof ep === 'string' ? ep : `tcp ${ep.host}:${ep.port}`;
@@ -194,6 +206,8 @@ export interface CreateWorkspaceInput {
   /** The workspace's knowledge-capture settings (#483 §5a); absent ⇒ defaults.
    *  The container's transcript retention is written from this at create. */
   knowledgeCapture?: CaptureSettings;
+  /** kind 'container' only: set ⇒ the container gets the GitHub token wiring (github/containerEnv.ts). */
+  githubAccess?: GithubAccess;
 }
 
 export interface ImageInspectResult {
@@ -609,7 +623,11 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   const backendVars = spec.authMode === 'endpoint' ? await endpointEnv(spec.endpointId) : {};
   if (backendVars.ANTHROPIC_BASE_URL) backendVars.ANTHROPIC_BASE_URL = containerEndpointUrl(backendVars.ANTHROPIC_BASE_URL);
   const workspaceEnv = await resolveWorkspaceEnv(spec.id);
-  const resolvedEnv = { ...backendVars, ...workspaceEnv };
+  const hasGithubAccess = (spec.githubAccess?.repositories.length ?? 0) > 0;
+  const resolvedEnv = applyGithubEnv(
+    { ...backendVars, ...workspaceEnv },
+    { access: hasGithubAccess, imagePath: hasGithubAccess ? await imagePathEnv(image) : null }
+  );
   const envArr = ['HOME=/home/fleet', ...Object.entries(resolvedEnv).map(([k, v]) => `${k}=${v}`)];
   // Windows: tell the broker to listen on loopback TCP instead of a unix
   // socket. The host connects via the published 127.0.0.1:<hostPort>.
@@ -660,6 +678,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   const mcpDir = mcpWorkspaceSocketDir(app.getPath('userData'), spec.id);
   await mkdir(mcpDir, { recursive: true });
   binds.push(mcpWorkspaceBind(app.getPath('userData'), spec.id));
+  if (hasGithubAccess) await writeGithubShim(githubShimDir(app.getPath('userData')));
 
   // The dir, not the file: an app update replaces the file (new inode).
   if (isPi) binds.push(`${dirname(await ensurePiExtension(app.getPath('userData')))}:${CONTAINER_PI_DIR}:ro`);
@@ -704,7 +723,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     Binds: binds,
     // Mounts, not Binds strings: Windows drive letters make host:ctr:ro ambiguous,
     // and Binds silently creates a missing host dir as root.
-    Mounts: await toDockerMounts(spec.mounts, mountCtx),
+    Mounts: [...(await toDockerMounts(spec.mounts, mountCtx)), ...(hasGithubAccess ? [githubShimMount(app.getPath('userData'))] : [])],
     AutoRemove: false,
     // Survive a host reboot / docker daemon restart: bring the container
     // back automatically so its broker re-launches and the user can resume

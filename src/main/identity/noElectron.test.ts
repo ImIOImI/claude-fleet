@@ -144,13 +144,15 @@ describe('src/main/identity has no electron dependency', () => {
 });
 
 // src/main/aws/ follows the same rule (the spec's units import no Electron),
-// with its own allowlist: aws/ siblings, ../vaultScopes.js, type-only
-// ../../preload/awsTypes.js, node:* and the AWS SDK clients. The singleton
-// that wires the real vault and config.json is the one exemption.
+// with its own allowlist: aws/ siblings, ../vaultScopes.js, ../mcpHelperRpc.js
+// (import-free, checked below), type-only ../../preload/awsTypes.js, node:* and
+// the AWS SDK clients. The singleton that wires the real vault and config.json
+// is the one exemption.
 const AWS_ROOT = '/src/main/aws';
 const AWS_PRELOAD_TYPES = '/src/preload/awsTypes.js';
 const AWS_PACKAGES = new Set(['@aws-sdk/client-sso-oidc', '@aws-sdk/client-sso', '@aws-sdk/client-sts']);
 const AWS_EXEMPT = new Set(['ssoServiceInstance.ts']);
+const MCP_HELPER_RPC = '/src/main/mcpHelperRpc.js';
 
 function awsViolation(fileRel: string, s: Specifier): string | null {
   if (s.spec.startsWith('node:') || AWS_PACKAGES.has(s.spec)) return null;
@@ -158,7 +160,7 @@ function awsViolation(fileRel: string, s: Specifier): string | null {
   if (!s.spec.endsWith('.js')) return `relative specifier ${s.spec} must end in .js`;
   const resolved = posix.resolve(posix.dirname(posix.join(AWS_ROOT, fileRel)), s.spec);
   if (resolved.startsWith(`${AWS_ROOT}/`) && !AWS_EXEMPT.has(resolved.slice(AWS_ROOT.length + 1).replace(/\.js$/, '.ts'))) return null;
-  if (resolved === VAULT_SCOPES) return null;
+  if (resolved === VAULT_SCOPES || resolved === MCP_HELPER_RPC) return null;
   if (resolved === AWS_PRELOAD_TYPES) return s.typeOnly ? null : `${s.spec} must be imported type-only`;
   return `${s.spec} leaves src/main/aws/`;
 }
@@ -200,6 +202,48 @@ describe('src/main/aws has no electron dependency', () => {
     const rel = relative(dir, file).split(sep).join('/');
     it(`${rel} imports only allowlisted modules`, () => {
       expect(awsCheck(readFileSync(file, 'utf8'), rel)).toEqual([]);
+    });
+  }
+});
+
+describe('mcpHelperRpc.ts', () => {
+  it('imports nothing (its require() calls are inside the generated script text)', () => {
+    const src = readFileSync(join(__dirname, '../mcpHelperRpc.ts'), 'utf8');
+    expect(extractSpecifiers(src).filter((s) => !s.spec.startsWith('node:'))).toEqual([]);
+    expect(src).not.toMatch(/^import /m);
+  });
+});
+
+// src/main/github/ (workspace GitHub tokens) imports no Electron either: github/
+// siblings, ../vaultScopes.js, ../mcpHelperRpc.js, ../aws/configWriter.js (the
+// shared file writer), the host's pure appToken.js and loadoutPins.js,
+// ../../preload/githubTokenTypes.js (pure) and node:*.
+const GH_ROOT = '/src/main/github';
+const GH_ALLOWED = new Set([
+  VAULT_SCOPES,
+  MCP_HELPER_RPC,
+  '/src/main/aws/configWriter.js',
+  '/src/host/appToken.js',
+  '/src/host/loadoutPins.js',
+  '/src/preload/githubTokenTypes.js'
+]);
+
+describe('src/main/github has no electron dependency', () => {
+  const dir = join(__dirname, '../github');
+  const files = walk(dir);
+  it('has modules to check', () => {
+    expect(files.length).toBeGreaterThan(0);
+  });
+  for (const file of files) {
+    const rel = relative(dir, file).split(sep).join('/');
+    it(`${rel} imports only allowlisted modules`, () => {
+      const bad = extractSpecifiers(readFileSync(file, 'utf8')).filter((s) => {
+        if (s.spec.startsWith('node:')) return false;
+        if (!s.spec.startsWith('./') && !s.spec.startsWith('../')) return true;
+        const resolved = posix.resolve(posix.dirname(posix.join(GH_ROOT, rel)), s.spec);
+        return !(resolved.startsWith(`${GH_ROOT}/`) || GH_ALLOWED.has(resolved));
+      });
+      expect(bad).toEqual([]);
     });
   }
 });

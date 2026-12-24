@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TOOLS, resolveAllowedWorkspaces, setInputWaitHandler, setSessionMappingHandler, setSummaryStatusHandler, setQueryEmbedder, setUsageRecorder, setConfigResolver, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, STANDING_RULE, _resetTelemetryForTests, type ToolCtx } from './mcpServer.js';
 import type { SearchHitEvent } from './claims/searchHits.js';
 import { CAPTURE_TOOL_NAMES, captureArgs } from './claims/captureCommand.js';
-import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD } from './mcpServer.js';
+import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD, setGithubTokenHandlers, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD } from './mcpServer.js';
 import { EMBED_DIM, EMBED_MODEL_ID } from './vectors.js';
 import { sqliteReadSource } from './sqliteReadSource.js';
 import { closeDb, openDb, stateKysely } from './db.js';
@@ -1255,5 +1255,82 @@ describe('fleet/awsCredentials', () => {
   it('is refused when no handler is installed', async () => {
     const { MSG_NOT_CONTAINER } = await import('./aws/credBroker.js');
     expect((await call(WS_A)).error?.message).toBe(MSG_NOT_CONTAINER);
+  });
+});
+
+describe('fleet/githubToken and fleet/githubRevoke', () => {
+  type Reply = { id: number; result?: unknown; error?: { code: number; message: string } };
+  const call = async (method: string, callerId: string, params: unknown): Promise<Reply> => {
+    const out: Reply[] = [];
+    const sock = { write: (s: string) => { out.push(JSON.parse(s)); return true; } };
+    dispatchLineForTests(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), sock, callerId);
+    await new Promise((r) => setTimeout(r, 20));
+    return out[0];
+  };
+  afterEach(() => setGithubTokenHandlers(null));
+
+  it('neither is listed in tools/list nor reachable as a tool call', async () => {
+    const token = vi.fn(async () => ({ token: 'ghs_x' }));
+    const revoke = vi.fn(async () => ({ revoked: true }));
+    setGithubTokenHandlers({ token, revoke });
+    const list = (await handleMcpRequestForTests('tools/list')) as { tools: Array<{ name: string }> };
+    expect(list.tools.map((t) => t.name).some((n) => /github|token/i.test(n))).toBe(false);
+    expect(TOOLS.some((t) => /github/i.test(t.name))).toBe(false);
+    for (const name of [GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]) {
+      await expect(callTool({ name, arguments: { repo: 'acme/api' } }, WS_A)).rejects.toThrow(/Unknown tool/);
+    }
+    expect(token).not.toHaveBeenCalled();
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it('hands the listener caller id and the params to the matching handler', async () => {
+    const token = vi.fn(async () => ({ token: 'ghs_x', expiresAt: 'e' }));
+    const revoke = vi.fn(async () => ({ revoked: true }));
+    setGithubTokenHandlers({ token, revoke });
+    expect((await call(GITHUB_TOKEN_METHOD, WS_A, { repo: 'acme/api', workspaceId: 'other' })).result).toEqual({ token: 'ghs_x', expiresAt: 'e' });
+    expect(token).toHaveBeenCalledWith(WS_A, { repo: 'acme/api', workspaceId: 'other' });
+    expect((await call(GITHUB_REVOKE_METHOD, WS_A, { token: 'ghs_x' })).result).toEqual({ revoked: true });
+    expect(revoke).toHaveBeenCalledWith(WS_A, { token: 'ghs_x' });
+  });
+
+  it('refuses non-container callers through the real broker', async () => {
+    const { GithubTokenBroker, MSG_NOT_CONTAINER } = await import('./github/tokenBroker.js');
+    const mint = vi.fn();
+    const broker = new GithubTokenBroker({
+      readWorkspace: async (id) => ({ id, kind: id === WS_A ? 'local' : 'remote', githubAccess: { repositories: ['acme/api'], level: 'write' } }),
+      minter: () => ({ mint }),
+      revoke: vi.fn()
+    });
+    setGithubTokenHandlers({ token: (id, p) => broker.token(id, p), revoke: (id, p) => broker.revokeToken(id, p) });
+    expect((await call(GITHUB_TOKEN_METHOD, WS_A, { repo: 'acme/api' })).error).toEqual({ code: -32001, message: MSG_NOT_CONTAINER });
+    expect((await call(GITHUB_TOKEN_METHOD, 'REMOTE', { repo: 'acme/api' })).error?.message).toBe(MSG_NOT_CONTAINER);
+    expect((await call(GITHUB_REVOKE_METHOD, WS_A, { token: 'ghs_x' })).result).toEqual({ revoked: false });
+    expect(mint).not.toHaveBeenCalled();
+  });
+
+  it('drops notifications without calling a handler', async () => {
+    const token = vi.fn(async () => ({}));
+    const revoke = vi.fn(async () => ({}));
+    setGithubTokenHandlers({ token, revoke });
+    const out: string[] = [];
+    for (const method of [GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]) {
+      dispatchLineForTests(JSON.stringify({ jsonrpc: '2.0', method, params: { token: 'ghs_x' } }), { write: (x: string) => { out.push(x); return true; } }, WS_A);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(token).not.toHaveBeenCalled();
+    expect(revoke).not.toHaveBeenCalled();
+    expect(out).toEqual([]);
+  });
+
+  it('uses the helper and broker method names', async () => {
+    const helper = await import('./github/credHelperScript.js');
+    const broker = await import('./github/tokenBroker.js');
+    expect([GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]).toEqual([helper.GITHUB_TOKEN_METHOD, helper.GITHUB_REVOKE_METHOD]);
+    expect([GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]).toEqual([broker.GITHUB_TOKEN_METHOD, broker.GITHUB_REVOKE_METHOD]);
+  });
+
+  it('is refused when no handler is installed', async () => {
+    const { MSG_NOT_CONTAINER } = await import('./github/tokenBroker.js');
+    expect((await call(GITHUB_TOKEN_METHOD, WS_A, { repo: 'acme/api' })).error?.message).toBe(MSG_NOT_CONTAINER);
   });
 });

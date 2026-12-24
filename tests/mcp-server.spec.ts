@@ -151,6 +151,20 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
       .toBe('# Written by claude-fleet. Edits are overwritten.\n');
     expect(readFileSync(path.join(userDataDir, 'mcp', id, 'aws-cred.cjs'), 'utf8')).toContain('fleet/awsCredentials');
 
+    // fleet/githubToken and fleet/githubRevoke: unlisted, answered before MCP routing; with
+    // no GitHub App set up a token is refused, and an unknown token isn't revoked.
+    expect(names.filter((n) => /github/i.test(n))).toEqual([]);
+    const ghTok = await client.call('fleet/githubToken', { repo: 'acme/api' });
+    expect(ghTok.result).toBeUndefined();
+    expect((ghTok.error as { message?: string }).message).toBe(
+      "claude-fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App."
+    );
+    expect((await client.call('fleet/githubRevoke', { token: 'ghs_unknown' })).result).toEqual({ revoked: false });
+    await expect
+      .poll(() => { try { return readFileSync(path.join(userDataDir, 'mcp', id, 'gh-cred.cjs'), 'utf8'); } catch { return ''; } })
+      .toContain('fleet/githubToken');
+    expect(readFileSync(path.join(userDataDir, 'github-bin', 'gh'), 'utf8')).toContain('gh-cred.cjs');
+
     // expose_port: listed, advertised in the server instructions, validated host-side.
     expect(names).toContain('expose_port');
     expect((init.result as { instructions?: string }).instructions ?? '').toContain('expose_port');

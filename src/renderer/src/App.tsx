@@ -145,6 +145,8 @@ export interface WorkspaceSummary {
   envStale?: boolean;
   /** Has AWS roles, but the container was created without AWS_CONFIG_FILE. */
   awsEnvMissing?: boolean;
+  /** The container's GitHub token wiring doesn't match `githubAccess`; a recreate applies it. */
+  githubEnvMissing?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;
@@ -177,6 +179,8 @@ export interface WorkspaceSummary {
   mounts?: ExtraMount[];
   /** kind 'container' only: AWS catalog profile names; index 0 is the default. */
   awsRoles?: string[];
+  /** kind 'container' only: repositories and level for per-operation GitHub App tokens. */
+  githubAccess?: { repositories: string[]; level: 'read' | 'write' | 'write-prs' };
   /** Local and container only: remote workspaces this one publishes to (main sets `since`). */
   publish?: WorkspacePublish;
   mirror: WorkspaceMirror;

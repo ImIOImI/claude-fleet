@@ -29,7 +29,12 @@ export type Permissions = Record<string, 'read' | 'write'>;
 export interface AppCredentials { appId: string; installationId: string; key: KeyObject }
 
 export class AppTokenError extends Error {
-  constructor(message: string, readonly status = 502) {
+  constructor(
+    message: string,
+    readonly status = 502,
+    /** GitHub's own HTTP status, when GitHub answered with an error. */
+    readonly githubStatus?: number
+  ) {
     super(message);
     this.name = 'AppTokenError';
   }
@@ -55,7 +60,7 @@ export async function loadAppCredentials(e: GithubAppConfig): Promise<AppCredent
 const b64url = (v: string | Buffer) => Buffer.from(v).toString('base64url');
 
 /** iat is backdated 60 s for clock drift; GitHub caps exp − iat at 10 min. */
-export function appJwt(c: AppCredentials, nowMs: number): string {
+export function appJwt(c: Pick<AppCredentials, 'appId' | 'key'>, nowMs: number): string {
   const iat = Math.floor(nowMs / 1000) - 60;
   const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const body = b64url(JSON.stringify({ iat, exp: iat + 540, iss: c.appId }));
@@ -108,6 +113,9 @@ export interface MinterOptions {
   apiBase?: string;
   fetch?: typeof fetch;
   now?: () => number;
+  /** false: every mint is a fresh token, never shared or reused (the desktop revokes each after one operation). */
+  cache?: boolean;
+  userAgent?: string;
   /** Host config `github.repositories`: when set, nothing outside it is minted. */
   allow?: () => readonly string[] | null;
   /** Host config `github.permissions`: the default and the ceiling; null = DEFAULT_PERMISSIONS. */
@@ -120,6 +128,66 @@ export interface TokenMinter {
   /** The installation's account login, fetched once. */
   account(): Promise<string>;
   mint(req: unknown): Promise<ScopedToken>;
+  /** Revoke an installation token; false when GitHub no longer accepts it. */
+  revoke(token: string): Promise<boolean>;
+}
+
+const API_HEADERS = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } as const;
+
+/** `DELETE /installation/token`, authenticated by the token itself: true when revoked, false when already invalid. */
+export async function revokeInstallationToken(
+  token: string,
+  o: { apiBase?: string; fetch?: typeof fetch; userAgent?: string } = {}
+): Promise<boolean> {
+  const api = (o.apiBase ?? GITHUB_API).replace(/\/$/, '');
+  let res: Response;
+  try {
+    res = await (o.fetch ?? fetch)(`${api}/installation/token`, {
+      method: 'DELETE',
+      headers: { authorization: `token ${token}`, ...API_HEADERS, 'user-agent': o.userAgent ?? 'fleet-host' },
+      signal: AbortSignal.timeout(10_000)
+    });
+  } catch {
+    throw new AppTokenError('GitHub is unreachable', 503);
+  }
+  await res.arrayBuffer().catch(() => undefined);
+  if (res.status === 204) return true;
+  if (res.status === 401) return false;
+  throw new AppTokenError(`GitHub DELETE /installation/token → ${res.status}`, 502, res.status);
+}
+
+export interface AppInstallation { owner: string; id: number }
+
+/** `GET /app/installations`, every page: the accounts the App is installed on. */
+export async function listAppInstallations(
+  creds: Pick<AppCredentials, 'appId' | 'key'>,
+  o: { apiBase?: string; fetch?: typeof fetch; now?: () => number; userAgent?: string } = {}
+): Promise<AppInstallation[]> {
+  const api = (o.apiBase ?? GITHUB_API).replace(/\/$/, '');
+  const now = o.now ?? Date.now;
+  const out: AppInstallation[] = [];
+  for (let page = 1; page <= 20; page++) {
+    let res: Response;
+    try {
+      res = await (o.fetch ?? fetch)(`${api}/app/installations?per_page=100&page=${page}`, {
+        headers: { authorization: `Bearer ${appJwt(creds, now())}`, ...API_HEADERS, 'user-agent': o.userAgent ?? 'fleet-host' },
+        signal: AbortSignal.timeout(10_000)
+      });
+    } catch {
+      throw new AppTokenError('GitHub is unreachable', 503);
+    }
+    if (!res.ok) {
+      await res.arrayBuffer().catch(() => undefined);
+      throw new AppTokenError(`GitHub GET /app/installations → ${res.status}`, 502, res.status);
+    }
+    const j = (await res.json()) as unknown;
+    if (!Array.isArray(j)) throw new AppTokenError('GitHub returned no installation list');
+    for (const i of j as { id?: unknown; account?: { login?: unknown } }[]) {
+      if (typeof i?.id === 'number' && typeof i.account?.login === 'string') out.push({ owner: i.account.login, id: i.id });
+    }
+    if (j.length < 100) break;
+  }
+  return out;
 }
 
 export function createTokenMinter(o: MinterOptions): TokenMinter {
@@ -161,9 +229,8 @@ export function createTokenMinter(o: MinterOptions): TokenMinter {
         method,
         headers: {
           authorization: `Bearer ${appJwt(o.creds, now())}`,
-          accept: 'application/vnd.github+json',
-          'x-github-api-version': '2022-11-28',
-          'user-agent': 'fleet-host',
+          ...API_HEADERS,
+          'user-agent': o.userAgent ?? 'fleet-host',
           ...(body ? { 'content-type': 'application/json' } : {})
         },
         body: body ? JSON.stringify(body) : undefined,
@@ -178,7 +245,7 @@ export function createTokenMinter(o: MinterOptions): TokenMinter {
         blockedUntil = now() + limited;
         throw new AppTokenError(`GitHub rate limit; retry in ${Math.ceil(limited / 1000)} s`, 503);
       }
-      if (res.status === 404) throw new AppTokenError(`GitHub ${method} installation → 404; check github.installationId`, 502);
+      if (res.status === 404) throw new AppTokenError(`GitHub ${method} installation → 404; check github.installationId`, 502, 404);
       const msg = await res.json().then(
         (j: unknown) => {
           const m = (j as { message?: unknown } | null)?.message;
@@ -187,7 +254,7 @@ export function createTokenMinter(o: MinterOptions): TokenMinter {
         () => ''
       );
       const where = `${method} ${path.replace(/\d+/g, ':id')}`;
-      throw new AppTokenError(`GitHub ${where} → ${res.status}${msg ? `: ${msg}` : ''}`, res.status === 422 ? 400 : 502);
+      throw new AppTokenError(`GitHub ${where} → ${res.status}${msg ? `: ${msg}` : ''}`, res.status === 422 ? 400 : 502, res.status);
     }
     return res.json();
   }
@@ -246,6 +313,7 @@ export function createTokenMinter(o: MinterOptions): TokenMinter {
       }
       const permissions = Object.fromEntries(Object.entries(requested).sort(([a], [b]) => a.localeCompare(b))) as Permissions;
       const req = { repositories: v.repositories, permissions };
+      if (o.cache === false) return fetchToken(req);
       const key = JSON.stringify(req);
       const hit = cache.get(key);
       if (hit && hit.expiresAt - now() > REFRESH_BEFORE_MS) return hit;
@@ -259,6 +327,10 @@ export function createTokenMinter(o: MinterOptions): TokenMinter {
       cache.set(key, tok);
       while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
       return tok;
+    },
+    async revoke(token) {
+      for (const [k, t] of cache) if (t.token === token) cache.delete(k);
+      return revokeInstallationToken(token, { apiBase: api, fetch: f, userAgent: o.userAgent });
     }
   };
 }

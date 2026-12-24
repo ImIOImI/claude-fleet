@@ -46,7 +46,7 @@ export function withKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** Temp file + rename so a reader never sees a partial file; a refused rename (Windows, file open) writes in place. */
-async function replaceFile(path: string, data: string): Promise<void> {
+export async function replaceFile(path: string, data: string): Promise<void> {
   const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
   await writeFile(tmp, data, 'utf8');
   try {

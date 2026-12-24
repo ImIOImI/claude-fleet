@@ -81,7 +81,7 @@ describe('loadoutScripts (D179)', () => {
 describe('loadoutScriptToken and settings', () => {
   it('mints a read-only token for exactly the loadouts repo', async () => {
     const reqs: unknown[] = [];
-    const minter: TokenMinter = { account: async () => 'SumerSports', mint: async (r) => { reqs.push(r); return { token: 'tok', expiresAt: 0, repositories: [] }; } };
+    const minter: TokenMinter = { account: async () => 'SumerSports', mint: async (r) => { reqs.push(r); return { token: 'tok', expiresAt: 0, repositories: [] }; }, revoke: async () => true };
     expect(await loadoutScriptToken(() => minter)('SumerSports', 'claude-fleet-loadouts')).toBe('tok');
     expect(reqs).toEqual([{ owner: 'SumerSports', repositories: ['claude-fleet-loadouts'], permissions: { contents: 'read' } }]);
   });

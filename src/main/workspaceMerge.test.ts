@@ -132,6 +132,18 @@ describe('mergeWorkspaces', () => {
     });
     expect(out[0].publish).toEqual(publish);
   });
+
+  it('manifest-only githubAccess overlay: a live container keeps its GitHub access', async () => {
+    const githubAccess = { repositories: ['o/a'], level: 'write' as const };
+    const out = await mergeWorkspaces({
+      dockerResult: up([live('a', 'container', 'running')]),
+      localLive: [],
+      manifests: [{ ...spec('a', 'container'), githubAccess }],
+      lastKnown: new Map(),
+      privateDir, factoryMirror: MIRROR
+    });
+    expect(out[0].githubAccess).toEqual(githubAccess);
+  });
 });
 
 describe('mergeWorkspaces: remote bookmarks', () => {
