@@ -2676,6 +2676,14 @@ claude-fleet/
 
 These are decided in spirit but not yet implemented. When you implement one, move it out of this section and into the relevant body section above.
 
+### Workspace Docker, shell and browser (D219–D236)
+Design: `docs/superpowers/specs/2026-12-24-workspace-docker-shell-browser-design.md`. Container workspaces only. No privileged container anywhere (D219); the host socket stays unmounted.
+- **Docker access** (opt-in per workspace): a deny-by-default Docker API proxy in main per workspace; label-owned objects, no host binds, no published ports, launched containers only on owned networks.
+- **Networks:** one `fleet-<id>` network per container workspace, then off the default bridge.
+- **Shell tabs:** broker `CREATE {shell: true}`; never mapped to a transcript.
+- **In-app browser:** sandboxed `WebContentsView` per tab, partition `persist:ws-<id>`, traffic through an authenticated loopback proxy and broker `DIAL {host}` that egresses from the workspace container.
+- **`+` menu and pop-out windows:** New Claude session / shell / browser tab; any tab can move to a per-workspace window.
+
 ### Remote host: what remains
 The holder runs its workspace's automations and serves the fleet-state MCP (§7 *Remote host*, *Host automations*, *Host MCP*). Still open:
 - **Approximate (HNSW) search:** still exact. Revisit when host p50 exceeds 250 ms or one scope exceeds 250k rows, which becomes likely once (e) publishes partitions to a host.
