@@ -37,7 +37,7 @@ interface Props {
   /** Open Settings modal on a specific tab (e.g. deep-link to Model Endpoints). */
   onOpenSettings?: (tab: 'endpoints' | 'account') => void;
   /** Scroll the form to a section on open (the rail's AWS Manage…). */
-  focusSection?: 'aws';
+  focusSection?: 'aws' | 'github';
 }
 
 export function EditWorkspaceModal({

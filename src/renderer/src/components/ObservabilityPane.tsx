@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { WorkspaceObservabilitySummary, UsageBudget, ServingPort, AwsStatus } from '../../../preload';
 import { AwsSection } from './AwsSection';
 import { hasAwsRoles } from '../awsWorkspaceView';
+import { GithubSection } from './GithubSection';
+import { hasGithubAccess } from '../githubAccessView';
 import { colorFor, type WorkspaceSummary } from '../App';
 import { PortsSection } from './PortsSection';
 import { OwnerCostSection } from './OwnerCostSection';
@@ -58,6 +60,9 @@ interface Props {
   onManageAws: (workspaceId: string) => void;
   onAwsToast: (message: string, kind: 'ok' | 'error') => void;
   onAwsChanged: () => void;
+  /** Open the workspace's edit form at GitHub access. */
+  onManageGithub: (workspaceId: string) => void;
+  onOpenAccountSettings: () => void;
 }
 
 type Scope = 'workspace' | 'fleet';
@@ -85,7 +90,9 @@ export function ObservabilityPane({
   awsStatus,
   onManageAws,
   onAwsToast,
-  onAwsChanged
+  onAwsChanged,
+  onManageGithub,
+  onOpenAccountSettings
 }: Props) {
   const [scope, setScope] = useState<Scope>('workspace');
   // Session-graph metric (cost vs tokens). A pure UI preference, persisted to
@@ -191,6 +198,15 @@ export function ObservabilityPane({
                 onManage={() => onManageAws(workspace.id)}
                 onToast={onAwsToast}
                 onChanged={onAwsChanged}
+              />
+            )}
+            {workspace && hasGithubAccess(workspace) && workspace.githubAccess && (
+              <GithubSection
+                key={workspace.id}
+                workspaceId={workspace.id}
+                access={workspace.githubAccess}
+                onManage={() => onManageGithub(workspace.id)}
+                onOpenSettings={onOpenAccountSettings}
               />
             )}
           </div>

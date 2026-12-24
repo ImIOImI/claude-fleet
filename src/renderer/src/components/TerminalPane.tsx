@@ -96,6 +96,8 @@ interface Props {
   summary: WorkspaceObservabilitySummary | null;
   /** Recreate/restart banner above the session-tab strip (`recreateBanner`). */
   restartBanner?: RecreateBanner | null;
+  /** 'creds-container' banner wording (`credsRecreateCopy`). */
+  credsCopy: { title: string; note: string };
   onRestartFromBanner?: () => void;
   onDismissBanner?: () => void;
   /** Open the summary drawer for a tab's claude session. */
@@ -240,6 +242,7 @@ export function TerminalPane({
   visible,
   summary,
   restartBanner,
+  credsCopy,
   onRestartFromBanner,
   onDismissBanner,
   onShowSummary,
@@ -841,10 +844,10 @@ export function TerminalPane({
           <span className="restart-banner-text">
             {restartBanner === 'edit' ? (
               'Recreate to apply these changes.'
-            ) : restartBanner === 'aws-container' ? (
+            ) : restartBanner === 'creds-container' ? (
               <>
-                <strong>Recreate to use AWS roles</strong>
-                <span className="restart-banner-note">This container was created before AWS roles. Rebuilds the container; /workspace, /shared and .claude are kept.</span>
+                <strong>{credsCopy.title}</strong>
+                <span className="restart-banner-note">{credsCopy.note} Rebuilds the container; /workspace, /shared and .claude are kept.</span>
               </>
             ) : (
               <>

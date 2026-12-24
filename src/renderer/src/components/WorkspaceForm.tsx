@@ -11,6 +11,9 @@ import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AwsRolesPicker } from './AwsRolesPicker';
 import { formAwsRoles } from '../awsWorkspaceView';
+import { GithubAccessField } from './GithubAccessField';
+import { DEFAULT_LEVEL, accessFrom, formGithubAccess } from '../githubAccessView';
+import type { GithubAccess, GithubAccessLevel } from '../../../preload';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
 import type {
   AuthMode,
@@ -98,6 +101,8 @@ export interface WorkspaceFormSubmit {
   mounts?: ExtraMount[];
   /** Container kind only: AWS catalog profile names, default first. Saved via aws:setWorkspaceRoles, not the manifest write. */
   awsRoles?: string[];
+  /** Container kind only: undefined leaves it as is, null clears. Saved via github:setWorkspaceAccess. */
+  githubAccess?: GithubAccess | null;
   /** Durable-transcript-mirror defaults for this workspace. */
   mirror: WorkspaceMirror;
   /**
@@ -189,7 +194,7 @@ interface Props {
   /** Create mode: offers the Remote kind; called with the bookmarked workspace id. */
   onRemoteAdded?: (id: string) => void;
   /** Scroll to a section on open. */
-  focusSection?: 'aws';
+  focusSection?: 'aws' | 'github';
 }
 
 export function WorkspaceForm({
@@ -239,8 +244,13 @@ export function WorkspaceForm({
   const [awsRolesOpened] = useState<string[]>(() => initial?.awsRoles ?? []);
   const [awsRoles, setAwsRoles] = useState<string[]>(awsRolesOpened);
   const awsRef = useRef<HTMLDivElement>(null);
+  const [githubOpened] = useState<GithubAccess | null>(() => initial?.githubAccess ?? null);
+  const [githubRepos, setGithubRepos] = useState<string[]>(() => githubOpened?.repositories ?? []);
+  const [githubLevel, setGithubLevel] = useState<GithubAccessLevel>(() => githubOpened?.level ?? DEFAULT_LEVEL);
+  const githubRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
+    if (focusSection === 'github') githubRef.current?.scrollIntoView({ block: 'center' });
   }, [focusSection]);
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
   const [mountsOpen, setMountsOpen] = useState(false);
@@ -513,6 +523,7 @@ export function WorkspaceForm({
       resources,
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
       awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
+      githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRepos, githubLevel)) : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,
@@ -552,8 +563,8 @@ export function WorkspaceForm({
     setStatus(null);
     setError(null);
     try {
-      // A clone is a create: it carries the full role list, changed or not.
-      await onClone(kind === 'container' && !isRemote ? { ...payload, awsRoles } : payload);
+      // A clone is a create: it carries the full role list and GitHub access, changed or not.
+      await onClone(kind === 'container' && !isRemote ? { ...payload, awsRoles, githubAccess: accessFrom(githubRepos, githubLevel) } : payload);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -1092,6 +1103,21 @@ export function WorkspaceForm({
           <AwsRolesPicker
             value={awsRoles}
             onChange={setAwsRoles}
+            disabled={busy}
+            onOpenSettings={onOpenSettings ? () => onOpenSettings('account') : undefined}
+          />
+        </div>
+      )}
+
+      {kind === 'container' && !isRemote && (
+        <div ref={githubRef}>
+          <GithubAccessField
+            repositories={githubRepos}
+            level={githubLevel}
+            onChange={(repos, level) => {
+              setGithubRepos(repos);
+              setGithubLevel(level);
+            }}
             disabled={busy}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('account') : undefined}
           />

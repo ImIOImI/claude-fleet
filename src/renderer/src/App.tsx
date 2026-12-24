@@ -27,7 +27,7 @@ import {
   type WorkspaceManifest
 } from './workspaceLifecycle';
 import { contextBarSummary } from './contextBarSource';
-import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptReason } from './envStale';
+import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, credsRecreateCopy, undismissEnv } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
@@ -66,6 +66,7 @@ import { isWarm } from './fleetTemperature';
 import type { AwsStatus } from '../../preload';
 import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
+import { sameAccess } from './githubAccessView';
 import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
 
 /** Outcome of the stale-env start prompt; 'cancelled' = superseded by a newer prompt. */
@@ -417,7 +418,7 @@ export function App() {
   const [closeTargetId, setCloseTargetId] = useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
-  const [editFocus, setEditFocus] = useState<'aws' | undefined>(undefined);
+  const [editFocus, setEditFocus] = useState<'aws' | 'github' | undefined>(undefined);
   const [renameRemoteId, setRenameRemoteId] = useState<string | null>(null);
   // When the user clicks Clone (Saved-row footer, chip menu, or
   // EditWorkspaceModal), the source spec lands here and the modal
@@ -430,7 +431,7 @@ export function App() {
   const [restartBannerIds, setRestartBannerIds] = useState<Set<string>>(new Set());
   const [envDismissed, setEnvDismissed] = useState<Set<string>>(new Set());
   const [restartSessionsReq, setRestartSessionsReq] = useState<Record<string, number>>({});
-  const [startPrompt, setStartPrompt] = useState<{ name: string; reason: 'env' | 'aws'; resolve: (c: StartChoice) => void } | null>(null);
+  const [startPrompt, setStartPrompt] = useState<{ name: string; note: string; resolve: (c: StartChoice) => void } | null>(null);
   const startPromptRef = useRef<{ resolve: (c: StartChoice) => void } | null>(null);
   // Bound each render; lets the stable handleResumeSession reach prepareStart.
   const prepareStartRef = useRef<(w: WorkspaceSummary) => Promise<StartOutcome>>(async () => 'start');
@@ -982,10 +983,16 @@ export function App() {
     const offAws = window.api.aws.onChanged((c) => {
       if (c.cause === 'roles') refresh();
     });
+    const offGithub = window.api.github.onChanged((c) => {
+      if (c.cause !== 'access') return;
+      setEnvDismissed((prev) => undismissEnv(prev, c.workspaceId));
+      refresh();
+    });
     return () => {
       clearInterval(t);
       offVault();
       offAws();
+      offGithub();
     };
   }, [apiReady]);
 
@@ -1297,6 +1304,12 @@ export function App() {
     await window.api.aws.setWorkspaceRoles(id, submit.awsRoles);
   };
 
+  /** workspace:writeManifest ignores githubAccess; github:setWorkspaceAccess owns it. */
+  const applyGithubAccess = async (id: string, submit: WorkspaceFormSubmit, before: WorkspaceSummary['githubAccess']): Promise<void> => {
+    if (submit.kind !== 'container' || submit.githubAccess === undefined || sameAccess(before, submit.githubAccess)) return;
+    await window.api.github.setWorkspaceAccess(id, submit.githubAccess);
+  };
+
   /** Applies the form's vault edits against the minted id, then calls `workspace:create`. */
   const handleCreate = async (
     submit: WorkspaceFormSubmit,
@@ -1331,6 +1344,8 @@ export function App() {
         env: { plain: {}, secretKeys: [] },
         resources: submit.resources,
         mounts: submit.mounts,
+        // At create, so the container gets its GitHub wiring without a recreate.
+        githubAccess: kind === 'container' ? submit.githubAccess ?? undefined : undefined,
         mirror: submit.mirror
       });
     } catch (err) {
@@ -1403,6 +1418,7 @@ export function App() {
       lastUsedAt: Date.now()
     });
     await applyAwsRoles(id, submit, workspaces.find((w) => w.id === id)?.awsRoles);
+    await applyGithubAccess(id, submit, workspaces.find((w) => w.id === id)?.githubAccess);
 
     // Resume-time image refresh: if a newer image landed for this stopped
     // container, recreate it so the resume runs the new image (rather than
@@ -1514,6 +1530,7 @@ export function App() {
       lastUsedAt: Date.now()
     });
     await applyAwsRoles(id, submit, before.awsRoles);
+    await applyGithubAccess(id, submit, before.githubAccess);
 
     const containerEdit = containerLevelChanged(before, submit);
     if (containerEdit && (before.state === 'running' || before.state === 'paused')) {
@@ -1558,6 +1575,7 @@ export function App() {
       resources: source.resources,
       mounts: source.mounts,
       awsRoles: source.kind === 'container' ? source.awsRoles : undefined,
+      githubAccess: source.kind === 'container' ? source.githubAccess ?? null : undefined,
       mirror: source.mirror
     };
     setCloneSource(clone);
@@ -1607,11 +1625,11 @@ export function App() {
     });
   };
 
-  const askStart = (name: string, reason: 'env' | 'aws'): Promise<StartChoice> => {
+  const askStart = (name: string, note: string): Promise<StartChoice> => {
     startPromptRef.current?.resolve(null);
     return new Promise((resolve) => {
       startPromptRef.current = { resolve };
-      setStartPrompt({ name, reason, resolve });
+      setStartPrompt({ name, note, resolve });
     });
   };
 
@@ -1630,7 +1648,7 @@ export function App() {
   /** Every renderer start path runs this first: a stale stopped container asks. */
   const prepareStart = async (w: WorkspaceSummary): Promise<StartOutcome> => {
     if (startAction(w) !== 'prompt' || !w.containerId) return 'start';
-    const choice = await askStart(w.name, startPromptReason(w));
+    const choice = await askStart(w.name, startPromptNote(w));
     if (choice === 'as-is') return 'start';
     if (choice === 'recreate') return (await restartFromBanner(w.id, w.containerId)) ? 'recreated' : 'failed';
     return 'cancelled';
@@ -1894,6 +1912,7 @@ export function App() {
                   )}
                   inbound={inboundByWorkspace[w.id] ?? null}
                   restartBanner={recreateBanner(w, restartBannerIds, envDismissed)}
+                  credsCopy={credsRecreateCopy(w)}
                   onRestartFromBanner={() => restartFromBanner(w.id, w.containerId!)}
                   onDismissBanner={() => {
                     if (restartBannerIds.has(w.id)) dismissBanner(w.id);
@@ -1962,6 +1981,11 @@ export function App() {
           }}
           onAwsToast={(m, kind) => pushToast(m, 'AWS', kind === 'error' ? 6000 : 4000, kind)}
           onAwsChanged={refresh}
+          onManageGithub={(id) => {
+            setEditFocus('github');
+            setEditTargetId(id);
+          }}
+          onOpenAccountSettings={() => setSettingsTab('account')}
         />
       </div>
 
@@ -2088,7 +2112,7 @@ export function App() {
       {startPrompt && (
         <EnvStaleStartDialog
           name={startPrompt.name}
-          reason={startPrompt.reason}
+          note={startPrompt.note}
           onChoose={(c) => {
             startPrompt.resolve(c);
             startPromptRef.current = null;
