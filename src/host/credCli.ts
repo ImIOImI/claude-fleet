@@ -1,7 +1,7 @@
 // fleet-host-cred: the session side of the App credential helper (git's
 // credential protocol and the gh shim) plus `serve` for a standalone server.
 import { spawn } from 'node:child_process';
-import { accessSync, constants as fsc, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsc, readFileSync, realpathSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { constants as osc } from 'node:os';
 import { DEFAULT_CRED_SOCKET } from './credServer.js';
@@ -95,10 +95,18 @@ export function repoFromGhArgs(all: string[], env: NodeJS.ProcessEnv, cwdRemotes
 /** A Unix socket path, or the host pod's credential port. */
 export type CredEndpoint = string | HostPort;
 
-export function requestToken(endpoint: CredEndpoint, body: unknown): Promise<string> {
+/** Resolves the token, or null when the server answers 204 (the desktop's "not opted in"). */
+export function requestToken(endpoint: CredEndpoint, body: unknown, bearer?: string): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const where = typeof endpoint === 'string' ? { socketPath: endpoint } : { host: endpoint.host, port: endpoint.port };
-    const req = request({ ...where, path: '/token', method: 'POST', headers: { 'content-type': 'application/json' }, timeout: 15_000 }, (res) => {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    const req = request({ ...where, path: '/token', method: 'POST', headers, timeout: 15_000 }, (res) => {
+      if (res.statusCode === 204) {
+        res.resume();
+        resolve(null);
+        return;
+      }
       let raw = '';
       res.setEncoding('utf8');
       res.on('data', (c: string) => (raw += c));
@@ -198,15 +206,27 @@ export async function runCredCli(argv: string[], io: CredIo): Promise<number> {
     io.err('fleet-host-cred: refusing to print a token to a terminal\n');
     return 1;
   }
+  // The desktop's Windows transport identifies the workspace by its MCP token (D212).
+  const bearerFile = io.env.FLEET_HOST_CRED_TOKEN_FILE;
+  let bearer: string | undefined;
+  let badBearer = false;
+  if (bearerFile) {
+    try {
+      bearer = readFileSync(bearerFile, 'utf8').trim() || undefined;
+    } catch {
+      /* below */
+    }
+    badBearer = !bearer;
+  }
   switch (argv[0]) {
     case 'git-credential': {
       const input = await io.stdin();
-      if (argv[1] !== 'get') return 0;
+      if (argv[1] !== 'get' || badBearer) return 0;
       const r = repoFromCredentialInput(input);
       if (!r) return 0;
       try {
-        const token = await requestToken(sock, { owner: r.owner, repositories: [r.repo] });
-        io.out(`username=x-access-token\npassword=${token}\n`);
+        const token = await requestToken(sock, { owner: r.owner, repositories: [r.repo] }, bearer);
+        if (token) io.out(`username=x-access-token\npassword=${token}\n`);
       } catch (e) {
         say(e);
       }
@@ -220,11 +240,16 @@ export async function runCredCli(argv: string[], io: CredIo): Promise<number> {
         return 127;
       }
       const env = { ...io.env };
-      // An explicit GH_TOKEN wins; no resolvable repo runs gh without one.
-      const r = env.GH_TOKEN || badAddr ? null : repoFromGhArgs(args, io.env, io.cwdRemotes);
-      if (r) {
+      // An explicit GH_TOKEN or GITHUB_TOKEN wins; no resolvable repo runs gh without one,
+      // unless the server mints unscoped tokens (the desktop, FLEET_HOST_CRED_UNSCOPED).
+      const skip = !!env.GH_TOKEN || !!env.GITHUB_TOKEN || badAddr;
+      if (!skip && badBearer) io.err('fleet-host-cred: FLEET_HOST_CRED_TOKEN_FILE is unreadable\n');
+      const r = skip || badBearer ? null : repoFromGhArgs(args, io.env, io.cwdRemotes);
+      const unscoped = !skip && !badBearer && !r && io.env.FLEET_HOST_CRED_UNSCOPED === '1';
+      if (r || unscoped) {
         try {
-          env.GH_TOKEN = await requestToken(sock, { owner: r.owner, repositories: [r.repo] });
+          const token = await requestToken(sock, r ? { owner: r.owner, repositories: [r.repo] } : {}, bearer);
+          if (token) env.GH_TOKEN = token;
         } catch (e) {
           say(e);
         }

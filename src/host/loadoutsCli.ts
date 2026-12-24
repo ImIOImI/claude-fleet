@@ -61,7 +61,7 @@ export async function loadoutsCli(argv: string[], env: NodeJS.ProcessEnv, target
     budgetMs: Math.max(1_000, timeoutS * 1000 - EXIT_MARGIN_MS),
     token: (owner, repo) =>
       endpoint
-        ? requestToken(endpoint, { owner, repositories: [repo], permissions: { contents: 'read' } })
+        ? requestToken(endpoint, { owner, repositories: [repo], permissions: { contents: 'read' } }).then((t) => t ?? Promise.reject(new Error('204: no token')))
         : Promise.reject(new Error('FLEET_HOST_CRED_ADDR is not host:port')),
     runScript: (command, cwd, timeoutMs) => runScript(command, cwd, timeoutMs, env)
   });

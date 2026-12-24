@@ -292,6 +292,111 @@ describe('runCredCli', () => {
   });
 });
 
+describe('runCredCli against the desktop credential server (D210–D212)', () => {
+  type Seen = { auth: string | undefined; body: unknown };
+  let server: ReturnType<typeof createServer> | null = null;
+  afterEach(async () => {
+    await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+    server = null;
+  });
+
+  async function desktop(reply: (seen: Seen) => { status: number; body?: unknown }) {
+    const sock = join(mkdtempSync(join(tmpdir(), 'credcli-desk-')), 'cred.sock');
+    const seen: Seen[] = [];
+    server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        const s = { auth: req.headers.authorization, body: JSON.parse(raw) };
+        seen.push(s);
+        const r = reply(s);
+        res.writeHead(r.status, { 'content-type': 'application/json' }).end(r.body === undefined ? '' : JSON.stringify(r.body));
+      });
+    });
+    await new Promise<void>((r) => server!.listen(sock, () => r()));
+    return { sock, seen };
+  }
+
+  function io(env: NodeJS.ProcessEnv, stdin = '') {
+    const out: string[] = [];
+    const err: string[] = [];
+    const execs: { env: NodeJS.ProcessEnv }[] = [];
+    const o: CredIo = {
+      env: { FLEET_GH_REAL: realGh, ...env },
+      stdin: async () => stdin, out: (s) => out.push(s), err: (s) => err.push(s), stdoutIsTty: false,
+      cwdRemotes: () => [],
+      exec: async (_f, _a, e) => (execs.push({ env: e }), 0)
+    };
+    return { o, out, err, execs };
+  }
+
+  const ok = () => ({ status: 200, body: { token: 'ghu_sentinel', expiresAt: '2026-12-24T08:00:00.000Z' } });
+  const tokenFile = (contents: string) => {
+    const p = join(mkdtempSync(join(tmpdir(), 'credcli-tok-')), 'token');
+    writeFileSync(p, contents);
+    return p;
+  };
+
+  it('sends FLEET_HOST_CRED_TOKEN_FILE as a bearer', async () => {
+    const { sock, seen } = await desktop(ok);
+    const a = io({ FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_TOKEN_FILE: tokenFile('mcp-tok\n') }, 'protocol=https\nhost=github.com\npath=acme/a.git\n\n');
+    expect(await runCredCli(['git-credential', 'get'], a.o)).toBe(0);
+    expect(a.out.join('')).toBe('username=x-access-token\npassword=ghu_sentinel\n');
+    expect(seen).toEqual([{ auth: 'Bearer mcp-tok', body: { owner: 'acme', repositories: ['a'] } }]);
+  });
+
+  it('asks nothing when the token file is unreadable', async () => {
+    const { sock, seen } = await desktop(ok);
+    const a = io({ FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_TOKEN_FILE: '/nonexistent/token' }, 'protocol=https\nhost=github.com\npath=acme/a\n');
+    expect(await runCredCli(['git-credential', 'get'], a.o)).toBe(0);
+    expect([a.out, a.err, seen]).toEqual([[], [], []]);
+    const g = io({ FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_TOKEN_FILE: '/nonexistent/token' });
+    await runCredCli(['gh', '--', 'pr', 'list', '-R', 'acme/a'], g.o);
+    expect(g.err.join('')).toBe('fleet-host-cred: FLEET_HOST_CRED_TOKEN_FILE is unreadable\n');
+    expect(g.execs[0].env.GH_TOKEN).toBeUndefined();
+    expect(seen).toEqual([]);
+  });
+
+  it('FLEET_HOST_CRED_UNSCOPED asks for gh calls with no resolvable repo', async () => {
+    const { sock, seen } = await desktop(ok);
+    const a = io({ FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_UNSCOPED: '1' });
+    await runCredCli(['gh', '--', 'search', 'prs'], a.o);
+    expect(a.execs[0].env.GH_TOKEN).toBe('ghu_sentinel');
+    expect(seen.map((s) => s.body)).toEqual([{}]);
+    const b = io({ FLEET_HOST_CRED_SOCKET: sock });
+    await runCredCli(['gh', '--', 'search', 'prs'], b.o);
+    expect(b.execs[0].env.GH_TOKEN).toBeUndefined();
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a 204 means no token, silently', async () => {
+    const { sock } = await desktop(() => ({ status: 204 }));
+    const g = io({ FLEET_HOST_CRED_SOCKET: sock }, 'protocol=https\nhost=github.com\npath=acme/a\n');
+    expect(await runCredCli(['git-credential', 'get'], g.o)).toBe(0);
+    expect([g.out, g.err]).toEqual([[], []]);
+    const h = io({ FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_UNSCOPED: '1' });
+    await runCredCli(['gh', '--', 'pr', 'list', '-R', 'acme/a'], h.o);
+    expect(h.err).toEqual([]);
+    expect(h.execs[0].env.GH_TOKEN).toBeUndefined();
+  });
+
+  it('an explicit GITHUB_TOKEN wins in gh and asks nothing', async () => {
+    const { sock, seen } = await desktop(ok);
+    const a = io({ FLEET_HOST_CRED_SOCKET: sock, FLEET_HOST_CRED_UNSCOPED: '1', GITHUB_TOKEN: 'mine' });
+    await runCredCli(['gh', '--', 'pr', 'list', '-R', 'acme/a'], a.o);
+    expect(a.execs[0].env.GH_TOKEN).toBeUndefined();
+    expect(a.execs[0].env.GITHUB_TOKEN).toBe('mine');
+    expect(seen).toEqual([]);
+  });
+
+  it("a refusal names the server's reason in one line", async () => {
+    const { sock } = await desktop(() => ({ status: 403, body: { error: 'GitHub sign-in: not signed in' } }));
+    const a = io({ FLEET_HOST_CRED_SOCKET: sock });
+    await runCredCli(['gh', '--', 'pr', 'list', '-R', 'acme/a'], a.o);
+    expect(a.err.join('')).toBe('fleet-host-cred: 403: GitHub sign-in: not signed in\n');
+  });
+});
+
 describe('findRealGh', () => {
   it('takes FLEET_GH_REAL, else the first executable gh on PATH that is not the shim', () => {
     const root = mkdtempSync(join(tmpdir(), 'credcli-path-'));
