@@ -307,6 +307,9 @@ export class DockerProxy {
           return;
         }
         res.writeHead(status, o.headers ? o.headers(upRes.headers) : upRes.headers);
+        // Streaming replies (wait, events, logs -f) can hold their body indefinitely, and the
+        // client blocks on these headers: docker run waits for /wait's before it starts the container.
+        res.flushHeaders();
         if (o.tap) {
           // The response ends only after tap's work settles, so a client never sees its build before it's recorded.
           const pending: Promise<unknown>[] = [];

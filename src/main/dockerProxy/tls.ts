@@ -45,6 +45,8 @@ export class DockerTlsListener {
       requestCert: true,
       rejectUnauthorized: true,
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+      // As http.Server's own sockets: the CLI half-closes a hijacked attach (no stdin) and still reads its output.
+      allowHalfOpen: true,
       minVersion: 'TLSv1.2'
     });
     server.on('secureConnection', (socket) => this.accept(socket));

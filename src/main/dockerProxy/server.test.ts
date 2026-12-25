@@ -44,6 +44,7 @@ type Seen = { method: string; url: string; body: string };
 let seen: Seen[] = [];
 let ownedCount = 0;
 let overlapSubnet = '';
+let releaseWait: (() => void) | null = null;
 
 function daemon(): http.Server {
   const srv = http.createServer((req, res) => {
@@ -64,6 +65,13 @@ function daemon(): http.Server {
         return json(200, f.includes('claude-fleet.owner') ? Array.from({ length: ownedCount }, (_, i) => ({ Id: `c${i}` })) : []);
       }
       if (path === '/containers/create') return json(201, { Id: 'new1', Warnings: null });
+      if (path === '/containers/mine1-id/wait') {
+        // Like the daemon: headers now, the body when the container exits.
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.flushHeaders();
+        releaseWait = () => res.end('{"StatusCode":0}');
+        return;
+      }
       if ((m = path.match(/^\/containers\/([^/]+)\/json$/))) return containers[m[1]] ? json(200, containers[m[1]]) : json(404, { message: 'No such container' });
       if ((m = path.match(/^\/exec\/([^/]+)\/json$/))) return execs[m[1]] ? json(200, { ContainerID: execs[m[1]] }) : json(404, { message: 'no exec' });
       if (path === '/networks' && req.method === 'GET') return json(200, [{ IPAM: { Config: [{ Subnet: '172.29.0.0/24' }] } }]);
@@ -100,6 +108,8 @@ function daemon(): http.Server {
     seen.push({ method: req.method ?? '', url: req.url ?? '', body: '' });
     socket.write('HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
     socket.on('data', (d) => socket.write(d));
+    // Output that arrives after the client half-closed, as a container's does after docker run closes stdin.
+    socket.on('end', () => socket.end('bye'));
   });
   return srv;
 }
@@ -274,6 +284,20 @@ describe('DockerProxy', () => {
     expect(seen).toEqual([]);
   });
 
+  it('sends response headers before the body (docker run waits for /wait headers before start)', async () => {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ socketPath: proxySock, method: 'POST', path: '/v1.47/containers/mine1/wait?condition=next-exit' }, (res) => {
+        resolve(res.statusCode ?? 0);
+        res.resume();
+      });
+      req.on('error', reject);
+      req.end();
+      setTimeout(() => reject(new Error('no headers before the body')), 2000);
+    });
+    expect(status).toBe(200);
+    releaseWait?.();
+  });
+
   it('advertises the classic builder on _ping', async () => {
     const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
       const req = http.request({ socketPath: proxySock, method: 'GET', path: '/_ping' }, resolve);
@@ -379,6 +403,21 @@ describe('DockerProxy over the mTLS transport', () => {
       req.end();
     });
     expect(res.status).toBe(403);
+  });
+
+  it('keeps a hijacked stream readable after the client half-closes', async () => {
+    const out = await new Promise<string>((resolve, reject) => {
+      const s = connect();
+      s.on('secureConnect', () => s.write('POST /v1.47/containers/mine1/attach?stream=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n'));
+      let buf = '';
+      s.on('data', (d) => {
+        buf += d.toString('utf8');
+        if (buf.includes('101 UPGRADED') && !s.writableEnded) s.end();
+      });
+      s.on('error', reject);
+      s.on('close', () => resolve(buf));
+    });
+    expect(out).toContain('bye');
   });
 
   it('relays a hijacked exec stream', async () => {

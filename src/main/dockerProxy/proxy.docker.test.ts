@@ -179,7 +179,8 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
       const ctx = join(dir, 'tls-ctx');
       mkdirSync(ctx, { recursive: true });
       writeFileSync(join(ctx, 'Dockerfile'), `FROM ${IMAGE}\nRUN echo tls > /tls\n`);
-      const run = async (args: string[]) => (await promisify(execFile)('docker', args, { cwd: ctx, env, timeout: 120_000 })).stdout;
+      // Per-command timeout, so a hang names its command instead of timing out the whole test.
+      const run = async (args: string[]) => (await promisify(execFile)('docker', args, { cwd: ctx, env, timeout: 60_000 })).stdout;
 
       expect(await run(['run', '--rm', IMAGE, 'echo', 'over-tls'])).toContain('over-tls');
       const tag = `it-${WS.toLowerCase()}-tls:1`;
