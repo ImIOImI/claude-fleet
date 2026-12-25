@@ -4,7 +4,8 @@
 
 import net from 'node:net';
 
-export const OWNER_LABEL = 'claude-fleet.owner';
+import { OWNER_LABEL } from '../workspaceNetwork.js';
+export { OWNER_LABEL };
 
 export interface NetworkFact {
   id: string;

@@ -49,7 +49,7 @@ import { writeGithubShim } from './github/filesWriter.js';
 import type { GithubAccess } from '../preload/githubTokenTypes.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
 import { BrokerClient, brokerPtyStream, BROWSER_TOO_OLD, FEATURE_DIAL_HOST, FEATURE_SHELL, SHELL_TOO_OLD } from './broker.js';
-import { OWNER_LABEL, type AttachmentFact, type NetworkFact } from './browser/dialScope.js';
+import type { AttachmentFact, NetworkFact } from './browser/dialScope.js';
 import { randomUUID } from 'node:crypto';
 import { recordBrokerSessionMapping, recordUsageEvent } from './db.js';
 import { autoResumeOf } from './autoResume.js';
