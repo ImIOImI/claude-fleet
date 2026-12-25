@@ -39,6 +39,7 @@ const execs: Record<string, string> = { 'e-mine': 'mine1-id', 'e-theirs': 'their
 type Seen = { method: string; url: string; body: string };
 let seen: Seen[] = [];
 let ownedCount = 0;
+let overlapSubnet = '';
 
 function daemon(): http.Server {
   const srv = http.createServer((req, res) => {
@@ -61,6 +62,17 @@ function daemon(): http.Server {
       if (path === '/containers/create') return json(201, { Id: 'new1', Warnings: null });
       if ((m = path.match(/^\/containers\/([^/]+)\/json$/))) return containers[m[1]] ? json(200, containers[m[1]]) : json(404, { message: 'No such container' });
       if ((m = path.match(/^\/exec\/([^/]+)\/json$/))) return execs[m[1]] ? json(200, { ContainerID: execs[m[1]] }) : json(404, { message: 'no exec' });
+      if (path === '/networks' && req.method === 'GET') return json(200, [{ IPAM: { Config: [{ Subnet: '172.29.0.0/24' }] } }]);
+      if (path === '/networks/create') {
+        const b = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (b.IPAM?.Config?.[0]?.Subnet === overlapSubnet) return json(403, { message: 'Pool overlaps with other one on this address space' });
+        return json(201, { Id: 'net-new' });
+      }
+      if (path === '/images/json') {
+        const f = JSON.parse(new URL(url, 'http://x').searchParams.get('filters') ?? '{}');
+        const repo = f.reference?.[0];
+        return json(200, repo === 'theirs/app' ? [{ Id: IMG_OTHER }] : repo === 'app' ? [{ Id: IMG_MINE }] : []);
+      }
       if ((m = path.match(/^\/networks\/([^/]+)\/connect$/))) return json(200, {});
       if ((m = path.match(/^\/networks\/([^/]+)$/)) && req.method === 'GET') {
         return networks[m[1]] ? json(200, networks[m[1]]) : json(404, { message: 'No such network' });
@@ -147,7 +159,14 @@ beforeAll(async () => {
   await new Promise<void>((r) => upstream.listen(upstreamSock, r));
   store = new ImageStore(join(dir, 'state', 'images.json'));
   await store.add(IMG_MINE, 'pull');
-  proxy = new DockerProxy({ workspaceId: WS, upstreamSocket: upstreamSock, images: store, workspaceContainer: `cf-${WS}` });
+  proxy = new DockerProxy({
+    workspaceId: WS,
+    upstreamSocket: upstreamSock,
+    images: store,
+    workspaceContainer: `cf-${WS}`,
+    protectedRepos: async () => new Set(['ghcr.io/acme/devbox']),
+    ownedElsewhere: async (id) => id === IMG_OTHER
+  });
   await proxy.listen(proxySock);
 });
 
@@ -239,6 +258,46 @@ describe('DockerProxy', () => {
     expect((await call('POST', '/images/app:1/tag?repo=shared&tag=1')).status).toBe(403);
     expect((await call('POST', '/images/app:1/tag?repo=ghcr.io/imioimi/claude-fleet/runner&tag=latest')).status).toBe(400);
     expect((await call('POST', '/images/app:1/tag?repo=app&tag=2')).status).toBe(200);
+  });
+
+  it('refuses BuildKit endpoints with the classic-builder hint, plain and hijacked', async () => {
+    const r = await call('POST', '/v1.47/session');
+    expect(r.status).toBe(403);
+    expect(r.json.message).toBe(
+      "claude-fleet: BuildKit builds aren't available from a workspace yet; DOCKER_BUILDKIT=0 is set so docker build uses the classic builder"
+    );
+    expect(await hijack('/v1.47/grpc')).toMatch(/^HTTP\/1\.1 403[\s\S]*DOCKER_BUILDKIT=0/);
+    expect(seen).toEqual([]);
+  });
+
+  it('advertises the classic builder on _ping', async () => {
+    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const req = http.request({ socketPath: proxySock, method: 'GET', path: '/_ping' }, resolve);
+      req.on('error', reject);
+      req.end();
+    });
+    res.resume();
+    expect(res.headers['builder-version']).toBe('1');
+  });
+
+  it('refuses writing names of protected or foreign repositories', async () => {
+    expect((await call('POST', '/build?t=ghcr.io/acme/devbox:latest')).status).toBe(400);
+    expect((await call('POST', '/build?t=ghcr.io/imioimi/claude-fleet/runner-devops:latest')).status).toBe(400);
+    expect((await call('POST', '/images/app:1/tag?repo=ghcr.io/acme/devbox&tag=x')).status).toBe(400);
+    const foreign = await call('POST', '/images/app:1/tag?repo=theirs/app&tag=new');
+    expect(foreign.status).toBe(403);
+    expect(foreign.json.message).toMatch(/another workspace/);
+  });
+
+  it('gives compose networks a fleet-pool subnet, retrying on overlap, and keeps custom IPAM refused', async () => {
+    overlapSubnet = '172.29.1.0/24';
+    const r = await call('POST', '/v1.47/networks/create', { Name: 'proj_default', Driver: 'bridge', IPAM: { Driver: 'default', Config: [] } });
+    expect(r.status).toBe(201);
+    const creates = seen.filter((x) => x.url === '/v1.47/networks/create').map((x) => JSON.parse(x.body));
+    expect(creates.map((b) => b.IPAM.Config[0].Subnet)).toEqual(['172.29.1.0/24', '172.29.2.0/24']);
+    expect(creates[1].Labels).toEqual(OWN);
+    overlapSubnet = '';
+    expect((await call('POST', '/networks/create', { Name: 'x', IPAM: { Config: [{ Subnet: '10.0.0.0/8' }] } })).status).toBe(400);
   });
 
   it('records a built image id and refuses host-network builds', async () => {

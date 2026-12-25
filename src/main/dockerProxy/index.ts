@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { app } from 'electron';
 import { logError } from '../errorLog.js';
 import { assertValidWorkspaceId, workspaceStateDir } from '../paths.js';
+import { listImages } from '../imageLibrary.js';
+import { listWorkspaceManifests } from '../workspaces.js';
 import { ImageStore } from './images.js';
+import { repoOf } from './policy.js';
 import { DockerProxy } from './server.js';
 
 export const CONTAINER_DOCKER_DIR = '/run/fleet-docker';
@@ -39,6 +42,20 @@ export function imageStoreFor(id: string): ImageStore {
   return s;
 }
 
+/** Repositories some workspace runs from: every manifest's image and the image library. */
+export async function protectedRepos(): Promise<ReadonlySet<string>> {
+  const [manifests, library] = await Promise.all([listWorkspaceManifests(), listImages().catch(() => [])]);
+  const refs = [...manifests.map((m) => m.image?.trim()).filter((r): r is string => !!r), ...library.map((e) => e.ref)];
+  return new Set(refs.map(repoOf));
+}
+
+async function ownedByOtherWorkspace(self: string, imageId: string): Promise<boolean> {
+  for (const m of await listWorkspaceManifests()) {
+    if (m.id !== self && m.kind === 'container' && (await imageStoreFor(m.id).has(imageId))) return true;
+  }
+  return false;
+}
+
 /** The host daemon socket the proxy forwards to; null when the daemon isn't on a Unix socket. */
 export function upstreamDockerSocket(env: NodeJS.ProcessEnv = process.env): string | null {
   const host = env.DOCKER_HOST;
@@ -66,6 +83,8 @@ export async function ensureDockerProxy(id: string): Promise<void> {
     upstreamSocket: upstream,
     images: imageStoreFor(id),
     workspaceContainer: `cf-${id}`,
+    protectedRepos,
+    ownedElsewhere: (imageId) => ownedByOtherWorkspace(id, imageId),
     onError: (message) => logError({ source: 'main', level: 'warn', type: 'docker-proxy', message, workspaceId: id })
   });
   proxies.set(id, proxy);

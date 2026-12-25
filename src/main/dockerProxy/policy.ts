@@ -82,7 +82,7 @@ export function routeRequest(method: string, rawPath: string): Route {
   if (p === '/info' && m === 'GET') return { kind: 'info' };
   if (p === '/events' && m === 'GET') return { kind: 'events' };
   if (p === '/auth' && m === 'POST') return { kind: 'auth' };
-  if ((p === '/session' || p === '/grpc') && m === 'POST') return { kind: 'buildkit' };
+  if (p === '/session' || p === '/grpc') return { kind: 'buildkit' };
   if (p === '/build' && m === 'POST') return { kind: 'imageBuild' };
 
   if (p === '/images/json' && m === 'GET') return { kind: 'imageList' };
@@ -129,6 +129,9 @@ export function routeRequest(method: string, rawPath: string): Route {
   return denied;
 }
 
+export const BUILDKIT_REFUSED =
+  "BuildKit builds aren't available from a workspace yet; DOCKER_BUILDKIT=0 is set so docker build uses the classic builder";
+
 export function deniedEndpoint(endpoint: string): Refusal {
   return refuse(403, `${endpoint} is not available from a workspace`);
 }
@@ -166,7 +169,31 @@ function containerRef(mode: unknown): string | null {
 }
 
 export function isRunnerImageRef(ref: string): boolean {
-  return ref.toLowerCase().startsWith(RUNNER_REPO_PREFIX);
+  return ref.toLowerCase().startsWith(RUNNER_REPO_PREFIX) || /(^|\/)claude-fleet\//.test(repoOf(ref));
+}
+
+/** Canonical repository of an image ref (tag and digest dropped, Docker Hub names expanded, lowercased). */
+export function repoOf(ref: string): string {
+  let r = ref.trim().toLowerCase();
+  const at = r.indexOf('@');
+  if (at >= 0) r = r.slice(0, at);
+  const colon = r.lastIndexOf(':');
+  if (colon > r.lastIndexOf('/')) r = r.slice(0, colon);
+  const first = r.split('/')[0];
+  const hasRegistry = r.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost');
+  if (hasRegistry) return r.startsWith('index.docker.io/') ? `docker.io/${r.slice('index.docker.io/'.length)}` : r;
+  return r.includes('/') ? `docker.io/${r}` : `docker.io/library/${r}`;
+}
+
+/**
+ * A name the workspace would write locally (build `t`, tag). Refused when its repository is
+ * a claude-fleet image or one the app may run (`protectedRepos`: manifest images and the image
+ * library, as `repoOf` values), because a later create or resume can fall back to the local copy.
+ */
+export function checkWriteTarget(ref: string, protectedRepos: ReadonlySet<string>): Refusal | null {
+  if (isRunnerImageRef(ref)) return refuse(400, `${ref} is a claude-fleet runner image`);
+  if (protectedRepos.has(repoOf(ref))) return refuse(400, `${ref} is an image a workspace runs from; pick another name`);
+  return null;
 }
 
 // ── containers ─────────────────────────────────────────────────────────────
@@ -449,8 +476,6 @@ export function checkBuildQuery(q: URLSearchParams): Decision<{ tags: string[] }
   if (q.get('cgroupparent')) return deniedField('build cgroupparent');
   if (q.get('isolation') && q.get('isolation') !== 'default') return deniedField('build isolation');
   const tags = q.getAll('t').filter((t) => t !== '');
-  const runner = tags.find(isRunnerImageRef);
-  if (runner) return refuse(400, `${runner} is a claude-fleet runner image`);
   return { ok: true, tags };
 }
 
@@ -467,7 +492,6 @@ export function tagTarget(q: URLSearchParams): Decision<{ ref: string }> {
   const repo = q.get('repo') ?? '';
   if (!repo) return refuse(400, 'repo is required');
   const ref = q.get('tag') ? `${repo}:${q.get('tag')}` : repo;
-  if (isRunnerImageRef(ref)) return refuse(400, `${ref} is a claude-fleet runner image`);
   return { ok: true, ref };
 }
 

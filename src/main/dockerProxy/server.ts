@@ -4,10 +4,12 @@
 import http from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
-import { OWNER_LABEL, workspaceNetworkName } from '../workspaceNetwork.js';
+import { OWNER_LABEL, createWithFleetSubnet, isPoolOverlap, workspaceNetworkName, type NetworkSummary } from '../workspaceNetwork.js';
 import { builtImageIds, type ImageStore } from './images.js';
 import {
+  BUILDKIT_REFUSED,
   MAX_OWNED_CONTAINERS,
+  checkWriteTarget,
   checkBuildQuery,
   checkContainerCreate,
   checkContainerName,
@@ -40,6 +42,10 @@ export interface DockerProxyOpts {
   images: ImageStore;
   /** Name of the workspace's own container, connected to owned networks its containers join. */
   workspaceContainer: string;
+  /** `repoOf` values a workspace runs from (manifest images, image library); never locally writable. */
+  protectedRepos?: () => Promise<ReadonlySet<string>>;
+  /** Whether another workspace's proxy built or pulled this image id. */
+  ownedElsewhere?: (imageId: string) => Promise<boolean>;
   onError?: (message: string) => void;
 }
 
@@ -53,6 +59,15 @@ type ObjectKind = 'container' | 'network' | 'volume';
 /** `url` with its first `/<kind>s/<ref>` segment replaced by the resolved id. */
 export function pinObject(url: URL, kind: ObjectKind, id: string): string {
   return url.pathname.replace(new RegExp(`/${kind}s/[^/]+`), `/${kind}s/${encodeURIComponent(id)}`) + url.search;
+}
+
+/** `ref` without its tag or digest, as the client wrote it. */
+function repoName(ref: string): string {
+  let r = ref.trim();
+  const at = r.indexOf('@');
+  if (at >= 0) r = r.slice(0, at);
+  const colon = r.lastIndexOf(':');
+  return colon > r.lastIndexOf('/') ? r.slice(0, colon) : r;
 }
 
 class Refused extends Error {
@@ -210,9 +225,19 @@ export class DockerProxy {
     return j?.Id ? { id: j.Id, tags: j.RepoTags ?? [] } : null;
   }
 
-  /** A tag may point at a new image only if it is free or already this workspace's. */
+  /**
+   * A locally written name (build `t`, tag): not a protected repository, not a repository holding
+   * another workspace's images, and the exact tag free or already this workspace's.
+   */
   private async requireTagAvailable(ref: string): Promise<void> {
-    if (isRunnerImageRef(ref)) throw new Refused(refuse(400, `${ref} is a claude-fleet runner image`));
+    const bad = checkWriteTarget(ref, (await this.opts.protectedRepos?.()) ?? new Set());
+    if (bad) throw new Refused(bad);
+    const filters = JSON.stringify({ reference: [repoName(ref)] });
+    const same = await this.upstreamJson('GET', `/images/json?filters=${encodeURIComponent(filters)}`);
+    for (const img of Array.isArray(same.json) ? (same.json as { Id?: string }[]) : []) {
+      if (!img.Id || (await this.opts.images.has(img.Id))) continue;
+      if (await this.opts.ownedElsewhere?.(img.Id)) throw new Refused(refuse(403, `${ref} is a repository another workspace writes to`));
+    }
     const cur = await this.imageId(ref);
     if (cur && !(await this.opts.images.has(cur.id))) {
       throw new Refused(refuse(403, `${ref} names an image this workspace didn't build or pull`));
@@ -239,7 +264,13 @@ export class DockerProxy {
     req: http.IncomingMessage,
     res: http.ServerResponse,
     path: string,
-    o: { body?: Buffer; transform?: (status: number, body: Buffer) => Buffer; tap?: (chunk: Buffer) => void; done?: (status: number) => void } = {}
+    o: {
+      body?: Buffer;
+      transform?: (status: number, body: Buffer) => Buffer;
+      headers?: (h: http.IncomingHttpHeaders) => http.IncomingHttpHeaders;
+      tap?: (chunk: Buffer) => void;
+      done?: (status: number) => void;
+    } = {}
   ): void {
     const up = http.request(
       { socketPath: this.opts.upstreamSocket, method: req.method, path, headers: forwardHeaders(req, o.body?.length) },
@@ -264,7 +295,7 @@ export class DockerProxy {
           });
           return;
         }
-        res.writeHead(status, upRes.headers);
+        res.writeHead(status, o.headers ? o.headers(upRes.headers) : upRes.headers);
         if (o.tap) upRes.on('data', o.tap);
         upRes.on('end', () => o.done?.(status));
         upRes.pipe(res);
@@ -312,12 +343,15 @@ export class DockerProxy {
     switch (route.kind) {
       case 'denied':
         throw new Refused(deniedEndpoint(route.endpoint));
+      case 'buildkit':
+        throw new Refused(refuse(403, BUILDKIT_REFUSED));
       case 'ping':
+        // Builder-Version 1 makes a CLI without DOCKER_BUILDKIT default to the classic builder.
+        return this.forward(req, res, req.url ?? pathname, { headers: (h) => ({ ...h, 'builder-version': '1' }) });
       case 'version':
       case 'auth':
       case 'imageList':
       case 'imageRead':
-      case 'buildkit':
         return fwd();
       case 'info':
         return this.forward(req, res, req.url ?? pathname, {
@@ -428,7 +462,35 @@ export class DockerProxy {
 
       case 'networkCreate': {
         const { body } = ensure(checkNetworkCreate(await json(), this.ctx));
-        return this.forward(req, res, req.url ?? pathname, { body: Buffer.from(JSON.stringify(body)) });
+        const reply = await createWithFleetSubnet(
+          async () => {
+            const r = await this.upstreamJson('GET', '/networks');
+            return Array.isArray(r.json) ? (r.json as NetworkSummary[]) : [];
+          },
+          async (subnet) => {
+            const r = await this.upstream('POST', pathname, {
+              ...body,
+              ...(subnet ? { IPAM: { Driver: 'default', Config: [{ Subnet: subnet }] } } : {})
+            });
+            if (r.status >= 400) {
+              let parsed: unknown = null;
+              try {
+                parsed = JSON.parse(r.body.toString('utf8'));
+              } catch {
+                /* non-JSON */
+              }
+              const err = { statusCode: r.status, json: parsed, reply: r };
+              if (isPoolOverlap(err)) throw err;
+            }
+            return r;
+          }
+        ).catch((e: { reply?: UpstreamReply }) => {
+          if (e?.reply) return e.reply;
+          throw e;
+        });
+        res.writeHead(reply.status, { 'Content-Type': 'application/json', 'Content-Length': reply.body.length });
+        res.end(reply.body);
+        return;
       }
       case 'network': {
         const id = await this.requireOwned('network', route.id);
@@ -482,7 +544,8 @@ export class DockerProxy {
       const route = routeRequest(req.method ?? 'GET', url.pathname);
       if (route.kind === 'container' && route.action === 'attach') target = pinObject(url, 'container', await this.requireOwned('container', route.id));
       else if (route.kind === 'exec' && route.action === 'start') await this.requireOwnedExec(route.id);
-      else if (route.kind !== 'buildkit') {
+      else if (route.kind === 'buildkit') throw new Refused(refuse(403, BUILDKIT_REFUSED));
+      else {
         throw new Refused(route.kind === 'denied' ? deniedEndpoint(route.endpoint) : refuse(403, `${req.method} ${url.pathname} can't be hijacked`));
       }
     } catch (e) {

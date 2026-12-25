@@ -15,6 +15,9 @@ import {
   scopedFilters,
   scrubInfo,
   tagTarget,
+  checkWriteTarget,
+  isRunnerImageRef,
+  repoOf,
   type Ownership,
   type Resolver
 } from './policy';
@@ -51,6 +54,7 @@ describe('routeRequest', () => {
     ['DELETE', '/images/alpine:3', 'imageRemove'],
     ['POST', '/session', 'buildkit'],
     ['POST', '/grpc', 'buildkit'],
+    ['GET', '/v1.47/grpc', 'buildkit'],
     ['POST', '/v1.47/containers/create', 'containerCreate'],
     ['GET', '/containers/json', 'containerList'],
     ['POST', '/containers/abc/start', 'container'],
@@ -280,14 +284,12 @@ describe('images and build', () => {
     expect(checkBuildQuery(q('networkmode=container:abc')).ok).toBe(false);
     expect(checkBuildQuery(q('remote=http://127.0.0.1:8080/ctx.tar')).ok).toBe(false);
     expect(checkBuildQuery(q('cgroupparent=/')).ok).toBe(false);
-    expect(checkBuildQuery(q('t=ghcr.io/imioimi/claude-fleet/runner:latest')).ok).toBe(false);
     expect(checkBuildQuery(q('t=app:1&t=app:latest&version=2&networkmode=default'))).toEqual({ ok: true, tags: ['app:1', 'app:latest'] });
   });
 
   it('refuses image import and runner re-tags', () => {
     expect(checkPullQuery(q('fromSrc=http://169.254.169.254/')).ok).toBe(false);
     expect(checkPullQuery(q('fromImage=alpine&tag=3'))).toEqual({ ok: true, ref: 'alpine:3' });
-    expect(tagTarget(q('repo=ghcr.io/imioimi/claude-fleet/runner&tag=latest')).ok).toBe(false);
     expect(tagTarget(q('repo=me/app&tag=1'))).toEqual({ ok: true, ref: 'me/app:1' });
   });
 });
@@ -304,5 +306,37 @@ describe('scoping', () => {
   it('scrubs host paths and swarm fields from info', () => {
     const out = scrubInfo({ DockerRootDir: '/var/lib/docker', Swarm: { NodeID: 'x' }, Name: 'host', OSType: 'linux', ServerVersion: '28' });
     expect(out).toEqual({ OSType: 'linux', ServerVersion: '28' });
+  });
+});
+
+describe('locally written image names (tag poisoning)', () => {
+  const protectedRepos = new Set(['ghcr.io/acme/devbox', 'docker.io/library/node', 'docker.io/me/tooling']);
+
+  it('normalises repositories', () => {
+    expect(repoOf('alpine')).toBe('docker.io/library/alpine');
+    expect(repoOf('alpine:3.20')).toBe('docker.io/library/alpine');
+    expect(repoOf('Me/App:1')).toBe('docker.io/me/app');
+    expect(repoOf('index.docker.io/me/app')).toBe('docker.io/me/app');
+    expect(repoOf('localhost:5000/app:dev')).toBe('localhost:5000/app');
+    expect(repoOf(`ghcr.io/a/b@sha256:${'a'.repeat(64)}`)).toBe('ghcr.io/a/b');
+  });
+
+  it.each([
+    ['the runner image', 'ghcr.io/imioimi/claude-fleet/runner:latest', /runner image/],
+    ['a runner image not pulled yet', 'ghcr.io/imioimi/claude-fleet/runner-devops:latest', /runner image/],
+    ['any */claude-fleet/* repository', 'registry.example.com/team/claude-fleet/custom:1', /runner image/],
+    ['another tag of a manifest image', 'ghcr.io/acme/devbox:poisoned', /a workspace runs from/],
+    ['a Docker Hub short name of a library image', 'node:22', /a workspace runs from/],
+    ['an image-library repository', 'me/tooling:latest', /a workspace runs from/]
+  ])('refuses %s', (_n, ref, message) => {
+    const r = checkWriteTarget(ref, protectedRepos);
+    expect(r?.status).toBe(400);
+    expect(r?.message).toMatch(message);
+  });
+
+  it('allows an unrelated name', () => {
+    expect(checkWriteTarget('app:1', protectedRepos)).toBeNull();
+    expect(checkWriteTarget('ghcr.io/acme/devbox-app:1', protectedRepos)).toBeNull();
+    expect(isRunnerImageRef('docker.io/library/alpine')).toBe(false);
   });
 });

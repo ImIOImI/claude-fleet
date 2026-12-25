@@ -717,6 +717,8 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     await mkdir(dir, { recursive: true });
     binds.push(`${dir}:${CONTAINER_DOCKER_DIR}:rw`);
     envArr.push(`DOCKER_HOST=${CONTAINER_DOCKER_HOST}`);
+    // The proxy refuses BuildKit's /grpc and /session; this keeps docker build and compose on classic /build.
+    envArr.push('DOCKER_BUILDKIT=0');
   }
 
   // The dir, not the file: an app update replaces the file (new inode).
