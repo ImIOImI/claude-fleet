@@ -37,7 +37,7 @@
 //	  RESIZE     C→S  [u32 ch][u16 cols][u16 rows]             window resize
 //
 //	Port forward (JSON):
-//	  DIAL       C→S  {"channel":N,"port":P}                   open TCP conn to 127.0.0.1:P, bind to channel
+//	  DIAL       C→S  {"channel":N,"port":P,"host"?,"allow"?,"deny"?}  open TCP conn to 127.0.0.1:P (or policy-checked host:P), bind to channel
 //	  DIALED     S→C  {"channel":N,"ok":true,"error":"..."}    dial succeeded or failed
 //	  LISTPORTS  C→S  {}                                       enumerate listening TCP ports
 //	  PORTS      S→C  {"ports":[{port,pid?,cmdline?,session?},...]}  listening ports + best-effort owners + owning session
@@ -222,6 +222,8 @@ type ResultResponse struct {
 const (
 	FeatureScript = "script"
 	FeatureShell  = "shell"
+	// FeatureDialHost: DIAL accepts host/allow/deny.
+	FeatureDialHost = "dial-host"
 )
 
 type CreateResponse struct {
@@ -273,9 +275,16 @@ type SessionsResponse struct {
 // inside the container and bind it to Channel. The byte relay then reuses
 // INPUT (host→conn) and OUTPUT (conn→host) on that channel; CLOSE/ENDED
 // tear it down — exactly like a PTY channel.
+//
+// With Host set, the broker resolves it once inside the container and dials
+// the resolved IP only if dialpolicy allows it: loopback, inside an Allow
+// CIDR, or public — never Deny, the default gateway or host.docker.internal.
 type DialRequest struct {
-	Channel uint32 `json:"channel"`
-	Port    uint16 `json:"port"`
+	Channel uint32   `json:"channel"`
+	Port    uint16   `json:"port"`
+	Host    string   `json:"host,omitempty"`
+	Allow   []string `json:"allow,omitempty"`
+	Deny    []string `json:"deny,omitempty"`
 }
 
 type DialResponse struct {

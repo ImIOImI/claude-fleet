@@ -17,13 +17,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/ImIOImI/claude-fleet/broker/internal/dialpolicy"
 	"github.com/ImIOImI/claude-fleet/broker/internal/drain"
 	"github.com/ImIOImI/claude-fleet/broker/internal/notify"
 	"github.com/ImIOImI/claude-fleet/broker/internal/portscan"
@@ -49,6 +52,40 @@ type Server struct {
 	Instance string
 	// ProcRoot is where a DRAIN caller's ancestry is read; "" is /proc.
 	ProcRoot string
+	// DialEnv resolves DIAL {host}; nil is the container's resolver and routes.
+	DialEnv dialpolicy.Env
+}
+
+// dialAddr is 127.0.0.1:<port> without host; with host, the one resolved
+// address dialpolicy allows (dialed by IP, so no second lookup).
+func (s *Server) dialAddr(req proto.DialRequest) (string, error) {
+	port := strconv.Itoa(int(req.Port))
+	if req.Host == "" {
+		return net.JoinHostPort("127.0.0.1", port), nil
+	}
+	allow, err := dialpolicy.ParseAllow(req.Allow)
+	if err != nil {
+		return "", err
+	}
+	deny := make([]netip.Addr, 0, len(req.Deny))
+	for _, d := range req.Deny {
+		a, err := netip.ParseAddr(d)
+		if err != nil {
+			return "", fmt.Errorf("bad deny address %q", d)
+		}
+		deny = append(deny, a)
+	}
+	env := s.DialEnv
+	if env == nil {
+		env = dialpolicy.System{Lookup: net.DefaultResolver.LookupNetIP}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, err := dialpolicy.Resolve(ctx, env, req.Host, allow, deny)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(a.String(), port), nil
 }
 
 const ErrDraining = "draining: the workspace is restarting"
@@ -71,7 +108,7 @@ func (s *Server) stateNotice() proto.StateNotice {
 	} else {
 		st = drain.State{Instance: s.Instance, Phase: drain.PhaseServing, Sessions: s.mgr.Snapshot()}
 	}
-	out := proto.StateNotice{Instance: st.Instance, Phase: st.Phase, Features: []string{proto.FeatureScript, proto.FeatureShell}, Sessions: make([]proto.StateSession, len(st.Sessions))}
+	out := proto.StateNotice{Instance: st.Instance, Phase: st.Phase, Features: []string{proto.FeatureScript, proto.FeatureShell, proto.FeatureDialHost}, Sessions: make([]proto.StateSession, len(st.Sessions))}
 	if !st.StartedAt.IsZero() {
 		out.StartedAt, out.SoftAt, out.HardAt = st.StartedAt.UnixMilli(), st.SoftAt.UnixMilli(), st.HardAt.UnixMilli()
 	}
@@ -398,8 +435,10 @@ func (s *Server) dispatch(ft proto.FrameType, payload []byte, c *connState) erro
 		if _, exists := dialed[req.Channel]; exists {
 			return cw.writeJSON(proto.FrameDialed, proto.DialResponse{Channel: req.Channel, OK: false, Error: "channel in use"})
 		}
-		// Security: only ever 127.0.0.1 — never an arbitrary host/IP.
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.Port)))
+		addr, err := s.dialAddr(req)
+		if err != nil {
+			return cw.writeJSON(proto.FrameDialed, proto.DialResponse{Channel: req.Channel, OK: false, Error: err.Error()})
+		}
 		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			return cw.writeJSON(proto.FrameDialed, proto.DialResponse{Channel: req.Channel, OK: false, Error: err.Error()})
