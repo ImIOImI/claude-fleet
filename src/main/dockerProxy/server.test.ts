@@ -1,0 +1,343 @@
+// DockerProxy against a fake daemon on a Unix socket.
+import http from 'node:http';
+import net from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ImageStore } from './images';
+import { DockerProxy } from './server';
+import { PORTS_WARNING } from './policy';
+
+const WS = '01JWORKSPACEAAAAAAAAAAAAAA';
+const OWN = { 'claude-fleet.owner': WS };
+const OTHER = { 'claude-fleet.owner': 'someone-else' };
+const IMG_MINE = `sha256:${'a'.repeat(64)}`;
+const IMG_OTHER = `sha256:${'b'.repeat(64)}`;
+const IMG_RUNNER = `sha256:${'c'.repeat(64)}`;
+
+const containers: Record<string, unknown> = {
+  mine1: { Id: 'mine1-id', Config: { Labels: OWN } },
+  'mine1-id': { Id: 'mine1-id', Config: { Labels: OWN } },
+  theirs1: { Id: 'theirs1-id', Config: { Labels: OTHER } }
+};
+const networks: Record<string, unknown> = {
+  [`fleet-${WS}`]: { Id: 'own-net-id', Labels: OWN },
+  'own-net-id': { Id: 'own-net-id', Labels: OWN },
+  'mine-net': { Id: 'mine-net-id', Labels: OWN },
+  'theirs-net': { Id: 'theirs-net-id', Labels: OTHER }
+};
+const images: Record<string, unknown> = {
+  'app:1': { Id: IMG_MINE, RepoTags: ['app:1'] },
+  [IMG_MINE]: { Id: IMG_MINE, RepoTags: ['app:1'] },
+  'shared:1': { Id: IMG_OTHER, RepoTags: ['shared:1'] },
+  'ghcr.io/imioimi/claude-fleet/runner:latest': { Id: IMG_RUNNER, RepoTags: ['ghcr.io/imioimi/claude-fleet/runner:latest'] },
+  [IMG_RUNNER]: { Id: IMG_RUNNER, RepoTags: ['ghcr.io/imioimi/claude-fleet/runner:latest'] }
+};
+const execs: Record<string, string> = { 'e-mine': 'mine1-id', 'e-theirs': 'theirs1' };
+
+type Seen = { method: string; url: string; body: string };
+let seen: Seen[] = [];
+let ownedCount = 0;
+let overlapSubnet = '';
+
+function daemon(): http.Server {
+  const srv = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const url = req.url ?? '';
+      const path = url.split('?')[0].replace(/^\/v\d+\.\d+/, '');
+      seen.push({ method: req.method ?? '', url, body: Buffer.concat(chunks).toString('utf8') });
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(body));
+      };
+      let m: RegExpMatchArray | null;
+      if (path === '/info') return json(200, { DockerRootDir: '/var/lib/docker', Swarm: {}, OSType: 'linux' });
+      if (path === '/containers/json') {
+        const f = new URL(url, 'http://x').searchParams.get('filters') ?? '';
+        return json(200, f.includes('claude-fleet.owner') ? Array.from({ length: ownedCount }, (_, i) => ({ Id: `c${i}` })) : []);
+      }
+      if (path === '/containers/create') return json(201, { Id: 'new1', Warnings: null });
+      if ((m = path.match(/^\/containers\/([^/]+)\/json$/))) return containers[m[1]] ? json(200, containers[m[1]]) : json(404, { message: 'No such container' });
+      if ((m = path.match(/^\/exec\/([^/]+)\/json$/))) return execs[m[1]] ? json(200, { ContainerID: execs[m[1]] }) : json(404, { message: 'no exec' });
+      if (path === '/networks' && req.method === 'GET') return json(200, [{ IPAM: { Config: [{ Subnet: '172.29.0.0/24' }] } }]);
+      if (path === '/networks/create') {
+        const b = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (b.IPAM?.Config?.[0]?.Subnet === overlapSubnet) return json(403, { message: 'Pool overlaps with other one on this address space' });
+        return json(201, { Id: 'net-new' });
+      }
+      if (path === '/images/json') {
+        const f = JSON.parse(new URL(url, 'http://x').searchParams.get('filters') ?? '{}');
+        const repo = f.reference?.[0];
+        return json(200, repo === 'theirs/app' ? [{ Id: IMG_OTHER }] : repo === 'app' ? [{ Id: IMG_MINE }] : []);
+      }
+      if ((m = path.match(/^\/networks\/([^/]+)\/connect$/))) return json(200, {});
+      if ((m = path.match(/^\/networks\/([^/]+)$/)) && req.method === 'GET') {
+        return networks[m[1]] ? json(200, networks[m[1]]) : json(404, { message: 'No such network' });
+      }
+      if ((m = path.match(/^\/volumes\/([^/]+)$/)) && req.method === 'GET') return json(404, { message: 'no such volume' });
+      if (path === '/volumes/create') return json(201, {});
+      if ((m = path.match(/^\/images\/(.+)\/json$/))) {
+        const ref = decodeURIComponent(m[1]);
+        return images[ref] ? json(200, images[ref]) : json(404, { message: 'No such image' });
+      }
+      if (path === '/build') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.write('{"stream":"Step 1/1"}\n');
+        res.end(`{"aux":{"ID":"${IMG_MINE}"}}\n`);
+        return;
+      }
+      return json(200, { ok: true, path });
+    });
+  });
+  srv.on('upgrade', (req, socket) => {
+    seen.push({ method: req.method ?? '', url: req.url ?? '', body: '' });
+    socket.write('HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
+    socket.on('data', (d) => socket.write(d));
+  });
+  return srv;
+}
+
+let dir: string;
+let upstreamSock: string;
+let proxySock: string;
+let upstream: http.Server;
+let proxy: DockerProxy;
+let store: ImageStore;
+
+function call(method: string, path: string, body?: unknown): Promise<{ status: number; json: any; text: string }> {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const req = http.request(
+      { socketPath: proxySock, method, path, headers: payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {} },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json: unknown = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            /* stream */
+          }
+          resolve({ status: res.statusCode ?? 0, json, text });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+function hijack(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const s = net.connect(proxySock, () => {
+      s.write(`POST ${path} HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n`);
+    });
+    let buf = '';
+    s.on('data', (d) => {
+      buf += d.toString('utf8');
+      if (buf.includes('101 UPGRADED') && !buf.includes('ping')) s.write('ping');
+      if (buf.includes('ping') || /^HTTP\/1\.1 [45]/.test(buf)) {
+        s.destroy();
+        resolve(buf);
+      }
+    });
+    s.on('error', reject);
+    s.on('close', () => resolve(buf));
+  });
+}
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'dproxy-'));
+  upstreamSock = join(dir, 'up.sock');
+  proxySock = join(dir, 'p.sock');
+  upstream = daemon();
+  await new Promise<void>((r) => upstream.listen(upstreamSock, r));
+  store = new ImageStore(join(dir, 'state', 'images.json'));
+  await store.add(IMG_MINE, 'pull');
+  proxy = new DockerProxy({
+    workspaceId: WS,
+    upstreamSocket: upstreamSock,
+    images: store,
+    workspaceContainer: `cf-${WS}`,
+    protectedRepos: async () => new Set(['ghcr.io/acme/devbox']),
+    ownedElsewhere: async (id) => id === IMG_OTHER
+  });
+  await proxy.listen(proxySock);
+});
+
+afterAll(() => {
+  proxy.close();
+  upstream.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  seen = [];
+  ownedCount = 0;
+});
+
+describe('DockerProxy', () => {
+  it('refuses endpoints outside the allowlist with a claude-fleet message', async () => {
+    const r = await call('POST', '/v1.47/containers/prune');
+    expect(r.status).toBe(403);
+    expect(r.json).toEqual({ message: 'claude-fleet: POST /containers/prune is not available from a workspace' });
+    expect(seen).toEqual([]);
+  });
+
+  it('forces the owner filter on container lists', async () => {
+    await call('GET', '/v1.47/containers/json?all=1');
+    const f = JSON.parse(new URL(seen[0].url, 'http://x').searchParams.get('filters')!);
+    expect(f.label).toEqual([`claude-fleet.owner=${WS}`]);
+  });
+
+  it('scrubs info', async () => {
+    const r = await call('GET', '/info');
+    expect(r.json).toEqual({ OSType: 'linux' });
+  });
+
+  it('forwards owned container calls and refuses foreign ones', async () => {
+    expect((await call('GET', '/containers/mine1/json')).status).toBe(200);
+    const foreign = await call('GET', '/containers/theirs1/json');
+    expect(foreign.status).toBe(403);
+    expect(foreign.json.message).toMatch(/^claude-fleet: container theirs1 does not belong/);
+    expect((await call('POST', '/containers/theirs1/exec', { Cmd: ['sh'] })).status).toBe(403);
+    expect((await call('GET', '/containers/theirs1/logs')).status).toBe(403);
+    expect((await call('DELETE', '/containers/theirs1')).status).toBe(403);
+    expect((await call('GET', '/containers/nope/json')).status).toBe(404);
+    expect(seen.filter((s) => s.method === 'DELETE')).toEqual([]);
+  });
+
+  it('checks exec ownership through the exec’s container', async () => {
+    expect((await call('GET', '/exec/e-mine/json')).status).toBe(200);
+    expect((await call('GET', '/exec/e-theirs/json')).status).toBe(403);
+  });
+
+  it('rewrites container create, warns about dropped ports and joins the workspace to owned networks', async () => {
+    const r = await call('POST', '/v1.47/containers/create?name=app-1', {
+      Image: 'alpine',
+      HostConfig: { NetworkMode: 'mine-net', PortBindings: { '80/tcp': [{ HostPort: '80' }] } },
+      NetworkingConfig: { EndpointsConfig: { 'mine-net': { Aliases: ['app'] } } }
+    });
+    expect(r.status).toBe(201);
+    expect(r.json).toEqual({ Id: 'new1', Warnings: [PORTS_WARNING] });
+    const sent = JSON.parse(seen.find((s) => s.url.startsWith('/v1.47/containers/create'))!.body);
+    expect(sent.Labels).toEqual(OWN);
+    expect(sent.HostConfig.PortBindings).toBeUndefined();
+    await new Promise((res) => setTimeout(res, 20));
+    const connect = seen.find((s) => s.url === '/networks/mine-net/connect');
+    expect(JSON.parse(connect!.body)).toEqual({ Container: `cf-${WS}` });
+  });
+
+  it('refuses a privileged create before reaching the daemon', async () => {
+    const r = await call('POST', '/containers/create', { Image: 'alpine', HostConfig: { Privileged: true } });
+    expect(r.status).toBe(400);
+    expect(r.json.message).toBe('claude-fleet: HostConfig.Privileged is not allowed from a workspace');
+    expect(seen.some((s) => s.url.startsWith('/containers/create'))).toBe(false);
+  });
+
+  it('enforces the 32-container cap', async () => {
+    ownedCount = 32;
+    const r = await call('POST', '/containers/create', { Image: 'alpine' });
+    expect(r.status).toBe(409);
+  });
+
+  it('removes only images the workspace built or pulled, never runner images', async () => {
+    expect((await call('DELETE', '/images/ghcr.io/imioimi/claude-fleet/runner:latest')).status).toBe(403);
+    expect((await call('DELETE', `/images/${IMG_RUNNER}`)).status).toBe(403);
+    expect((await call('DELETE', '/images/shared:1')).status).toBe(403);
+    expect((await call('DELETE', '/images/app:1?force=1')).status).toBe(400);
+    expect((await call('DELETE', '/images/app:1')).status).toBe(200);
+  });
+
+  it('refuses tagging over an image the workspace does not own', async () => {
+    expect((await call('POST', '/images/app:1/tag?repo=shared&tag=1')).status).toBe(403);
+    expect((await call('POST', '/images/app:1/tag?repo=ghcr.io/imioimi/claude-fleet/runner&tag=latest')).status).toBe(400);
+    expect((await call('POST', '/images/app:1/tag?repo=app&tag=2')).status).toBe(200);
+  });
+
+  it('refuses BuildKit endpoints with the classic-builder hint, plain and hijacked', async () => {
+    const r = await call('POST', '/v1.47/session');
+    expect(r.status).toBe(403);
+    expect(r.json.message).toBe(
+      "claude-fleet: BuildKit builds aren't available from a workspace yet; DOCKER_BUILDKIT=0 is set so docker build uses the classic builder"
+    );
+    expect(await hijack('/v1.47/grpc')).toMatch(/^HTTP\/1\.1 403[\s\S]*DOCKER_BUILDKIT=0/);
+    expect(seen).toEqual([]);
+  });
+
+  it('advertises the classic builder on _ping', async () => {
+    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const req = http.request({ socketPath: proxySock, method: 'GET', path: '/_ping' }, resolve);
+      req.on('error', reject);
+      req.end();
+    });
+    res.resume();
+    expect(res.headers['builder-version']).toBe('1');
+  });
+
+  it('refuses writing names of protected or foreign repositories', async () => {
+    expect((await call('POST', '/build?t=ghcr.io/acme/devbox:latest')).status).toBe(400);
+    expect((await call('POST', '/build?t=ghcr.io/imioimi/claude-fleet/runner-devops:latest')).status).toBe(400);
+    expect((await call('POST', '/images/app:1/tag?repo=ghcr.io/acme/devbox&tag=x')).status).toBe(400);
+    const foreign = await call('POST', '/images/app:1/tag?repo=theirs/app&tag=new');
+    expect(foreign.status).toBe(403);
+    expect(foreign.json.message).toMatch(/another workspace/);
+  });
+
+  it('gives compose networks a fleet-pool subnet, retrying on overlap, and keeps custom IPAM refused', async () => {
+    overlapSubnet = '172.29.1.0/24';
+    const r = await call('POST', '/v1.47/networks/create', { Name: 'proj_default', Driver: 'bridge', IPAM: { Driver: 'default', Config: [] } });
+    expect(r.status).toBe(201);
+    const creates = seen.filter((x) => x.url === '/v1.47/networks/create').map((x) => JSON.parse(x.body));
+    expect(creates.map((b) => b.IPAM.Config[0].Subnet)).toEqual(['172.29.1.0/24', '172.29.2.0/24']);
+    expect(creates[1].Labels).toEqual(OWN);
+    overlapSubnet = '';
+    expect((await call('POST', '/networks/create', { Name: 'x', IPAM: { Config: [{ Subnet: '10.0.0.0/8' }] } })).status).toBe(400);
+  });
+
+  it('records a built image id and refuses host-network builds', async () => {
+    expect((await call('POST', '/build?networkmode=host&t=x:1')).status).toBe(400);
+    const fresh = new ImageStore(join(dir, 'state2', 'images.json'));
+    const p2 = new DockerProxy({ workspaceId: WS, upstreamSocket: upstreamSock, images: fresh, workspaceContainer: `cf-${WS}` });
+    const sock2 = join(dir, 'p2.sock');
+    await p2.listen(sock2);
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request({ socketPath: sock2, method: 'POST', path: '/build?t=newapp:1' }, (res) => {
+        res.resume();
+        res.on('end', () => resolve());
+      });
+      req.on('error', reject);
+      req.end('tar-bytes');
+    });
+    p2.close();
+    expect(await fresh.list()).toEqual([{ id: IMG_MINE, source: 'build' }]);
+  });
+
+  it('refuses network ops on foreign networks and removing the workspace network', async () => {
+    expect((await call('GET', '/networks/theirs-net')).status).toBe(403);
+    expect((await call('POST', '/networks/mine-net/connect', { Container: 'theirs1' })).status).toBe(403);
+    expect((await call('DELETE', `/networks/fleet-${WS}`)).status).toBe(403);
+    expect((await call('POST', '/networks/mine-net/connect', { Container: 'mine1' })).status).toBe(200);
+    const fwd = seen.find((x) => x.url === '/networks/mine-net-id/connect');
+    expect(JSON.parse(fwd!.body)).toEqual({ Container: 'mine1-id' });
+  });
+
+  it('forwards object calls by resolved id, not by the name the workspace sent', async () => {
+    await call('POST', '/v1.47/containers/mine1/stop?t=1');
+    expect(seen.map((x) => x.url)).toContain('/v1.47/containers/mine1-id/stop?t=1');
+  });
+
+  it('pipes hijacked attach/exec for owned objects and refuses foreign ones', async () => {
+    expect(await hijack('/v1.47/exec/e-mine/start')).toContain('ping');
+    const refused = await hijack('/v1.47/exec/e-theirs/start');
+    expect(refused).toMatch(/^HTTP\/1\.1 403/);
+    expect(await hijack('/containers/mine1/attach?stream=1')).toContain('ping');
+    expect(await hijack('/containers/theirs1/attach?stream=1')).toMatch(/^HTTP\/1\.1 403/);
+    expect(await hijack('/containers/prune')).toMatch(/^HTTP\/1\.1 403/);
+  });
+});

@@ -66,6 +66,7 @@ import { schemaOf } from './store/postgres.js';
 import { storeStartupOutcome, storeStartupPrompt } from './store/startupPrompt.js';
 import { ensureWorkspaceClaudeJson, joinWorkspaceNetwork } from './docker.js';
 import { isDaemonConnectError } from './workspaceMerge.js';
+import { dockerProxySupported, ensureDockerProxy, stopAllDockerProxies } from './dockerProxy/index.js';
 import { hardwareAccelDisabledAtStartup } from './config.js';
 import { setWorkspaceDefault } from './mirrorPolicy.js';
 import { makeEmbedder } from './embeddings.js';
@@ -661,6 +662,10 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
       );
       ensureContainerRetention(m.id, effectiveCaptureSettings(m).transcriptRetentionDays).catch((e) =>
         logError({ source: 'main', type: 'claude-retention', level: 'warn', message: String(e), workspaceId: m.id }));
+      if (!isMock && m.docker?.enabled && dockerProxySupported()) {
+        ensureDockerProxy(m.id).catch((e) =>
+          logError({ source: 'main', type: 'docker-proxy', level: 'warn', message: String(e), workspaceId: m.id }));
+      }
       if (!isMock) {
         joinWorkspaceNetwork(m.id).catch((e) => {
           if (!isDaemonConnectError(e)) logError({ source: 'main', type: 'workspace-network', level: 'warn', message: String(e), workspaceId: m.id });
@@ -910,6 +915,7 @@ app.on('before-quit', (e) => {
     await jsonlWatcher?.stop();
     await peerStatusWatcher?.stop();
     await stopMcpServer();
+    stopAllDockerProxies();
     await inboxStore?.close();
     inboxStore = null;
     await shutdownPerf();

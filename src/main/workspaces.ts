@@ -226,6 +226,8 @@ export interface WorkspaceSpec {
   awsRoles?: string[];
   /** kind 'container' only: repositories and level for per-operation GitHub App tokens. Written via github:setWorkspaceAccess. */
   githubAccess?: GithubAccess;
+  /** kind 'container' only: Docker API proxy access (D221). Absent ⇒ off. */
+  docker?: WorkspaceDocker;
   /** Local and container only: remote workspaces this one publishes transcripts to. */
   publish?: WorkspacePublish;
   /** Durable-transcript-mirror defaults. Factory `on`/`delete` when absent. */
@@ -339,6 +341,16 @@ export function sanitizeLauncher(
   return undefined;
 }
 
+export interface WorkspaceDocker {
+  enabled: boolean;
+}
+
+/** `{ enabled: true }` for a container workspace that opted in; otherwise undefined. */
+export function sanitizeDocker(kind: WorkspaceKind | undefined, raw: unknown): WorkspaceDocker | undefined {
+  if ((kind ?? 'container') !== 'container') return undefined;
+  return (raw as { enabled?: unknown } | null | undefined)?.enabled === true ? { enabled: true } : undefined;
+}
+
 export interface Workspace extends WorkspaceSpec {
   state: WorkspaceState;
   // Present iff there's a live backend (container) for this workspace.
@@ -418,6 +430,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       mounts: kind === 'container' ? sanitizeMounts((parsed as { mounts?: unknown }).mounts) : undefined,
       awsRoles: kind === 'container' ? sanitizeAwsRoleNames((parsed as { awsRoles?: unknown }).awsRoles) : undefined,
       githubAccess: kind === 'container' ? sanitizeGithubAccess((parsed as { githubAccess?: unknown }).githubAccess) : undefined,
+      docker: sanitizeDocker(kind, (parsed as { docker?: unknown }).docker),
       publish: kind === 'remote' ? undefined : sanitizePublish((parsed as { publish?: unknown }).publish),
       mirror: {
         default: parsed.mirror?.default === 'off' ? 'off' : FACTORY_MIRROR.default,

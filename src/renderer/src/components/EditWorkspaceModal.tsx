@@ -136,5 +136,6 @@ export function containerLevelChanged(
   if ((beforeRes?.cpus ?? null) !== (afterRes?.cpus ?? null)) return true;
   if ((beforeRes?.memoryMb ?? null) !== (afterRes?.memoryMb ?? null)) return true;
   if (!mountsEqual(before.mounts, after.mounts)) return true;
+  if ((before.docker?.enabled === true) !== (after.docker?.enabled === true)) return true;
   return false;
 }

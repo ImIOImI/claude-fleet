@@ -180,6 +180,12 @@ jobs:
           MANAGED_PG_DOCKER: '1'
         run: npx vitest run src/main/store/managedPostgres.docker.test.ts
 
+      - name: Workspace Docker API proxy (real Docker)
+        timeout-minutes: 10
+        env:
+          DOCKER_PROXY_IT: '1'
+        run: npx vitest run src/main/dockerProxy/proxy.docker.test.ts
+
       - name: Bundle fleet-host
         run: npm run build:host
 

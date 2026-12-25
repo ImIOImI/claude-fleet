@@ -70,12 +70,15 @@ import { injectAndSubmit } from './ptyInput.js';
 import { perfSpan, perfSpanAsync, perfSetSpanContext } from './perf.js';
 import { pullErrorFromEvent, needsRecreateForImage, shouldCheckResumeImage } from './imagePull.js';
 import {
+  OWNER_LABEL,
   connectWorkspaceNetwork,
   ensureWorkspaceNetwork,
   onDefaultBridge,
   removeWorkspaceNetwork,
   type NetworkDocker
 } from './workspaceNetwork.js';
+import { CONTAINER_DOCKER_DIR, CONTAINER_DOCKER_HOST, dockerProxySupported, dockerSocketDir, imageStoreFor } from './dockerProxy/index.js';
+import { countOwned, removeOwnedObjects, stopOwnedContainers, type OwnedCounts, type OwnedDocker } from './dockerProxy/lifecycle.js';
 
 export const FLEET_LABEL = 'com.claude-fleet.managed';
 export const ID_LABEL = 'com.claude-fleet.id';
@@ -85,6 +88,17 @@ export const WORKSPACE_ROOT_LABEL = 'com.claude-fleet.workspace-root';
 export const RUNNER_IMAGE = 'ghcr.io/imioimi/claude-fleet/runner:latest';
 
 const docker = new Docker();
+
+const ownedDocker: OwnedDocker = {
+  listContainers: (opts) => docker.listContainers(opts),
+  stopContainer: (id) => docker.getContainer(id).stop({ t: 10 }),
+  removeContainer: (id) => docker.getContainer(id).remove({ force: true, v: true }),
+  listNetworks: (opts) => docker.listNetworks(opts),
+  removeNetwork: (id) => docker.getNetwork(id).remove(),
+  listVolumes: (opts) => docker.listVolumes(opts),
+  removeVolume: (name) => docker.getVolume(name).remove(),
+  removeImage: (id) => docker.getImage(id).remove()
+};
 
 const networkDocker: NetworkDocker = {
   listNetworks: () => docker.listNetworks(),
@@ -223,6 +237,8 @@ export interface CreateWorkspaceInput {
   knowledgeCapture?: CaptureSettings;
   /** kind 'container' only: set ⇒ the container gets the GitHub token wiring (github/containerEnv.ts). */
   githubAccess?: GithubAccess;
+  /** kind 'container' only: Docker API proxy socket + DOCKER_HOST (D221). */
+  docker?: { enabled: boolean };
 }
 
 export interface ImageInspectResult {
@@ -696,6 +712,15 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   binds.push(mcpWorkspaceBind(app.getPath('userData'), spec.id));
   if (hasGithubAccess) await writeGithubShim(githubShimDir(app.getPath('userData')));
 
+  if (spec.docker?.enabled && dockerProxySupported()) {
+    const dir = dockerSocketDir(app.getPath('userData'), spec.id);
+    await mkdir(dir, { recursive: true });
+    binds.push(`${dir}:${CONTAINER_DOCKER_DIR}:rw`);
+    envArr.push(`DOCKER_HOST=${CONTAINER_DOCKER_HOST}`);
+    // The proxy refuses BuildKit's /grpc and /session; this keeps docker build and compose on classic /build.
+    envArr.push('DOCKER_BUILDKIT=0');
+  }
+
   // The dir, not the file: an app update replaces the file (new inode).
   if (isPi) binds.push(`${dirname(await ensurePiExtension(app.getPath('userData')))}:${CONTAINER_PI_DIR}:ro`);
 
@@ -786,6 +811,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     NetworkingConfig: { EndpointsConfig: { [network]: {} } }
   });
   await recordEnvAppliedQuietly(spec.id, workspaceEnv);
+  if (spec.docker?.enabled) await joinOwnedNetworksQuietly(spec.id, created.id, { [network]: {} });
 
   await created.start();
   // An older or custom image would otherwise only fail inside the terminal.
@@ -855,6 +881,48 @@ async function joinWorkspaceNetworkQuietly(id: string, found: Docker.ContainerIn
   } catch (e) {
     logError({ source: 'main', level: 'warn', type: 'workspace-network', message: String(e), workspaceId: id });
   }
+  await joinOwnedNetworksQuietly(id, found.Id, found.NetworkSettings?.Networks);
+}
+
+/** Networks the workspace created through its Docker proxy, so compose service names resolve from it (D226). */
+async function joinOwnedNetworksQuietly(id: string, containerId: string, attached?: Record<string, unknown>): Promise<void> {
+  try {
+    const owned = await docker.listNetworks({ filters: { label: [`${OWNER_LABEL}=${id}`] } });
+    for (const n of owned) {
+      if (attached && n.Name in attached) continue;
+      await docker.getNetwork(n.Id).connect({ Container: containerId }).catch((e: { statusCode?: number }) => {
+        if (e.statusCode !== 403) throw e;
+      });
+    }
+  } catch (e) {
+    logError({ source: 'main', level: 'warn', type: 'workspace-network', message: String(e), workspaceId: id });
+  }
+}
+
+async function workspaceIdOf(containerId: string): Promise<string | undefined> {
+  try {
+    return (await docker.getContainer(containerId).inspect()).Config.Labels?.[ID_LABEL];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Stops the containers a workspace started through its Docker proxy. */
+async function stopOwnedQuietly(containerId: string): Promise<void> {
+  const id = await workspaceIdOf(containerId);
+  if (!id) return;
+  try {
+    for (const message of await stopOwnedContainers(ownedDocker, id)) {
+      logError({ source: 'main', level: 'warn', type: 'docker-owned-stop', message, workspaceId: id });
+    }
+  } catch (e) {
+    logError({ source: 'main', level: 'warn', type: 'docker-owned-stop', message: String(e), workspaceId: id });
+  }
+}
+
+export function ownedDockerCounts(id: string): Promise<OwnedCounts> {
+  assertValidWorkspaceId(id);
+  return countOwned(ownedDocker, id);
 }
 
 /** Attach an existing container to `fleet-<id>` without a restart. Missing container ⇒ no-op. */
@@ -873,6 +941,7 @@ export function pauseWorkspace(containerId: string): Promise<void> {
 }
 
 async function pauseWorkspaceInner(containerId: string): Promise<void> {
+  await stopOwnedQuietly(containerId);
   const c = docker.getContainer(containerId);
   try {
     await c.pause();
@@ -887,6 +956,7 @@ export function stopWorkspace(containerId: string): Promise<void> {
 }
 
 async function stopWorkspaceInner(containerId: string): Promise<void> {
+  await stopOwnedQuietly(containerId);
   const c = docker.getContainer(containerId);
   try {
     await c.stop({ t: 5 });
@@ -937,6 +1007,15 @@ export async function removeWorkspace(
   }
 
   if (opts.deleteState && id) {
+    const wsId = id;
+    try {
+      const images = await imageStoreFor(wsId).list();
+      for (const message of await removeOwnedObjects(ownedDocker, wsId, images)) {
+        logError({ source: 'main', level: 'warn', type: 'docker-owned-remove', message, workspaceId: wsId });
+      }
+    } catch (e) {
+      logError({ source: 'main', level: 'warn', type: 'docker-owned-remove', message: String(e), workspaceId: wsId });
+    }
     await removeWorkspaceNetwork(networkDocker, id).catch((e) =>
       logError({ source: 'main', level: 'warn', type: 'workspace-network', message: String(e), workspaceId: id }));
     await rm(workspaceStateDir(id), { recursive: true, force: true });

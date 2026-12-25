@@ -35,6 +35,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tini \
     && rm -rf /var/lib/apt/lists/*
 
+# Docker CLI + compose/buildx plugins for workspaces with Docker access; the
+# daemon is the host's, reached through the workspace's proxy (DOCKER_HOST).
+# Versions mirror docker/versions.yaml.
+ARG DOCKER_CLI_VERSION=28.3.3
+ARG DOCKER_COMPOSE_VERSION=2.39.2
+ARG DOCKER_BUILDX_VERSION=0.26.1
+COPY docker/scripts/_arch.sh docker/scripts/docker-cli.sh /tmp/install-scripts/
+RUN DOCKER_CLI_VERSION=${DOCKER_CLI_VERSION} DOCKER_COMPOSE_VERSION=${DOCKER_COMPOSE_VERSION} DOCKER_BUILDX_VERSION=${DOCKER_BUILDX_VERSION} \
+      bash /tmp/install-scripts/docker-cli.sh \
+ && rm -rf /tmp/install-scripts
+
 # Claude is pinned, not pulled fresh on every build. The "Managed
 # settings require approval" startup gate that claude 2.1.150 added
 # (when an org pushes a privileged setting like

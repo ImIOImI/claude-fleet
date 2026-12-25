@@ -33,6 +33,7 @@ export function workspaceToFormInitial(
     harness: w.harness,
     resources: w.resources,
     mounts: w.mounts,
+    docker: w.kind === 'container' ? w.docker : undefined,
     awsRoles: w.kind === 'container' ? w.awsRoles ?? [] : undefined,
     githubAccess: w.kind === 'container' ? w.githubAccess ?? null : undefined,
     mirror: w.mirror,
