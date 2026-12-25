@@ -3,8 +3,9 @@
 import Docker from 'dockerode';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -132,15 +133,16 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
 
   it('builds with docker compose and docker build through the classic builder and records the images', async () => {
     const ctx = join(dir, 'ctx');
-    execFileSync('mkdir', ['-p', ctx]);
+    mkdirSync(ctx, { recursive: true });
     writeFileSync(join(ctx, 'Dockerfile'), `FROM ${IMAGE}\nRUN echo hi > /hi\n`);
     const tag = `it-${WS.toLowerCase()}`;
     writeFileSync(join(ctx, 'compose.yaml'), `services:\n  app:\n    build: .\n    image: ${tag}-compose:1\n`);
     const env = { ...process.env, DOCKER_HOST: `unix://${sock}`, DOCKER_BUILDKIT: '0' };
-    const run = (args: string[]) => execFileSync('docker', args, { cwd: ctx, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    // Async: the CLI talks to the proxy served by this same process.
+    const run = (args: string[]) => promisify(execFile)('docker', args, { cwd: ctx, env, timeout: 120_000 });
 
-    run(['compose', '-p', tag, 'build']);
-    run(['build', '-t', `${tag}-cli:1`, '.']);
+    await run(['compose', '-p', tag, 'build']);
+    await run(['build', '-t', `${tag}-cli:1`, '.']);
     const built = await store.list();
     const composeId = (await docker.getImage(`${tag}-compose:1`).inspect()).Id;
     const cliId = (await docker.getImage(`${tag}-cli:1`).inspect()).Id;
@@ -148,7 +150,7 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
 
     let refused = '';
     try {
-      run(['buildx', 'build', '--builder', 'default', '-t', `${tag}-bk:1`, '.']);
+      await run(['buildx', 'build', '--builder', 'default', '-t', `${tag}-bk:1`, '.']);
     } catch (e) {
       refused = String((e as { stderr?: string }).stderr ?? e);
     }
