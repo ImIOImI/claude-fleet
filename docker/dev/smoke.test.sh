@@ -26,4 +26,7 @@ run 'uv --version         | sed -n "1p"'
 run 'go version           | sed -n "1p"'
 run 'cargo --version      | sed -n "1p"'
 run 'rustc --version      | sed -n "1p"'
+run 'command -v Xvfb xvfb-run'
+run '/sbin/ldconfig -p | grep -q "libgtk-3.so.0 " && echo "libgtk-3: ok"'
+run 'xvfb-run -a true && echo "xvfb-run: ok"'
 echo "== all toolchains reachable as fleet =="

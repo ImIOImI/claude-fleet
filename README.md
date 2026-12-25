@@ -179,6 +179,27 @@ npm run test:e2e  # run tests against the existing build (no rebuild)
 
 The smoke suite (`tests/smoke.spec.ts`) covers regressions we've hit before: preload loading, `+ New workspace` opening the modal, validation surfacing inline, OAuth-mode submission, missing-workspace confirm flow, past-workspaces restart, and the mock-mode UI. Tests need a display (WSLg, X server, or Xvfb in CI).
 
+### Screenshot the UI from a workspace
+
+`npm run ui:shot` launches the built app in mock mode (temp `userData` and `CLAUDE_FLEET_ROOT`, so real state is never touched) and saves PNGs. With no `DISPLAY` it re-runs itself under `xvfb-run -a`. Needs a workspace on the `runner-dev` image that includes Xvfb + GTK (recreate older workspaces to pick it up).
+
+```bash
+npm ci                                  # if run with --ignore-scripts: node node_modules/electron/install.js
+npm run build
+npm run ui:shot -- --out /tmp/shots     # prints /tmp/shots/app.png
+npm run ui:shot -- --out /tmp/shots --size 1280x800 --script shots.mjs
+```
+
+`--script` points at a module whose default export is `async (window, { app, shot }) => {}`: `window` is the Playwright `Page`, `shot('name')` saves `<out>/name.png`. If the script takes no shots, one `app.png` is saved at the end.
+
+```js
+// shots.mjs
+export default async (window, { shot }) => {
+  await window.locator('.ws-chip', { hasText: 'mock-alpha' }).click();
+  await shot('alpha-selected');
+};
+```
+
 ### Authenticating `claude` inside a workspace
 
 Two modes, picked at workspace-create time:

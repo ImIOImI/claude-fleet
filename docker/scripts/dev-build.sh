@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Dev image tier: the C/C++ build toolchain that lets a workspace compile
 # claude-fleet's native modules (better-sqlite3, node-pty, keytar) and run
-# `npx electron-rebuild`, plus the OS libraries Playwright's browsers need.
+# `npx electron-rebuild`, plus the OS libraries Playwright's browsers need and
+# Xvfb + GTK so the Electron app itself runs headless (`npm run ui:shot`).
 # Browsers themselves are NOT baked — a workspace runs the non-root
 # `npx playwright install` at runtime (downloads into ~/.cache/ms-playwright).
 # Run as root during image build.
@@ -25,6 +26,9 @@ apt-get install -y --no-install-recommends \
   libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
   libgbm1 libasound2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
   libxrandr2 libpango-1.0-0 libcairo2 fonts-liberation
+# Headless Electron: virtual X server + the GTK runtime Electron links against.
+apt-get install -y --no-install-recommends \
+  xvfb xauth libgtk-3-0 libxss1
 rm -rf /var/lib/apt/lists/*
 
 # Smoke — sed -n '1p', NOT head (QEMU SIGPIPE on the arm64 leg).
@@ -34,3 +38,4 @@ make --version | sed -n '1p'
 pkg-config --version | sed -n '1p'
 python3 --version | sed -n '1p'
 pkg-config --exists libsecret-1 && echo "libsecret-1: ok"
+command -v Xvfb xvfb-run
