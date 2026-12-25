@@ -378,6 +378,11 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
     const eps = netCfg.EndpointsConfig;
     if (!isEmpty(eps)) {
       if (!isObj(eps)) return deniedField('NetworkingConfig.EndpointsConfig');
+      // The CLI sends its `default` endpoint alongside NetworkMode `default`; it follows the rewrite above.
+      if ((mode === '' || mode === 'default') && 'default' in eps && !(ownNet in eps)) {
+        eps[ownNet] = eps.default;
+        delete eps.default;
+      }
       for (const [name, ep] of Object.entries(eps)) {
         if (isObj(ep) && (!isEmpty(ep.Links) || !isEmpty(ep.DriverOpts))) return deniedField(`NetworkingConfig.EndpointsConfig.${name} Links/DriverOpts`);
         if (name === ownNet || networks.includes(name)) {

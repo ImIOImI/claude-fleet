@@ -14,6 +14,9 @@ import { ImageStore } from './images';
 import { removeOwnedObjects, type OwnedDocker } from './lifecycle';
 import { PORTS_WARNING } from './policy';
 import { DockerProxy } from './server';
+import { ensureCa, ensureServerCert, issueClientCert } from './certs';
+import { DockerTlsListener } from './tls';
+import type { AddressInfo } from 'node:net';
 
 const RUN = process.env.DOCKER_PROXY_IT === '1';
 const WS = `01JIT${randomBytes(8).toString('hex').toUpperCase()}`;
@@ -156,6 +159,44 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
     }
     expect(refused).not.toBe('');
   }, 180_000);
+
+  it('serves the docker CLI over the Windows mTLS transport: run, build and exec', async () => {
+    const caDir = join(dir, 'docker-ca');
+    const certDir = join(dir, 'certs');
+    mkdirSync(certDir, { recursive: true });
+    const ca = await ensureCa(caDir);
+    const server = await ensureServerCert(caDir, ca);
+    const client = await issueClientCert(ca, WS);
+    writeFileSync(join(certDir, 'ca.pem'), ca.certPem);
+    writeFileSync(join(certDir, 'cert.pem'), client.certPem);
+    writeFileSync(join(certDir, 'key.pem'), client.keyPem, { mode: 0o600 });
+    const listener = new DockerTlsListener({ route: (id) => (id === WS ? proxy : undefined) });
+    await listener.start({ host: '127.0.0.1', port: 0, server, caPem: ca.certPem });
+    listener.pin(WS, client.fingerprint);
+    try {
+      const port = (listener.address() as AddressInfo).port;
+      const env = { ...process.env, DOCKER_HOST: `tcp://127.0.0.1:${port}`, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: certDir, DOCKER_BUILDKIT: '0' };
+      const ctx = join(dir, 'tls-ctx');
+      mkdirSync(ctx, { recursive: true });
+      writeFileSync(join(ctx, 'Dockerfile'), `FROM ${IMAGE}\nRUN echo tls > /tls\n`);
+      // Per-command timeout, so a hang names its command instead of timing out the whole test.
+      const run = async (args: string[]) => (await promisify(execFile)('docker', args, { cwd: ctx, env, timeout: 60_000 })).stdout;
+
+      expect(await run(['run', '--rm', IMAGE, 'echo', 'over-tls'])).toContain('over-tls');
+      const tag = `it-${WS.toLowerCase()}-tls:1`;
+      await run(['build', '-t', tag, '.']);
+      const id = (await docker.getImage(tag).inspect()).Id;
+      expect(await store.list()).toEqual(expect.arrayContaining([{ id, source: 'build' }]));
+      const name = `tls-${WS.toLowerCase()}`;
+      await run(['run', '-d', '--name', name, IMAGE, 'sleep', '300']);
+      expect(await run(['exec', name, 'cat', '/etc/hostname'])).not.toBe('');
+
+      listener.pin(WS, (await issueClientCert(ca, WS)).fingerprint);
+      await expect(run(['ps'])).rejects.toThrow();
+    } finally {
+      listener.close();
+    }
+  }, 240_000);
 
   it('refuses the known escapes', async () => {
     const refused = async (body: Record<string, unknown>) => {

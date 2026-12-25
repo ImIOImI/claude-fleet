@@ -66,7 +66,7 @@ import { schemaOf } from './store/postgres.js';
 import { storeStartupOutcome, storeStartupPrompt } from './store/startupPrompt.js';
 import { ensureWorkspaceClaudeJson, joinWorkspaceNetwork } from './docker.js';
 import { isDaemonConnectError } from './workspaceMerge.js';
-import { dockerProxySupported, ensureDockerProxy, stopAllDockerProxies } from './dockerProxy/index.js';
+import { ensureDockerProxy, stopAllDockerProxies } from './dockerProxy/index.js';
 import { hardwareAccelDisabledAtStartup } from './config.js';
 import { setWorkspaceDefault } from './mirrorPolicy.js';
 import { makeEmbedder } from './embeddings.js';
@@ -662,7 +662,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
       );
       ensureContainerRetention(m.id, effectiveCaptureSettings(m).transcriptRetentionDays).catch((e) =>
         logError({ source: 'main', type: 'claude-retention', level: 'warn', message: String(e), workspaceId: m.id }));
-      if (!isMock && m.docker?.enabled && dockerProxySupported()) {
+      if (!isMock && m.docker?.enabled) {
         ensureDockerProxy(m.id).catch((e) =>
           logError({ source: 'main', type: 'docker-proxy', level: 'warn', message: String(e), workspaceId: m.id }));
       }

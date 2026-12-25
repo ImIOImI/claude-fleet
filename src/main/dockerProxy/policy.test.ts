@@ -162,6 +162,19 @@ describe('container create: refused fields', () => {
     expect(!n.ok && n.message).toMatch(/network theirs-net/);
   });
 
+  it("moves the CLI's default endpoint onto the workspace network", async () => {
+    const d = await create({
+      HostConfig: { NetworkMode: 'default' },
+      NetworkingConfig: { EndpointsConfig: { default: { Aliases: ['app'], MacAddress: '' } } }
+    });
+    expect(d.ok).toBe(true);
+    if (!d.ok) return;
+    expect((d.body.NetworkingConfig as { EndpointsConfig: unknown }).EndpointsConfig).toEqual({ [OWN_NET]: { Aliases: ['app'], MacAddress: '' } });
+    expect(d.networks).toEqual([OWN_NET]);
+    const named = await create({ HostConfig: { NetworkMode: 'mine-net' }, NetworkingConfig: { EndpointsConfig: { default: {} } } });
+    expect(!named.ok && named.message).toMatch(/network default/);
+  });
+
   it('refuses a reserved container name', () => {
     expect(checkContainerName('cf-01JVICTIM')?.status).toBe(400);
     expect(checkContainerName('/cf-x')).not.toBeNull();

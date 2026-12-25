@@ -1221,15 +1221,11 @@ export function WorkspaceForm({
               type="checkbox"
               checked={dockerEnabled}
               onChange={(e) => setDockerEnabled(e.target.checked)}
-              disabled={busy || platform === 'win32'}
+              disabled={busy}
             />
             <span>Docker access</span>
           </label>
-          <p className="form-hint">
-            {platform === 'win32'
-              ? "Docker access isn't available on Windows yet."
-              : 'Build and run unprivileged containers from this workspace; they see only its own networks and volumes.'}
-          </p>
+          <p className="form-hint">Build and run unprivileged containers from this workspace; they see only its own networks and volumes.</p>
         </div>
       )}
 
