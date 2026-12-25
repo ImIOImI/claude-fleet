@@ -21,6 +21,11 @@ export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
 /** The host's own operation timeout: anything still outstanding after it is revoked. */
 export const SWEEP_AFTER_MS = 15 * 60_000;
 const HOUR_MS = 60 * 60_000;
+/** A failed revoke is retried on the sweep tick after this, doubling up to REVOKE_RETRY_MAX_MS. */
+export const REVOKE_RETRY_BASE_MS = 60_000;
+export const REVOKE_RETRY_MAX_MS = 15 * 60_000;
+/** Attempts per run; after the last one the journal record waits for the next start. */
+export const MAX_REVOKE_ATTEMPTS = 8;
 const MAX_TOKEN_CHARS = 512;
 
 export const MSG_NOT_CONTAINER = 'claude-fleet: GitHub access is only available in container workspaces.';
@@ -64,6 +69,10 @@ export interface TokenBrokerLogEntry {
   expiresAt?: number;
   /** Why a revoke ran. */
   cause?: RevokeCause;
+  /** Revoke attempt number, from 1. */
+  attempt?: number;
+  /** After a failed revoke: retried this run, left for the next start, or dropped (GitHub says the token is already invalid). */
+  retry?: 'scheduled' | 'next-start' | 'dropped';
 }
 
 export interface TokenBrokerDeps {
@@ -94,10 +103,28 @@ interface Outstanding extends JournalEntry {
   revoke: () => Promise<void>;
 }
 
+/** A revoke that failed and stays journaled until it succeeds, GitHub calls the token invalid, or it expires. */
+interface PendingRevoke {
+  entry: JournalEntry;
+  revoke: () => Promise<void>;
+  outcome: 'revoked' | 'swept';
+  cause: RevokeCause;
+  attempts: number;
+  nextAt: number;
+  inFlight: boolean;
+}
+
+/** 401/404 from the revoke endpoint: retrying can't help. */
+const TERMINAL_REVOKE_CODES = new Set(['401', '404']);
+
 /** Revokes a token journaled by an earlier run with the secret saved for its client ID. */
 export type RecoverRevoke = (clientId: string, token: string) => Promise<'revoked' | 'no-secret'>;
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
+
+function auditOf(e: JournalEntry, cause: RevokeCause): Omit<TokenBrokerLogEntry, 'outcome'> {
+  return { workspaceId: e.workspaceId, repo: e.repo, login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt, cause };
+}
 
 function refusal(err: unknown, repo: string, login: string | null): { message: string; code: string; refused: boolean } {
   const e = err as { name?: unknown; githubStatus?: unknown };
@@ -116,6 +143,7 @@ export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 
 
 export class GithubTokenBroker {
   private readonly outstanding = new Map<string, Outstanding>();
+  private readonly retrying = new Map<string, PendingRevoke>();
   private readonly issued = new Map<string, number[]>();
   private readonly lastUsed = new Map<string, number>();
   /** Bumped when a workspace's access changes or it's removed (per id), or on revokeAll (global). */
@@ -234,13 +262,14 @@ export class GithubTokenBroker {
         this.changed(e.workspaceId);
       } else if (now - e.issuedAt >= SWEEP_AFTER_MS) due.push(k);
     }
-    await Promise.all([this.unjournal(expired), this.revokeEntries(due, 'swept', 'sweep')]);
+    await Promise.all([this.unjournal(expired), this.revokeEntries(due, 'swept', 'sweep'), this.retryDue(now)]);
   }
 
   /**
    * At start: revoke every token an earlier run journaled and drop the expired
-   * ones, then remove those records. Call before serving requests: the journal
-   * is read first, so tokens minted meanwhile are left alone.
+   * ones. A revoke that fails stays journaled and is retried by `sweep`. Call
+   * before serving requests: the journal is read first, so tokens minted
+   * meanwhile are left alone.
    */
   async recover(revoke: RecoverRevoke): Promise<void> {
     let entries: Array<[string, JournalEntry]>;
@@ -250,19 +279,21 @@ export class GithubTokenBroker {
       return;
     }
     const now = this.now();
+    const done: string[] = [];
     await Promise.all(
-      entries.map(async ([, e]) => {
-        const audit = { workspaceId: e.workspaceId, repo: e.repo, login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt, cause: 'restart' as const };
-        if (e.expiresAt <= now) return this.log({ ...audit, outcome: 'expired' });
-        try {
-          const r = await revoke(e.clientId, e.token);
-          this.log(r === 'no-secret' ? { ...audit, outcome: 'revoke-failed', code: 'no-secret' } : { ...audit, outcome: 'revoked', revokedAt: this.now() });
-        } catch (err) {
-          this.log({ ...audit, outcome: 'revoke-failed', code: refusal(err, e.repo, null).code });
+      entries.map(async ([k, e]) => {
+        if (e.expiresAt <= now) {
+          this.log({ ...auditOf(e, 'restart'), outcome: 'expired' });
+          done.push(k);
+          return;
         }
+        const pending = this.pending(e, 'revoked', 'restart', async () => {
+          if ((await revoke(e.clientId, e.token)) === 'no-secret') throw Object.assign(new Error('no secret'), { name: 'no-secret' });
+        });
+        if (await this.attempt(k, pending)) done.push(k);
       })
     );
-    await this.unjournal(entries.map(([k]) => k));
+    await this.unjournal(done);
   }
 
   /** The workspace's access changed: revoke tokens it no longer covers (all, if the level changed or access was removed). */
@@ -304,20 +335,66 @@ export class GithubTokenBroker {
   private async revokeEntries(keys: string[], outcome: 'revoked' | 'swept', cause: RevokeCause): Promise<void> {
     const entries = keys.map((k) => [k, this.outstanding.get(k)] as const).filter((x): x is readonly [string, Outstanding] => !!x[1]);
     for (const [k] of entries) this.outstanding.delete(k);
+    const done: string[] = [];
     await Promise.all(
-      entries.map(async ([, e]) => {
-        const audit = { workspaceId: e.workspaceId, repo: e.repo, login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt, cause };
-        try {
-          await e.revoke();
-          this.log({ ...audit, outcome, revokedAt: this.now() });
-        } catch (err) {
-          // Still expires with the sign-in's token.
-          this.log({ ...audit, outcome: 'revoke-failed', code: refusal(err, e.repo, null).code });
-        }
+      entries.map(async ([k, e]) => {
+        const { revoke, ...entry } = e;
+        if (await this.attempt(k, this.pending(entry, outcome, cause, revoke))) done.push(k);
         this.changed(e.workspaceId);
       })
     );
-    await this.unjournal(entries.map(([k]) => k));
+    await this.unjournal(done);
+  }
+
+  private pending(entry: JournalEntry, outcome: 'revoked' | 'swept', cause: RevokeCause, revoke: () => Promise<void>): PendingRevoke {
+    return { entry, revoke, outcome, cause, attempts: 0, nextAt: 0, inFlight: false };
+  }
+
+  /** One revoke attempt, audited. True when the journal record can go. */
+  private async attempt(key: string, p: PendingRevoke): Promise<boolean> {
+    p.attempts++;
+    p.inFlight = true;
+    const audit = { ...auditOf(p.entry, p.cause), attempt: p.attempts };
+    try {
+      await p.revoke();
+      this.retrying.delete(key);
+      this.log({ ...audit, outcome: p.outcome, revokedAt: this.now() });
+      return true;
+    } catch (err) {
+      const code = refusal(err, p.entry.repo, null).code;
+      if (TERMINAL_REVOKE_CODES.has(code)) {
+        this.retrying.delete(key);
+        this.log({ ...audit, outcome: 'revoke-failed', code, retry: 'dropped' });
+        return true;
+      }
+      if (p.attempts >= MAX_REVOKE_ATTEMPTS) {
+        this.retrying.delete(key);
+        this.log({ ...audit, outcome: 'revoke-failed', code, retry: 'next-start' });
+        return false;
+      }
+      p.nextAt = this.now() + Math.min(REVOKE_RETRY_BASE_MS * 2 ** (p.attempts - 1), REVOKE_RETRY_MAX_MS);
+      this.retrying.set(key, p);
+      this.log({ ...audit, outcome: 'revoke-failed', code, retry: 'scheduled' });
+      return false;
+    } finally {
+      p.inFlight = false;
+    }
+  }
+
+  /** Retry failed revokes that are due; drop the ones that expired. */
+  private async retryDue(now: number): Promise<void> {
+    const done: string[] = [];
+    await Promise.all(
+      [...this.retrying].map(async ([k, p]) => {
+        if (p.inFlight) return;
+        if (p.entry.expiresAt <= now) {
+          this.retrying.delete(k);
+          this.log({ ...auditOf(p.entry, p.cause), outcome: 'expired' });
+          done.push(k);
+        } else if (p.nextAt <= now && (await this.attempt(k, p))) done.push(k);
+      })
+    );
+    await this.unjournal(done);
   }
 
   /** A record left behind is revoked (or found expired) at the next start. */

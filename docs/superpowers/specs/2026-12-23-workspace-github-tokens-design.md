@@ -121,13 +121,14 @@ Until now an app quit, restart or crash lost the outstanding list, so those toke
 
 - **Journal.** Each outstanding token is stored in a new host-only vault scope `identity:github-outstanding`, key `TOKENS`, as JSON `{ <sha256>: { token, clientId, workspaceId, repo, login, level, issuedAt, expiresAt } }`. The `identity:` prefix is already reserved, so no workspace can use the scope and `resolveWorkspaceEnv` refuses it.
   - The entry is written after GitHub returns the token and before the reply goes to the container. A crash right after issuing still leaves a record.
-  - It is removed when the token is revoked, swept, refused, expired or its revoke fails.
+  - It is removed when the token is revoked, swept, refused or expired, or when GitHub answers a revoke with 401/404 (already invalid).
+  - A revoke that fails otherwise (network, GitHub 5xx, no secret for its client ID) keeps the entry. The sweep tick retries it with backoff (1, 2, 4, 8, then every 15 min, at most 8 attempts per run), and the next start retries what is left. Every attempt writes an audit row with its number and retry state, never the token.
   - Reads and writes go through one mutex, so concurrent mints and revokes don't lose entries.
   - The token never appears in a log, an error, IPC or an audit row.
 - **At start.** Before the MCP listeners answer `fleet/githubToken`, main reads the journal. Then, in the background, so a slow GitHub can't hold up start:
-  - it revokes each unexpired entry with the client secret saved for that entry's client ID. With no secret for that ID, it writes a `revoke-failed` row with code `no-secret`;
+  - it revokes each unexpired entry with the client secret saved for that entry's client ID. With no secret for that ID, it writes a `revoke-failed` row with code `no-secret` and keeps the entry for retry;
   - it drops expired entries without calling GitHub and writes an `expired` row;
-  - it writes every row with cause `restart`, then removes those entries. Entries added by mints that started meanwhile are kept.
+  - it writes every row with cause `restart`, then removes the entries that were revoked, expired or answered 401/404. Entries added by mints that started meanwhile are kept.
 - **Quit.** Nothing is revoked on quit: containers keep running and may be mid-operation. The journal is what lets the next start revoke their tokens.
 - **Degraded vault.** When `safeStorage` is unavailable or `secrets.enc` can't be decrypted, readiness is `no-vault` ("Secret storage isn't available on this computer, so workspace GitHub tokens can't be tracked for revocation and aren't issued."), checked after the client ID checks and before the client secret (which can't be saved without the vault anyway). If a journal write still fails, the token is revoked (cause `not-journaled`) and the request is refused.
 - **Risk.** The journal puts live user tokens in `secrets.enc` for their lifetime. That is the same OS-user boundary as the client secret (D224), and the secret plus any user token already lets its holder scope tokens.
