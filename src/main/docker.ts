@@ -87,6 +87,7 @@ export const RUNNER_IMAGE = 'ghcr.io/imioimi/claude-fleet/runner:latest';
 const docker = new Docker();
 
 const networkDocker: NetworkDocker = {
+  listNetworks: () => docker.listNetworks(),
   inspectNetwork: (name) => docker.getNetwork(name).inspect(),
   createNetwork: (spec) => docker.createNetwork(spec),
   connectNetwork: (name, containerId) => docker.getNetwork(name).connect({ Container: containerId }),

@@ -806,7 +806,7 @@ Today the primary workspace backend is a Docker container. The container name is
 - `com.claude-fleet.workspace-root` — the workspace's private folder (`<fleetRoot>/<id>`), stamped so `listLiveWorkspaces` can return it without a manifest read.
 - `com.claude-fleet.subdir` — the optional working subdir inside `/workspace`.
 
-Each container workspace also has a user-defined bridge network `fleet-<id>` (`workspaceNetwork.ts`, D224) labelled `claude-fleet.owner=<id>` and `com.claude-fleet.managed=true`. `ensureWorkspaceNetwork` creates it if missing (a 409 create race is accepted) and refuses an existing `fleet-<id>` without that owner label.
+Each container workspace also has a user-defined bridge network `fleet-<id>` (`workspaceNetwork.ts`, D224) labelled `claude-fleet.owner=<id>` and `com.claude-fleet.managed=true`. `ensureWorkspaceNetwork` creates it if missing (a 409 create race is accepted) and refuses an existing `fleet-<id>` without that owner label. Its subnet is an explicit IPAM `/24` from the fleet pool `172.29.0.0/16` (`FLEET_SUBNET_POOL`, an internal constant with no setting), not Docker's default address pools, which run out after about 31 bridge networks: `pickSubnet` lists the daemon's networks once and takes the first `/24` overlapping none of their IPAM subnets; the gateway is Docker's choice. When the daemon refuses with a pool overlap (another network took the subnet meanwhile), `createWithFleetSubnet` tries the next free `/24`, up to 5 retries. A full pool (or one already covered by a wider network) falls back to Docker's own allocation.
 
 ### Docker container shape
 - `Tty: true`, `OpenStdin: true`, `StdinOnce: false` — required for interactive `docker exec` later.
