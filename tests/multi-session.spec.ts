@@ -245,3 +245,84 @@ test('Shell tabs: the + caret opens a mock shell tab with a $ glyph; ✕ closes 
     await app.close();
   }
 });
+
+test('Browser tabs: the + caret opens a browser tab that loads the mock page and survives a tab switch', async () => {
+  const { app, window } = await launch({ CLAUDE_FLEET_MOCK: '1' });
+  try {
+    await window.locator('.ws-chip', { hasText: 'mock-alpha' }).click();
+    const pane = activePane(window);
+    const strip = pane.locator('.session-tab-strip');
+    const tabs = strip.locator('.session-tab');
+    await expect(tabs).toHaveCount(1);
+
+    await strip.getByRole('button', { name: 'New tab menu' }).click();
+    await window.getByRole('menuitem', { name: /New browser tab/ }).click();
+    await expect(tabs).toHaveCount(2);
+    const browserTab = tabs.nth(1);
+    await expect(browserTab).toHaveClass(/browser/);
+    await expect(browserTab).toHaveClass(/active/);
+    await expect(browserTab.locator('.session-tab-kind')).toHaveText('◍');
+
+    const address = pane.getByRole('textbox', { name: 'Address' });
+    await address.fill('localhost:3000/roster');
+    await address.press('Enter');
+    // The title comes from the page, fetched through the workspace's authenticated proxy.
+    const status = pane.locator('.browser-status-load');
+    await expect(status).toHaveText('Mock app · localhost:3000', { timeout: 10_000 });
+    await expect(browserTab).toContainText('localhost:3000/roster');
+    await expect(pane.locator('.browser-scope')).toContainText('mock-alpha');
+
+    await tabs.nth(0).click();
+    await expect(tabs.nth(0)).toHaveClass(/active/);
+    await browserTab.click();
+    await expect(browserTab).toHaveClass(/active/);
+    await pane.getByRole('button', { name: 'Reload' }).click();
+    await expect(status).toHaveText('Mock app · localhost:3000', { timeout: 10_000 });
+
+    await expect
+      .poll(() =>
+        window.evaluate(async () => {
+          const list = (await window.api.workspace.list()) as Array<{ id: string; name: string }>;
+          const ws = list.find((w) => w.name === 'mock-alpha');
+          const inv = await window.api.sessions.read(ws!.id);
+          return inv.sessions.map((s) => [s.kind ?? null, s.url ?? null]);
+        })
+      )
+      .toEqual([
+        [null, null],
+        ['browser', 'http://localhost:3000/roster']
+      ]);
+
+    await browserTab.getByRole('button', { name: /Close/ }).click();
+    await expect(tabs).toHaveCount(1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Browser tabs: non-http addresses are refused', async () => {
+  const { app, window } = await launch({ CLAUDE_FLEET_MOCK: '1' });
+  try {
+    await window.locator('.ws-chip', { hasText: 'mock-alpha' }).click();
+    const pane = activePane(window);
+    const tabId = await window.evaluate(async () => {
+      const list = (await window.api.workspace.list()) as Array<{ id: string; name: string }>;
+      const ws = list.find((w) => w.name === 'mock-alpha');
+      return (await window.api.browser.open(ws!.id)).tabId;
+    });
+    expect(tabId).toMatch(/^browser-/);
+    const err = await window.evaluate(async (id) => {
+      try {
+        await window.api.browser.navigate(id, 'file:///etc/passwd');
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    }, tabId);
+    expect(err).toContain('only http(s)');
+    await window.evaluate((id) => window.api.browser.close(id), tabId);
+    await expect(pane.locator('.session-tab')).toHaveCount(1);
+  } finally {
+    await app.close();
+  }
+});

@@ -179,6 +179,13 @@ export interface BrokerState { instance: string; phase: DrainPhase; features?: s
 export const FEATURE_SHELL = 'shell';
 export const SHELL_TOO_OLD = 'Recreate the workspace to use shell tabs (runner image too old)';
 export const SHELL_CONTAINER_ONLY = 'Shell tabs are only available in container workspaces';
+/** STATE.features entry of a broker whose DIAL accepts `host`/`allow`/`deny`. */
+export const FEATURE_DIAL_HOST = 'dial-host';
+export const BROWSER_TOO_OLD = 'Recreate the workspace to use the browser (runner image too old)';
+export const BROWSER_CONTAINER_ONLY = 'The browser is only available in container workspaces';
+
+/** DIAL `host` form: the broker resolves `host` in the container and dials it only if loopback, inside `allow`, or public; never `deny`. */
+export interface DialTarget { host: string; allow: string[]; deny: string[] }
 
 export const DRAIN_CUT_REASONS: ReadonlySet<string> = new Set(['drain-interrupted', 'drain-killed']);
 
@@ -548,14 +555,16 @@ export class BrokerClient extends EventEmitter {
   }
 
   /**
-   * Open a TCP connection to 127.0.0.1:<port> inside the container, bound
+   * Open a TCP connection to 127.0.0.1:<port> inside the container (or, with
+   * `target`, to the policy-checked `target.host` — needs FEATURE_DIAL_HOST), bound
    * to `channel`. After a successful dial the byte relay reuses INPUT
    * (host→conn) and OUTPUT (conn→host) on the same channel — so wrap the
    * channel in `brokerPtyStream` exactly as a PTY session is wrapped.
    */
-  async dial(channel: number, port: number): Promise<DialResponse> {
+  async dial(channel: number, port: number, target?: DialTarget): Promise<DialResponse> {
+    const body = target ? { channel, port, host: target.host, allow: target.allow, deny: target.deny } : { channel, port };
     const payload = await this.rpc(
-      { type: FrameType.DIAL, payload: Buffer.from(JSON.stringify({ channel, port }), 'utf8') },
+      { type: FrameType.DIAL, payload: Buffer.from(JSON.stringify(body), 'utf8') },
       FrameType.DIALED
     );
     return JSON.parse(payload.toString('utf8')) as DialResponse;

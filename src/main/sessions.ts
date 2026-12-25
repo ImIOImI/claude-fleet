@@ -22,6 +22,7 @@
 // appears, switch to fine-grained add/remove handlers in main and drop
 // the whole-file write path.
 
+import { isBrowsableUrl } from '../preload/browserTypes.js';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { join } from 'node:path';
@@ -42,8 +43,10 @@ export interface SessionEntry {
   // AI title) and is refreshed as the conversation evolves. A manual rename
   // turns this off. Absent = off (the default "main"/"session N" naming).
   autoName?: boolean;
-  // 'shell': `$SHELL -l` in the container (D232), never mapped to a transcript. Absent = a Claude session.
-  kind?: 'shell';
+  // 'shell': `$SHELL -l` in the container (D232); 'browser': an in-app browser tab (D229). Neither maps to a transcript. Absent = a Claude session.
+  kind?: 'shell' | 'browser';
+  // Browser tabs: the page to reopen after a restart; only http(s) survives a read.
+  url?: string;
 }
 
 export interface SessionInventory {
@@ -87,7 +90,8 @@ export async function readInventory(workspaceId: string): Promise<SessionInvento
         resumeOf: typeof s.resumeOf === 'string' ? s.resumeOf : undefined,
         mirror: s.mirror === 'on' || s.mirror === 'off' ? s.mirror : undefined,
         autoName: s.autoName === true ? true : undefined,
-        kind: s.kind === 'shell' ? ('shell' as const) : undefined
+        kind: s.kind === 'shell' || s.kind === 'browser' ? s.kind : undefined,
+        url: s.kind === 'browser' && typeof s.url === 'string' && isBrowsableUrl(s.url) ? s.url : undefined
       }));
     return {
       version: 1,

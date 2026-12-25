@@ -219,7 +219,11 @@ import { PortExposureService, type PortPopup } from './portExposure.js';
 import { PortExposureStore, gatedSink, type OpenVia } from './portExposureStore.js';
 import { probeLocalHttp } from './localPortProbe.js';
 import { brokerEndpoint } from './docker.js';
-import { BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
+import { BROWSER_CONTAINER_ONLY, BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
+import { BrowserService } from './browser/service.js';
+import { BrokerDialer } from './browser/brokerDial.js';
+import { MockSite } from './browser/mockSite.js';
+import { registerBrowserIpc } from './browser/ipc.js';
 import { MCP_TCP_PORT } from './mcpSocket.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { mergeWorkspaces } from './workspaceMerge.js';
@@ -1276,6 +1280,30 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   const widthSweep = setInterval(sweepWidthAgreement, WIDTH_SWEEP_MS);
   widthSweep.unref?.();
 
+  // In-app browser (D229–D231): mock mode serves an in-process page instead of dialing a container.
+  const browserDialer = MOCK_MODE
+    ? null
+    : new BrokerDialer({
+        endpoint: brokerEndpoint,
+        networkFacts: realDocker.workspaceNetworkFacts,
+        assertSupported: realDocker.assertBrowserSupported
+      });
+  const mockSite = MOCK_MODE ? new MockSite() : null;
+  const browser = new BrowserService({
+    dial: (workspaceId, host, port) => (browserDialer ? browserDialer.dial(workspaceId, host, port) : mockSite!.dial()),
+    assertSupported: async (workspaceId) => {
+      if (!MOCK_MODE) await realDocker.assertBrowserSupported(workspaceId);
+    },
+    logError: (message, workspaceId) => logError({ source: 'main', level: 'warn', type: 'browser-proxy', message, ...(workspaceId ? { workspaceId } : {}) })
+  });
+  registerBrowserIpc(browser, {
+    checkWorkspace: async (workspaceId) => {
+      assertRendererWorkspaceId(workspaceId);
+      if (MOCK_MODE) return;
+      if ((await resolveKind(workspaceId)) !== 'container') throw new Error(BROWSER_CONTAINER_ONLY);
+    }
+  });
+
   const { jsonlWatcher, peerStatusWatcher } = opts;
 
   const mountsFor = async (kind: WorkspaceKind, id: string, raw: unknown, existing?: ExtraMount[]) =>
@@ -2039,6 +2067,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // by local native workspaces is left registered — other local workspaces and
     // the user's own claude sessions share it (#286).
     if (opts?.id) peerStatusWatcher?.unregisterDir(workspaceClaudeSessionsDir(opts.id));
+    if (opts?.id) {
+      const id = opts.id;
+      browserDialer?.forget(id);
+      void browser.forgetWorkspace(id, opts.deleteState === true).catch((e) =>
+        logError({ source: 'main', level: 'warn', type: 'browser-forget', workspaceId: id, message: String(e) }));
+    }
     return result;
   });
 
@@ -2046,12 +2080,21 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
 
   ipcMain.handle(
     'ports:open',
-    async (_e, workspaceId: string, containerPort: number, via?: OpenVia): Promise<{ hostPort: number | null }> => {
+    async (
+      _e,
+      workspaceId: string,
+      containerPort: number,
+      via?: OpenVia,
+      opts?: { target?: 'tab' | 'external' }
+    ): Promise<{ hostPort: number | null; tabUrl?: string }> => {
       const v: OpenVia = via === 'popup' || via === 'fallback' ? via : 'rail';
+      // Container ports open in a browser tab (D233) unless the caller asks for the system browser.
+      const toTab = opts?.target !== 'external' && (MOCK_MODE || (await resolveKind(workspaceId)) === 'container');
+      const tabUrl = `http://localhost:${containerPort}/`;
       if (!portForward) {
         // Mock mode: no real broker; a deterministic stub host port.
         portExposure.recordOpen(workspaceId, containerPort, v);
-        return { hostPort: 65000 };
+        return toTab ? { hostPort: null, tabUrl } : { hostPort: 65000 };
       }
       if (portExposure.isLocalServing(workspaceId, containerPort)) {
         if (!(await probeLocalHttp(containerPort))) return { hostPort: null };
@@ -2064,6 +2107,10 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // browser opening a dead localhost tab.
       if (!(await portForward.verifyPort(workspaceId, containerPort))) {
         return { hostPort: null };
+      }
+      if (toTab) {
+        portExposure.recordOpen(workspaceId, containerPort, v);
+        return { hostPort: null, tabUrl };
       }
       const { hostPort } = await portForward.openPort(workspaceId, containerPort);
       portExposure.recordOpen(workspaceId, containerPort, v);

@@ -48,7 +48,8 @@ import { applyGithubEnv, githubShimDir, githubShimMount, pathFromImageEnv } from
 import { writeGithubShim } from './github/filesWriter.js';
 import type { GithubAccess } from '../preload/githubTokenTypes.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
-import { BrokerClient, brokerPtyStream, FEATURE_SHELL, SHELL_TOO_OLD } from './broker.js';
+import { BrokerClient, brokerPtyStream, BROWSER_TOO_OLD, FEATURE_DIAL_HOST, FEATURE_SHELL, SHELL_TOO_OLD } from './broker.js';
+import type { AttachmentFact, NetworkFact } from './browser/dialScope.js';
 import { randomUUID } from 'node:crypto';
 import { recordBrokerSessionMapping, recordUsageEvent } from './db.js';
 import { autoResumeOf } from './autoResume.js';
@@ -1224,11 +1225,43 @@ export function attachPty(
 // A broker without STATUS never answers it; don't wait out the 30 s RPC budget.
 const SHELL_PROBE_MS = 3_000;
 
-async function brokerHasShell(client: BrokerClient): Promise<boolean> {
+async function brokerHasFeature(client: BrokerClient, feature: string): Promise<boolean> {
   const st = client.status();
   st.catch(() => undefined);
   const r = await Promise.race([st, new Promise<null>((res) => setTimeout(() => res(null), SHELL_PROBE_MS))]);
-  return r?.features?.includes(FEATURE_SHELL) === true;
+  return r?.features?.includes(feature) === true;
+}
+
+const brokerHasShell = (client: BrokerClient): Promise<boolean> => brokerHasFeature(client, FEATURE_SHELL);
+
+/** Throws BROWSER_TOO_OLD unless the workspace's broker accepts `DIAL {host}`. */
+export async function assertBrowserSupported(workspaceId: string): Promise<void> {
+  const client = new BrokerClient(await brokerEndpoint(workspaceId));
+  try {
+    await client.ready();
+    if (!(await brokerHasFeature(client, FEATURE_DIAL_HOST))) throw new Error(BROWSER_TOO_OLD);
+  } finally {
+    client.close();
+  }
+}
+
+/** The workspace container's network attachments and the networks labelled as owned by it (browser DIAL scope). */
+export async function workspaceNetworkFacts(workspaceId: string): Promise<{ attachments: AttachmentFact[]; networks: NetworkFact[] }> {
+  const info = await docker.getContainer(containerNameFor(workspaceId)).inspect();
+  const attachments: AttachmentFact[] = Object.entries(info.NetworkSettings?.Networks ?? {}).map(([name, n]) => ({
+    name,
+    networkId: n.NetworkID,
+    gateway: n.Gateway || undefined,
+    ipv6Gateway: n.IPv6Gateway || undefined
+  }));
+  const list = await docker.listNetworks({ filters: { label: [`${OWNER_LABEL}=${workspaceId}`] } });
+  const networks: NetworkFact[] = list.map((n) => ({
+    id: n.Id,
+    name: n.Name,
+    labels: n.Labels ?? {},
+    ipam: (n.IPAM?.Config ?? []).map((c) => ({ subnet: c.Subnet, gateway: c.Gateway }))
+  }));
+  return { attachments, networks };
 }
 
 /** Throws SHELL_TOO_OLD unless the workspace's broker accepts `CREATE {shell: true}`. */
