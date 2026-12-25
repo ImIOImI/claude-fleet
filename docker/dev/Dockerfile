@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 # Dev runner image — the base claude-fleet runner + a polyglot dev toolchain:
-# GitHub CLI (gh), C/C++ build-essential, Python + uv, Go, Rust (rustup), and
-# the Playwright browser system libraries. Builds the app's native modules
-# (better-sqlite3, node-pty, keytar), runs `npx electron-rebuild`, and runs the
-# e2e suite (browsers install non-root at runtime via `npx playwright install`).
+# GitHub CLI (gh), C/C++ build-essential, Python + uv, Go, Rust (rustup), the
+# Playwright browser system libraries, and Xvfb + GTK for headless Electron.
+# Builds the app's native modules (better-sqlite3, node-pty, keytar), runs
+# `npx electron-rebuild`, runs the e2e suite (browsers install non-root at
+# runtime via `npx playwright install`), and screenshots the app (`ui:shot`).
 #
 # Built FROM the published base (NOT devops — so it carries none of the
 # cloud/k8s tooling). Build with the REPO ROOT as context so docker/scripts/
@@ -21,9 +22,9 @@ ARG UV_VERSION=0.5.14
 # Capability metadata — claude-fleet surfaces image labels as searchable chips
 # in the workspace image picker.
 LABEL org.opencontainers.image.title="claude-fleet runner · dev" \
-      org.opencontainers.image.description="Base claude-fleet runner + polyglot dev toolchain: GitHub CLI (gh), C/C++ build-essential, Python + uv, Go, Rust (rustup), and Playwright browser system libs. Builds the app's native modules and runs its test suite." \
+      org.opencontainers.image.description="Base claude-fleet runner + polyglot dev toolchain: GitHub CLI (gh), C/C++ build-essential, Python + uv, Go, Rust (rustup), Playwright browser system libs, and Xvfb + GTK for headless Electron. Builds the app's native modules, runs its test suite, and screenshots its UI." \
       com.claude-fleet.variant="dev" \
-      com.claude-fleet.capabilities="gh gcc g++ make pkg-config python3 pip uv go rust cargo playwright-deps electron-rebuild"
+      com.claude-fleet.capabilities="gh gcc g++ make pkg-config python3 pip uv go rust cargo playwright-deps electron-rebuild xvfb electron-ui"
 
 # World-readable toolchain roots so any container UID (docker run --user) can
 # use them; PATH picks up each toolchain's bin.
