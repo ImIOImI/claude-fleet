@@ -1,16 +1,20 @@
 // Recreate prompts for a workspace whose vault env changed after its
 // container was created / its local sessions spawned (`envStale`), or whose
 // container predates the env its AWS roles (`awsEnvMissing`) or GitHub access
-// (`githubEnvMissing`) need. One recreate fixes both.
+// (`githubEnvMissing`) need, or that still sits on Docker's default bridge
+// (`sharedNetwork`). One recreate fixes all of them.
 
 type Kind = 'container' | 'local' | 'remote';
 type State = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
-type StaleFlags = { envStale?: boolean; awsEnvMissing?: boolean; githubEnvMissing?: boolean };
+type StaleFlags = { envStale?: boolean; awsEnvMissing?: boolean; githubEnvMissing?: boolean; sharedNetwork?: boolean };
 
 function credsMissing(w: StaleFlags): boolean {
-  return w.awsEnvMissing === true || w.githubEnvMissing === true;
+  return w.awsEnvMissing === true || w.githubEnvMissing === true || w.sharedNetwork === true;
 }
+
+const SHARED_NETWORK_NOTE = "This container is on Docker's shared network, where other workspaces can reach its ports.";
+const SHARED_NETWORK_ALSO = "It also moves the container off Docker's shared network.";
 
 export function startAction(w: { kind: Kind; state: State } & StaleFlags): 'start' | 'prompt' {
   return w.kind === 'container' && w.state === 'stopped' && (w.envStale === true || credsMissing(w)) ? 'prompt' : 'start';
@@ -23,11 +27,18 @@ export function startPromptReason(w: StaleFlags): 'env' | 'creds' {
 
 type CredsWorkspace = StaleFlags & { githubAccess?: { repositories: readonly string[] } | null };
 
-/**
- * The `creds` recreate's wording. `githubEnvMissing` with no access left means
- * the container still has the wiring for access that was since removed.
- */
+/** The `creds` recreate's wording. */
 export function credsRecreateCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
+  if (w.sharedNetwork === true && !w.awsEnvMissing && !w.githubEnvMissing) {
+    return { title: 'Recreate to leave the shared network', note: SHARED_NETWORK_NOTE, start: `${SHARED_NETWORK_NOTE} A recreate gives it its own network.` };
+  }
+  const copy = credsCopyFor(w);
+  if (w.sharedNetwork !== true) return copy;
+  return { title: copy.title, note: `${copy.note} ${SHARED_NETWORK_ALSO}`, start: `${copy.start} ${SHARED_NETWORK_ALSO}` };
+}
+
+/** `githubEnvMissing` with no access left means the container still has the wiring for access that was since removed. */
+function credsCopyFor(w: CredsWorkspace): { title: string; note: string; start: string } {
   const githubOff = w.githubEnvMissing === true && (w.githubAccess?.repositories.length ?? 0) === 0;
   const on = [w.awsEnvMissing && 'AWS roles', w.githubEnvMissing && !githubOff && 'GitHub access'].filter(Boolean).join(' and ') || 'AWS roles';
   if (!githubOff) {

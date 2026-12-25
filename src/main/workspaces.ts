@@ -353,6 +353,8 @@ export interface Workspace extends WorkspaceSpec {
   awsEnvMissing?: boolean;
   /** Set by `workspace:list` only: the container's GitHub token wiring doesn't match `githubAccess`. */
   githubEnvMissing?: boolean;
+  /** Container only: still attached to Docker's default bridge, shared with other workspaces; a recreate moves it off. */
+  sharedNetwork?: boolean;
 }
 
 /**
