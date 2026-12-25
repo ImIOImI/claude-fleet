@@ -43,6 +43,8 @@ export class BrowserService {
   private readonly workspaces = new Map<string, Promise<WorkspaceEntry>>();
   /** webContents id → workspace, for every live tab view. */
   private readonly viewOwners = new Map<number, string>();
+  /** Opens still awaiting setup, by tab id; a close meanwhile is recorded and applied when the open lands. */
+  private readonly pending = new Map<string, { opening: Promise<{ tabId: string }>; closed: boolean }>();
 
   constructor(private readonly deps: BrowserServiceDeps) {
     app.on('login', (event, webContents, _details, authInfo, callback) => {
@@ -119,9 +121,27 @@ export class BrowserService {
         return { tabId };
       }
     }
+    const id = tabId ?? `browser-${randomUUID()}`;
+    const inFlight = this.pending.get(id);
+    if (inFlight) {
+      inFlight.closed = false;
+      return inFlight.opening;
+    }
+    const entry = { opening: this.create(win, workspaceId, id, url), closed: false };
+    this.pending.set(id, entry);
+    try {
+      await entry.opening;
+    } finally {
+      this.pending.delete(id);
+    }
+    if (entry.closed) this.drop(id);
+    return { tabId: id };
+  }
+
+  private async create(win: BrowserWindow, workspaceId: string, id: string, url?: string): Promise<{ tabId: string }> {
     await this.deps.assertSupported(workspaceId);
     await this.workspace(workspaceId);
-    const id = tabId ?? `browser-${randomUUID()}`;
+    if (win.isDestroyed()) throw new Error('window closed');
     const view = new WebContentsView({
       webPreferences: {
         partition: partitionFor(workspaceId),
@@ -243,6 +263,8 @@ export class BrowserService {
   }
 
   close(tabId: string): void {
+    const p = this.pending.get(tabId);
+    if (p) p.closed = true;
     this.drop(tabId);
   }
 
