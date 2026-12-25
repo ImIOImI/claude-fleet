@@ -89,8 +89,9 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
 
   afterAll(async () => {
     proxy?.close();
-    const errors = await removeOwnedObjects(owned, WS, await store.list());
+    // As in removeWorkspace: the workspace container goes first, then what it owns.
     for (const id of foreign) await docker.getContainer(id).remove({ force: true }).catch(() => undefined);
+    const errors = await removeOwnedObjects(owned, WS, await store.list());
     await docker.getNetwork(workspaceNetworkName(WS)).remove().catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
     expect(errors).toEqual([]);
