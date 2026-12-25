@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { launch, callTestIpc } from './_helpers';
+import { launch, callTestIpc, activePane } from './_helpers';
 
 const WS = '01MOCKALPHA000000000000000'; // seeded mock workspace (src/main/mock.ts)
 
-test('a declared port surfaces a labeled preview toast; ports:open returns a host port', async () => {
+test('a declared port surfaces a labeled preview toast; Open preview opens a browser tab; external returns a host port', async () => {
   const { app, window } = await launch({ CLAUDE_FLEET_MOCK: '1', CLAUDE_FLEET_E2E: '1' });
   try {
     await callTestIpc(app, '__test:emitDetectedPort', [
@@ -15,10 +15,16 @@ test('a declared port surfaces a labeled preview toast; ports:open returns a hos
     const openBtn = toast.locator('button.toast-action', { hasText: 'Open preview' });
     await expect(openBtn).toBeVisible();
     await openBtn.click();
+    const browserTab = activePane(window).locator('.session-tab.browser');
+    await expect(browserTab).toHaveCount(1);
+    await expect(browserTab).toContainText('localhost:3000');
+    await expect(browserTab).toHaveClass(/active/);
 
     // Call the bridged function; reassigning it does not work through contextBridge (tests/_helpers.ts).
-    const res = await window.evaluate(() => window.api.ports.open('01MOCKALPHA000000000000000', 3000));
-    expect(res.hostPort).toBe(65000);
+    const tab = await window.evaluate(() => window.api.ports.open('01MOCKALPHA000000000000000', 3000));
+    expect(tab).toEqual({ hostPort: null, tabUrl: 'http://localhost:3000/' });
+    const ext = await window.evaluate(() => window.api.ports.open('01MOCKALPHA000000000000000', 3000, 'rail', { target: 'external' }));
+    expect(ext.hostPort).toBe(65000);
   } finally {
     await app.close();
   }
