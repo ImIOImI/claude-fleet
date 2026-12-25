@@ -180,6 +180,8 @@ export interface WorkspaceSummary {
   resources?: WorkspaceResources;
   /** kind 'container' only: extra host folders bound into the container. */
   mounts?: ExtraMount[];
+  /** Container only: Docker API proxy access (manifest). */
+  docker?: { enabled: boolean };
   /** kind 'container' only: AWS catalog profile names; index 0 is the default. */
   awsRoles?: string[];
   /** kind 'container' only: repositories and level for per-operation GitHub App tokens. */
@@ -1346,6 +1348,7 @@ export function App() {
         env: { plain: {}, secretKeys: [] },
         resources: submit.resources,
         mounts: submit.mounts,
+        docker: submit.docker,
         // At create, so the container gets its GitHub wiring without a recreate.
         githubAccess: kind === 'container' ? submit.githubAccess ?? undefined : undefined,
         mirror: submit.mirror
@@ -1414,6 +1417,7 @@ export function App() {
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
+      docker: submit.docker,
       mirror: submit.mirror,
       accessibility: submit.accessibility,
       createdAt: Date.now(),
@@ -1488,6 +1492,7 @@ export function App() {
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
+      docker: submit.docker,
       mirror: submit.mirror
     });
     focusWorkspaceWhenWarm(id);
@@ -1523,6 +1528,7 @@ export function App() {
       env: { plain: {}, secretKeys: [] },
       resources: submit.resources,
       mounts: submit.mounts,
+      docker: submit.docker,
       mirror: submit.mirror,
       accessibility: submit.accessibility,
       inbox: submit.inbox,

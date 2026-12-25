@@ -1,0 +1,149 @@
+// DockerProxy against a real daemon (CI; DOCKER_PROXY_IT=1). Objects carry a
+// random test workspace id and are removed afterwards.
+import Docker from 'dockerode';
+import http from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { OWNER_LABEL, networkCreateSpec, workspaceNetworkName } from '../workspaceNetwork';
+import { ImageStore } from './images';
+import { removeOwnedObjects, type OwnedDocker } from './lifecycle';
+import { PORTS_WARNING } from './policy';
+import { DockerProxy } from './server';
+
+const RUN = process.env.DOCKER_PROXY_IT === '1';
+const WS = `01JIT${randomBytes(8).toString('hex').toUpperCase()}`;
+const IMAGE = 'busybox:1.36';
+const docker = new Docker();
+let dir: string;
+let sock: string;
+let proxy: DockerProxy;
+let store: ImageStore;
+const foreign: string[] = [];
+
+function call(method: string, path: string, body?: unknown): Promise<{ status: number; json: any; text: string }> {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const req = http.request(
+      { socketPath: sock, method, path, headers: payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {} },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json: unknown = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            /* progress stream */
+          }
+          resolve({ status: res.statusCode ?? 0, json, text });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+async function execOut(container: string, cmd: string[]): Promise<string> {
+  const exec = await docker.getContainer(container).exec({ Cmd: cmd, AttachStdout: true, AttachStderr: true });
+  const stream = await exec.start({ hijack: true, stdin: false });
+  const chunks: Buffer[] = [];
+  stream.on('data', (c: Buffer) => chunks.push(c));
+  await new Promise((r) => stream.on('end', r));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+const owned: OwnedDocker = {
+  listContainers: (o) => docker.listContainers(o),
+  stopContainer: (id) => docker.getContainer(id).stop({ t: 1 }),
+  removeContainer: (id) => docker.getContainer(id).remove({ force: true, v: true }),
+  listNetworks: (o) => docker.listNetworks(o),
+  removeNetwork: (id) => docker.getNetwork(id).remove(),
+  listVolumes: (o) => docker.listVolumes(o),
+  removeVolume: (n) => docker.getVolume(n).remove(),
+  removeImage: (id) => docker.getImage(id).remove()
+};
+
+describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'dproxy-it-'));
+    sock = join(dir, 'docker.sock');
+    store = new ImageStore(join(dir, 'images.json'));
+    await docker.createNetwork(networkCreateSpec(WS));
+    proxy = new DockerProxy({ workspaceId: WS, upstreamSocket: '/var/run/docker.sock', images: store, workspaceContainer: `cf-${WS}` });
+    await proxy.listen(sock);
+    const pull = await call('POST', `/images/create?fromImage=busybox&tag=1.36`);
+    expect(pull.status).toBe(200);
+    // The workspace stand-in: created directly, like the app does.
+    const ws = await docker.createContainer({
+      name: `cf-${WS}`, Image: IMAGE, Cmd: ['sleep', '300'],
+      HostConfig: { NetworkMode: workspaceNetworkName(WS) }
+    });
+    await ws.start();
+    foreign.push(ws.id);
+  }, 180_000);
+
+  afterAll(async () => {
+    proxy?.close();
+    const errors = await removeOwnedObjects(owned, WS, await store.list());
+    for (const id of foreign) await docker.getContainer(id).remove({ force: true }).catch(() => undefined);
+    await docker.getNetwork(workspaceNetworkName(WS)).remove().catch(() => undefined);
+    rmSync(dir, { recursive: true, force: true });
+    expect(errors).toEqual([]);
+  }, 120_000);
+
+  it('runs a two-service stack on an owned network reachable by name from the workspace', async () => {
+    const net = await call('POST', '/v1.43/networks/create', { Name: `it_${WS.toLowerCase()}`, Driver: 'bridge', IPAM: { Driver: 'default', Config: [] }, Options: {} });
+    expect(net.status).toBe(201);
+    const netName = `it_${WS.toLowerCase()}`;
+    expect((await docker.getNetwork(netName).inspect()).Labels?.[OWNER_LABEL]).toBe(WS);
+
+    const app = await call('POST', '/v1.43/containers/create?name=' + `app-${WS.toLowerCase()}`, {
+      Image: IMAGE,
+      Cmd: ['httpd', '-f', '-p', '3000', '-h', '/etc'],
+      ExposedPorts: { '3000/tcp': {} },
+      HostConfig: { NetworkMode: netName, PortBindings: { '3000/tcp': [{ HostPort: '0' }] } },
+      NetworkingConfig: { EndpointsConfig: { [netName]: { Aliases: ['app'] } } }
+    });
+    expect(app.status).toBe(201);
+    expect(app.json.Warnings).toContain(PORTS_WARNING);
+    expect((await call('POST', `/v1.43/containers/${app.json.Id}/start`)).status).toBe(204);
+
+    const db = await call('POST', '/v1.43/containers/create', { Image: IMAGE, Cmd: ['sleep', '300'], HostConfig: { NetworkMode: 'default' } });
+    expect(db.status).toBe(201);
+    const dbInfo = await docker.getContainer(db.json.Id).inspect();
+    expect(Object.keys(dbInfo.NetworkSettings.Networks)).toEqual([workspaceNetworkName(WS)]);
+    expect(dbInfo.HostConfig.PortBindings ?? {}).toEqual({});
+
+    await new Promise((r) => setTimeout(r, 1000));
+    const ws = await docker.getContainer(`cf-${WS}`).inspect();
+    expect(Object.keys(ws.NetworkSettings.Networks)).toContain(netName);
+    expect(await execOut(`cf-${WS}`, ['wget', '-qO-', 'http://app:3000/hostname'])).not.toBe('');
+
+    const list = await call('GET', '/v1.43/containers/json?all=1');
+    expect(list.json.map((c: { Id: string }) => c.Id).sort()).toEqual([app.json.Id, db.json.Id].sort());
+  }, 120_000);
+
+  it('refuses the known escapes', async () => {
+    const refused = async (body: Record<string, unknown>) => {
+      const r = await call('POST', '/v1.43/containers/create', { Image: IMAGE, ...body });
+      expect(r.status, JSON.stringify(body)).toBe(400);
+      expect(r.json.message).toMatch(/^claude-fleet: /);
+    };
+    await refused({ HostConfig: { Privileged: true } });
+    await refused({ HostConfig: { Binds: ['/:/host'] } });
+    await refused({ HostConfig: { Mounts: [{ Type: 'bind', Source: '/', Target: '/host' }] } });
+    await refused({ HostConfig: { PidMode: 'host' } });
+    await refused({ HostConfig: { NetworkMode: 'host' } });
+    await refused({ HostConfig: { NetworkMode: `container:cf-${WS}` } });
+    expect((await call('POST', '/v1.43/volumes/create', { Name: `root_${WS.toLowerCase()}`, DriverOpts: { type: 'none', o: 'bind', device: '/' } })).status).toBe(400);
+    expect((await call('GET', `/v1.43/containers/cf-${WS}/json`)).status).toBe(403);
+    expect((await call('POST', `/v1.43/containers/cf-${WS}/exec`, { Cmd: ['id'] })).status).toBe(403);
+    expect((await call('DELETE', '/v1.43/images/ghcr.io/imioimi/claude-fleet/runner:latest')).status).toBe(403);
+    expect((await call('POST', '/v1.43/build?networkmode=host&t=x:1')).status).toBe(400);
+  }, 60_000);
+});

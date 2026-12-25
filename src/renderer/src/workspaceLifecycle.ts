@@ -25,6 +25,7 @@ export interface WorkspaceManifest {
   env: unknown;
   resources?: unknown;
   mounts?: ExtraMount[];
+  docker?: { enabled: boolean };
   mirror: unknown;
   /** Knowledge capture settings (#483 §5a); absent = defaults. */
   knowledgeCapture?: CaptureSettings;
@@ -85,6 +86,7 @@ export async function applyContainerEdit(
     env: spec.env,
     resources: spec.resources,
     mounts: spec.mounts,
+    docker: spec.docker,
     mirror: spec.mirror
   });
 }

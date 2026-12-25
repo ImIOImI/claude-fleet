@@ -852,6 +852,13 @@ const api = {
       return () => ipcRenderer.removeListener('identity:changed', h);
     }
   },
+  docker: {
+    /** A container workspace's Docker access: on/off, the in-container DOCKER_HOST when its proxy runs, and owned-object counts (null when the daemon can't be asked). */
+    status: (
+      workspaceId: string
+    ): Promise<{ enabled: boolean; endpoint: string | null; unavailable?: string; owned: { containers: number; networks: number; volumes: number } | null }> =>
+      ipcRenderer.invoke('docker:status', workspaceId)
+  },
   aws: {
     /** AWS IAM Identity Center sign-in (never a token or credential). `refresh` checks the session with AWS. */
     status: (opts?: { refresh?: boolean }): Promise<AwsStatus> => ipcRenderer.invoke('aws:status', { refresh: opts?.refresh === true }),

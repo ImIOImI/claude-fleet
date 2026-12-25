@@ -103,6 +103,8 @@ export interface WorkspaceFormSubmit {
   awsRoles?: string[];
   /** Container kind only: undefined leaves it as is, null clears. Saved via github:setWorkspaceAccess. */
   githubAccess?: GithubAccess | null;
+  /** Container kind only: Docker API proxy access; undefined ⇒ off. */
+  docker?: { enabled: boolean };
   /** Durable-transcript-mirror defaults for this workspace. */
   mirror: WorkspaceMirror;
   /**
@@ -253,6 +255,7 @@ export function WorkspaceForm({
     if (focusSection === 'github') githubRef.current?.scrollIntoView({ block: 'center' });
   }, [focusSection]);
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
+  const [dockerEnabled, setDockerEnabled] = useState<boolean>(() => initial?.docker?.enabled === true);
   const [mountsOpen, setMountsOpen] = useState(false);
   const mountErrors = mountRowErrors(mountRows);
   const updateMountRow = (i: number, patch: Partial<MountRow>) =>
@@ -522,6 +525,7 @@ export function WorkspaceForm({
       copyVaultFrom: isRemote ? undefined : initial?.copyVaultFrom,
       resources,
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
+      docker: kind === 'container' && !isRemote && dockerEnabled ? { enabled: true } : undefined,
       awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
       githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRepos, githubLevel)) : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
@@ -1208,6 +1212,25 @@ export function WorkspaceForm({
             </p>
           </div>
         </details>
+      )}
+
+      {kind === 'container' && !isRemote && (
+        <div className="form-row">
+          <label className="committee-reachable-row">
+            <input
+              type="checkbox"
+              checked={dockerEnabled}
+              onChange={(e) => setDockerEnabled(e.target.checked)}
+              disabled={busy || platform === 'win32'}
+            />
+            <span>Docker access</span>
+          </label>
+          <p className="form-hint">
+            {platform === 'win32'
+              ? "Docker access isn't available on Windows yet."
+              : 'Build and run unprivileged containers from this workspace; they see only its own networks and volumes.'}
+          </p>
+        </div>
       )}
 
       {kind === 'container' && (

@@ -142,6 +142,7 @@ import {
   findWorkspaceByName,
   sanitizeHarness,
   sanitizeLauncher,
+  sanitizeDocker,
   type Workspace,
   type WorkspaceSpec,
   type WorkspaceEnv,
@@ -222,6 +223,14 @@ import { BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
 import { MCP_TCP_PORT } from './mcpSocket.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { mergeWorkspaces } from './workspaceMerge.js';
+import {
+  CONTAINER_DOCKER_HOST,
+  DOCKER_UNSUPPORTED_WINDOWS,
+  dockerProxySupported,
+  ensureDockerProxy,
+  isDockerProxyRunning,
+  stopDockerProxy
+} from './dockerProxy/index.js';
 
 export const MOCK_MODE = process.env.CLAUDE_FLEET_MOCK === '1';
 
@@ -666,6 +675,21 @@ interface WorkspaceCreatePayload {
   knowledgeCapture?: unknown;
   /** kind 'container' only: GitHub access for a new workspace (validated server-side); a recreate keeps the stored one. */
   githubAccess?: unknown;
+  /** kind 'container' only: `{ enabled }` Docker access (D221); sanitized server-side. */
+  docker?: unknown;
+}
+
+function dockerForWrite(kind: WorkspaceKind | undefined, raw: unknown): WorkspaceSpec['docker'] {
+  const docker = sanitizeDocker(kind, raw);
+  if (docker?.enabled && !dockerProxySupported()) throw new Error(DOCKER_UNSUPPORTED_WINDOWS);
+  return docker;
+}
+
+/** Runs the workspace's Docker proxy iff its manifest opts in. */
+async function syncDockerProxy(id: string, docker: WorkspaceSpec['docker']): Promise<void> {
+  if (MOCK_MODE) return;
+  if (docker?.enabled) await ensureDockerProxy(id);
+  else stopDockerProxy(id);
 }
 
 // Last-known container states for daemon-down synthesis (#380). In-memory
@@ -1473,6 +1497,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
           ? validateGithubAccess(input.githubAccess)
           : undefined;
       const githubAccess = kind === 'container' ? (prior ? prior.githubAccess : newGithubAccess) : undefined;
+      const dockerAccess = dockerForWrite(kind, input.docker);
 
       // Name-uniqueness is checked here (and not in the renderer alone) so
       // a stale list doesn't allow duplicates through.
@@ -1486,6 +1511,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // off the live socket, and a container's reconnecting socat bridge wants
       // the socket present as soon as it starts.
       ensureWorkspaceSocket(input.id);
+      await syncDockerProxy(input.id, dockerAccess);
 
       const knowledgeCapture = input.knowledgeCapture === undefined ? undefined : normalizeCaptureSettings(input.knowledgeCapture);
       const ws = await backendForKind(kind).createWorkspace({
@@ -1502,7 +1528,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         kind,
         workspaceRoot: input.workspaceRoot,
         knowledgeCapture,
-        githubAccess
+        githubAccess,
+        docker: dockerAccess
       });
 
       const spec: WorkspaceSpec = {
@@ -1532,6 +1559,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         env: manifestEnvOnWrite(await vault.isMigrated(), prior?.env),
         resources: input.resources,
         mounts,
+        docker: dockerAccess,
         mirror: input.mirror ?? FACTORY_MIRROR,
         knowledgeCapture,
         // Recreating a deleted workspace keeps its opt-in; the renderer can't set it here.
@@ -1813,6 +1841,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // incoming spec — even set to undefined, e.g. clearing `accessibility` by
       // toggling reachability off — is authoritative and overrides existing.
       const beforeCapture = effectiveCaptureSettings(existing);
+      const dockerAccess = 'docker' in spec ? dockerForWrite(spec.kind, (spec as { docker?: unknown }).docker) : existing?.docker;
       await writeWorkspaceManifest({
         ...(existing ?? {}),
         ...spec,
@@ -1820,12 +1849,15 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         launcher: incomingLauncher,
         mounts,
         publish,
+        docker: dockerAccess,
         harness: sanitizeHarness(spec.harness, spec),
         env: manifestEnvOnWrite(await vault.isMigrated(), existing?.env),
         remote: undefined
       });
       for (const id of existing?.publish?.to ?? []) if (!publish?.to.includes(id)) await deletePublishCursor(spec.id, id);
       publisher?.bump(spec.id);
+      await syncDockerProxy(spec.id, dockerAccess).catch((e) =>
+        logError({ source: 'main', level: 'warn', type: 'docker-proxy', message: String(e), workspaceId: spec.id }));
       // #483 §5a: a form edit of the capture settings is logged (actor 'user')
       // and re-applies transcript retention — both listen for this event.
       const afterCapture = effectiveCaptureSettings(await readWorkspaceManifest(spec.id));
@@ -1865,6 +1897,18 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     if (!ws) return;
     if (inputWaitByWorkspace.delete(ws.id)) pushInputWait(ws.id);
   }
+
+  ipcMain.handle('docker:status', async (_e, workspaceId: string) => {
+    assertRendererWorkspaceId(workspaceId);
+    const m = await readWorkspaceManifest(workspaceId);
+    const enabled = m?.kind === 'container' && m.docker?.enabled === true;
+    const unavailable = dockerProxySupported() ? undefined : DOCKER_UNSUPPORTED_WINDOWS;
+    const running = !MOCK_MODE && isDockerProxyRunning(workspaceId);
+    const owned = MOCK_MODE || m?.kind !== 'container'
+      ? { containers: 0, networks: 0, volumes: 0 }
+      : await realDocker.ownedDockerCounts(workspaceId).catch(() => null);
+    return { enabled, endpoint: enabled && running ? CONTAINER_DOCKER_HOST : null, unavailable, owned };
+  });
 
   ipcMain.handle('workspace:stop', async (_e, containerId: string) => {
     await clearInputWaitForContainer(containerId);
@@ -1986,6 +2030,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // Tear down the per-id MCP listener + socket dir (#117). Keyed by workspace
     // id, which lives in opts.id (containerId is the Docker id). Best-effort.
     if (opts?.id) removeWorkspaceSocket(opts.id);
+    if (opts?.deleteState && opts.id) stopDockerProxy(opts.id, { removeDir: true });
     if (opts?.id) getAwsCredBroker().forget(opts.id);
     if (opts?.id) forgetGithubWorkspace(opts.id);
     if (opts?.id) jsonlWatcher?.unregisterLocalWorkspace(opts.id);

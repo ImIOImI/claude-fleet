@@ -107,3 +107,13 @@ describe('containerLevelChanged (vault edits)', () => {
     expect(containerLevelChanged(before, after)).toBe(false);
   });
 });
+
+describe('containerLevelChanged (Docker access)', () => {
+  const before = { authMode: 'oauth', image: 'img', env: { plain: {}, secretKeys: [] } } as never;
+  it('treats turning Docker access on or off as container-level', () => {
+    expect(containerLevelChanged(before, { authMode: 'oauth', image: 'img', vaultEdits: [], docker: { enabled: true } } as never)).toBe(true);
+    const on = { ...(before as object), docker: { enabled: true } } as never;
+    expect(containerLevelChanged(on, { authMode: 'oauth', image: 'img', vaultEdits: [] } as never)).toBe(true);
+    expect(containerLevelChanged(on, { authMode: 'oauth', image: 'img', vaultEdits: [], docker: { enabled: true } } as never)).toBe(false);
+  });
+});
