@@ -2608,6 +2608,143 @@ label.setting-title { display: block; cursor: pointer; }
   line-height: 1;
 }
 .session-tab.shell.ended .session-tab-kind { color: var(--ink-3); }
+.session-new-glyph.browser { color: var(--info); font-weight: 400; }
+.session-new-label { display: flex; flex-direction: column; line-height: 1.25; }
+.session-new-sub { font-size: 10.5px; color: var(--ink-2); font-family: var(--font-mono); }
+/* Browser tab (D229): a globe kind glyph. */
+.session-tab.browser .session-tab-kind { color: var(--info); font-weight: 400; }
+
+/* In-app browser tab: toolbar, the placeholder main lays the page view over, status line. */
+.browser-tab-host { position: absolute; inset: 0; overflow: hidden; }
+.browser-tab { display: grid; grid-template-rows: 36px 1fr 24px; height: 100%; min-height: 0; background: var(--bg); }
+.browser-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg-1);
+  min-width: 0;
+}
+.browser-btn {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.browser-btn:hover:not(:disabled) { color: var(--ink); background: var(--bg-3); }
+.browser-btn:disabled { color: var(--ink-3); cursor: default; }
+.browser-addr {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  min-width: 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
+  background: var(--bg-canvas);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+}
+.browser-addr:focus-within { border-color: var(--hue, var(--info)); }
+.browser-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 8px;
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: color-mix(in oklab, var(--hue, var(--info)) 16%, var(--bg-2));
+  border-right: 1px solid var(--rule);
+  color: var(--ink);
+}
+.browser-scope i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--hue, var(--info)); }
+.browser-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+.browser-input::placeholder { color: var(--ink-3); }
+.browser-addr-caret {
+  flex: none;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 10px;
+  cursor: pointer;
+}
+.browser-addr-caret:hover { color: var(--ink); background: var(--bg-2); }
+.browser-text-btn {
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.browser-text-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--rule-strong); }
+.browser-text-btn:disabled { color: var(--ink-3); cursor: default; }
+.browser-page { position: relative; min-height: 0; background: var(--bg-canvas); }
+.browser-page-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--ink-1);
+  font-size: 12.5px;
+  text-align: center;
+}
+.browser-page-msg.subtle { color: var(--ink-2); }
+.browser-page-msg-title { color: var(--ink); font-weight: 600; }
+.browser-status {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px;
+  border-top: 1px solid var(--rule);
+  background: var(--bg-1);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.browser-status b { color: var(--ink-1); font-weight: 500; }
+.browser-status-load { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.browser-addr-menu { min-width: 236px; }
+.browser-addr-port { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink); }
+.browser-addr-empty { padding: 6px 9px; color: var(--ink-2); font-size: 12px; }
 
 /* Per-session durable-mirror toggle, pinned to the right of the tab strip. */
 .session-mirror-toggle {

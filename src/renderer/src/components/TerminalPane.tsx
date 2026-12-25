@@ -31,6 +31,10 @@ import { resolveTabBusy } from '../sessionStatusMerge';
 import { useBlinkSync } from '../blinkSync';
 import { usePortalMenu } from './portalMenu';
 import { isNewShellShortcut, SHELL_TAB_NAME } from '../shellTabs';
+import { isNewBrowserShortcut, newBrowserTabId, tabForUrl } from '../browserTabs';
+import { browserTabLabel } from '../../../preload/browserTypes';
+import type { ServingPort } from '../../../preload';
+import { BrowserTab } from './BrowserTab';
 import { IconAuto, IconChapters, IconEject, IconPencil, IconRefresh, IconTrash } from './menuIcons';
 
 /** How long a remote tab menu waits for the host's session list. */
@@ -196,6 +200,15 @@ interface Props {
   canShell?: boolean;
   /** A shell tab couldn't be opened (non-container workspace, runner image too old). */
   onShellError?: (message: string) => void;
+  /** Container workspaces: the `+` menu offers New browser tab (D229). */
+  canBrowse?: boolean;
+  /** Open (or, unless `newTab`, focus a same-origin) browser tab — previews and page window.open. */
+  browserRequest?: { url: string; newTab: boolean; token: number } | null;
+  onBrowserRequestConsumed?: () => void;
+  onBrowserError?: (message: string) => void;
+  /** This workspace's Serving ports, for the browser address dropdown. */
+  servingPorts?: ServingPort[];
+  workspaceName?: string;
 }
 
 function contextBarPct(summary: WorkspaceObservabilitySummary | null): number {
@@ -224,8 +237,13 @@ interface Session {
   mirror?: MirrorSetting;
   /** When true, `name` tracks Claude's session summary; a manual rename clears it. */
   autoName?: boolean;
-  kind?: 'shell';
+  /** Absent = a Claude session. */
+  kind?: 'shell' | 'browser';
+  /** Browser tabs: the last committed page. */
+  url?: string;
 }
+
+const NO_PORTS: ServingPort[] = [];
 
 function uid(): string {
   return globalThis.crypto?.randomUUID?.() ?? `s-${Math.random().toString(36).slice(2, 10)}`;
@@ -273,7 +291,13 @@ export function TerminalPane({
   waitingSessionIds,
   busySessionIds,
   canShell = false,
-  onShellError
+  onShellError,
+  canBrowse = false,
+  browserRequest,
+  onBrowserRequestConsumed,
+  onBrowserError,
+  servingPorts = NO_PORTS,
+  workspaceName = ''
 }: Props) {
   // Transient `[committee]` toast (#123): show the injected message briefly so a
   // human watching this expert knows why text just appeared, then auto-dismiss.
@@ -346,7 +370,7 @@ export function TerminalPane({
     if (!loaded) return;
     onLiveIdsChange?.(
       workspaceId,
-      sessions.filter((s) => !endedIds.has(s.id) && s.kind !== 'shell').map((s) => s.id)
+      sessions.filter((s) => !endedIds.has(s.id) && !s.kind).map((s) => s.id)
     );
   }, [loaded, workspaceId, sessions, endedIds, onLiveIdsChange]);
   useEffect(() => {
@@ -418,9 +442,9 @@ export function TerminalPane({
   // auto-recreate path — every setActiveId call.
   useEffect(() => {
     if (!activeId || !workspaceId) return;
-    // A shell tab never has a transcript: treat it as fresh so App shows no session numbers.
-    const isShell = sessionsRef.current.some((x) => x.id === activeId && x.kind === 'shell');
-    onActiveTabChange?.(workspaceId, activeId, isShell || freshIdsRef.current.has(activeId));
+    // Shell and browser tabs never have a transcript: treat them as fresh so App shows no session numbers.
+    const noTranscript = sessionsRef.current.some((x) => x.id === activeId && !!x.kind);
+    onActiveTabChange?.(workspaceId, activeId, noTranscript || freshIdsRef.current.has(activeId));
   }, [activeId, workspaceId, onActiveTabChange]);
 
   const rules = paneRules(remoteTier, drain);
@@ -545,6 +569,47 @@ export function TerminalPane({
   }, [visible, shellAllowed]);
   const { menu: newMenu, toggle: toggleNewMenu, close: closeNewMenu } = usePortalMenu();
 
+  const browseAllowed = canBrowse && rules.canNew && !rules.remote;
+  function addBrowser(url?: string): void {
+    if (!loaded || paused || !browseAllowed) return;
+    const id = newBrowserTabId();
+    freshIdsRef.current.add(id);
+    setSessions((prev) => [...prev, { id, name: url ? browserTabLabel(url) : 'new tab', createdAt: Date.now(), kind: 'browser', ...(url ? { url } : {}) }]);
+    setActiveId(id);
+  }
+  const addBrowserRef = useRef(addBrowser);
+  addBrowserRef.current = addBrowser;
+  useEffect(() => {
+    if (!visible || !browseAllowed) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (!isNewBrowserShortcut(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      addBrowserRef.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [visible, browseAllowed]);
+  const lastBrowserToken = useRef<number | null>(null);
+  useEffect(() => {
+    if (!loaded || !browserRequest) return;
+    if (lastBrowserToken.current === browserRequest.token) return;
+    lastBrowserToken.current = browserRequest.token;
+    onBrowserRequestConsumed?.();
+    if (!browseAllowed) {
+      onBrowserError?.('The browser is only available in container workspaces');
+      return;
+    }
+    const existing = browserRequest.newTab ? undefined : tabForUrl(sessionsRef.current, browserRequest.url);
+    if (existing) setActiveId(existing.id);
+    else addBrowserRef.current(browserRequest.url);
+  }, [loaded, browserRequest, onBrowserRequestConsumed, browseAllowed, onBrowserError]);
+  const handleBrowserUrl = (id: string, url: string): void => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id && s.kind === 'browser' && s.url !== url ? { ...s, url, name: browserTabLabel(url) } : s))
+    );
+  };
+
   // Shell tabs show the title the shell sets; it isn't persisted.
   const [shellTitles, setShellTitles] = useState<Record<string, string>>({});
   const handleShellTitle = (id: string, title: string): void => {
@@ -628,7 +693,7 @@ export function TerminalPane({
     const resolve = async (): Promise<void> => {
       const next = new Map<string, string>();
       for (const s of sessionsRef.current) {
-        if (s.kind === 'shell') continue;
+        if (s.kind) continue;
         try {
           const sum = await window.api.observability.summaryForBrokerSession(workspaceId, s.id);
           if (sum?.sessionId) next.set(s.id, sum.sessionId);
@@ -716,7 +781,7 @@ export function TerminalPane({
   }, [loaded, reloadRequest, onReloadConsumed, rules.remote]);
   useEffect(() => {
     if (!pendingReload || !activeId) return;
-    if (sessions.find((s) => s.id === activeId)?.kind === 'shell') return;
+    if (sessions.find((s) => s.id === activeId)?.kind) return;
     if (busyIds.has(activeId)) return; // claude is working — defer until idle
     setPendingReload(false);
     setReloadTargets((prev) => ({ ...prev, [activeId]: ++reloadTokenRef.current }));
@@ -755,7 +820,7 @@ export function TerminalPane({
   }
 
   function requestRefresh(s: Session): void {
-    if (!loaded || s.kind === 'shell' || endedIds.has(s.id) || !refreshTriggerAllowed(rules, 'refresh')) return;
+    if (!loaded || s.kind || endedIds.has(s.id) || !refreshTriggerAllowed(rules, 'refresh')) return;
     setPendingRefresh((prev) => {
       if (prev.has(s.id)) return prev;
       const next = new Set(prev);
@@ -788,7 +853,8 @@ export function TerminalPane({
     // the detach is a no-op on an unknown handle. Only explicit tab-close reaps;
     // app quit leaves sessions alive for relaunch to re-attach. Remote tabs
     // only detach here (main decides); End session is the explicit CLOSE.
-    await window.api.pty.closeSessionByBroker(workspaceId, id).catch(() => {});
+    if (sessionsRef.current.find((s) => s.id === id)?.kind === 'browser') await window.api.browser.close(id).catch(() => {});
+    else await window.api.pty.closeSessionByBroker(workspaceId, id).catch(() => {});
     // Drop the closed tab from the ended-set so a future tab that
     // happens to recycle the id (unlikely with uid(), but cheap insurance)
     // doesn't inherit the prior ended state.
@@ -831,7 +897,7 @@ export function TerminalPane({
   // workspace default). Drives the tab-strip toggle.
   const activeSession = sessions.find((s) => s.id === activeId);
   const activeMirror: MirrorSetting = activeSession?.mirror ?? mirrorDefault;
-  const activeIsShell = activeSession?.kind === 'shell';
+  const activeIsShell = !!activeSession?.kind;
 
   // Flip the active session's override. Persists via the sessions effect and
   // applies live in the watcher (turning off stops further mirroring; turning
@@ -846,7 +912,7 @@ export function TerminalPane({
   // Tab × — if this session has a mirror file, ask before dropping the tab;
   // otherwise close immediately (nothing to clean up).
   async function requestClose(s: Session): Promise<void> {
-    if (s.kind === 'shell') return closeSession(s.id);
+    if (s.kind) return closeSession(s.id);
     const hasMirror = await window.api.mirror.hasForBrokerSession(workspaceId, s.id);
     if (hasMirror) setCloseTarget({ id: s.id, name: s.name });
     else await closeSession(s.id);
@@ -931,6 +997,42 @@ export function TerminalPane({
       <div className="session-tab-strip" role="tablist" aria-label="Terminal sessions">
         {sessions.map((s) => {
           const ended = endedIds.has(s.id);
+          if (s.kind === 'browser') {
+            const label = s.url ? browserTabLabel(s.url) : s.name;
+            return (
+              <div
+                key={s.id}
+                role="tab"
+                aria-selected={s.id === activeId}
+                className={`session-tab browser ${s.id === activeId ? 'active' : ''} ${dragSessionId === s.id ? 'dragging' : ''}`}
+                onClick={() => setActiveId(s.id)}
+                title={s.url ?? 'new tab'}
+                draggable
+                {...reorderDragHandlers({
+                  id: s.id,
+                  dragId: dragSessionId,
+                  setDragId: setDragSessionId,
+                  onReorder: reorderSessions
+                })}
+              >
+                <span className="session-tab-kind" aria-label="browser">
+                  ◍
+                </span>
+                <span className="session-tab-name">{label}</span>
+                <button
+                  className="session-tab-close"
+                  aria-label={`Close ${label}`}
+                  title="Close browser tab"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void closeSession(s.id);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            );
+          }
           if (s.kind === 'shell') {
             const label = shellTitles[s.id] || s.name;
             return (
@@ -1132,6 +1234,25 @@ export function TerminalPane({
               <span>New shell</span>
               <span className="ws-chip-menu-hint">Ctrl+Shift+`</span>
             </button>
+            <button
+              role="menuitem"
+              disabled={!browseAllowed}
+              aria-disabled={!browseAllowed}
+              title={browseAllowed ? 'A browser that reaches only what this workspace can reach' : 'The browser is only available in container workspaces'}
+              onClick={() => {
+                closeNewMenu();
+                addBrowser();
+              }}
+            >
+              <span className="session-new-glyph browser" aria-hidden="true">◍</span>
+              <span className="session-new-label">
+                <span>New browser tab</span>
+                {servingPorts.length > 0 && (
+                  <span className="session-new-sub">{servingPorts.slice(0, 3).map((p) => `:${p.port}`).join(' · ')}</span>
+                )}
+              </span>
+              <span className="ws-chip-menu-hint">Ctrl+Shift+B</span>
+            </button>
           </div>,
           document.body
         )}
@@ -1285,7 +1406,21 @@ export function TerminalPane({
         </div>
       </div>
       <div className={`session-stack ${paused ? 'paused' : ''}`}>
-        {sessions.map((s) => (
+        {sessions.map((s) =>
+          s.kind === 'browser' ? (
+            <div key={s.id} className="browser-tab-host" style={{ visibility: visible && s.id === activeId ? 'visible' : 'hidden' }}>
+              <BrowserTab
+                workspaceId={workspaceId}
+                workspaceName={workspaceName}
+                tabId={s.id}
+                initialUrl={s.url}
+                visible={visible && s.id === activeId && !paused}
+                servingPorts={servingPorts}
+                onUrl={handleBrowserUrl}
+                onError={(m) => onBrowserError?.(m)}
+              />
+            </div>
+          ) : (
           <TerminalSession
             key={s.id}
             containerId={containerId}
@@ -1322,7 +1457,8 @@ export function TerminalPane({
             shell={s.kind === 'shell'}
             onTitle={handleShellTitle}
           />
-        ))}
+          )
+        )}
         {loaded && sessions.length === 0 && rules.remote && (
           <div className="empty">
             <p>No sessions open here. Use Join… to open one that is running on the host.</p>

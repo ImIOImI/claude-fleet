@@ -557,6 +557,8 @@ export function App() {
     token: number;
   } | null>(null);
   const resumeTokenRef = useRef(0);
+  const [browserRequest, setBrowserRequest] = useState<{ workspaceId: string; url: string; newTab: boolean; token: number } | null>(null);
+  const browserTokenRef = useRef(0);
   const [activateRequest, setActivateRequest] = useState<{
     workspaceId: string;
     brokerSessionId: string;
@@ -757,7 +759,12 @@ export function App() {
     const name = workspacesRef.current.find((w) => w.id === workspaceId)?.name ?? 'workspace';
     void window.api.ports
       .open(workspaceId, port, via)
-      .then(({ hostPort }) => {
+      .then(({ hostPort, tabUrl }) => {
+        if (tabUrl) {
+          setSelectedId(workspaceId);
+          setBrowserRequest({ workspaceId, url: tabUrl, newTab: false, token: ++browserTokenRef.current });
+          return;
+        }
         if (hostPort === null) {
           pushToast(
             `Nothing is answering on port ${port} in ${name} anymore — the server may have stopped.`,
@@ -770,6 +777,18 @@ export function App() {
       .catch(() => {
         pushToast(`Couldn't open the preview for port ${port} in ${name}.`, 'Preview', 6000, 'error');
       });
+  }, []);
+
+  // A page's window.open / target=_blank opens a new browser tab in the same workspace (D229).
+  useEffect(() => {
+    const offOpen = window.api.browser.onOpenRequest(({ workspaceId, url }) => {
+      setBrowserRequest({ workspaceId, url, newTab: true, token: ++browserTokenRef.current });
+    });
+    const offNotice = window.api.browser.onNotice(({ message }) => pushToast(message, 'Browser', 6000, 'info'));
+    return () => {
+      offOpen();
+      offNotice();
+    };
   }, []);
 
   const killServingPort = useCallback((workspaceId: string, port: number) => {
@@ -1910,6 +1929,12 @@ export function App() {
                   onEndpointError={(m) => pushToast(m, 'Model server', 10_000, 'error')}
                   canShell={w.kind === 'container'}
                   onShellError={(m) => pushToast(m, 'Shell', 10_000, 'error')}
+                  canBrowse={w.kind === 'container'}
+                  browserRequest={browserRequest?.workspaceId === w.id ? browserRequest : null}
+                  onBrowserRequestConsumed={() => setBrowserRequest(null)}
+                  onBrowserError={(m) => pushToast(m, 'Browser', 10_000, 'error')}
+                  servingPorts={servingPorts[w.id]}
+                  workspaceName={w.name}
                   mirrorDefault={w.mirror.default}
                   cleanupDefault={w.mirror.cleanup}
                   containerId={w.containerId!}

@@ -18,6 +18,8 @@ function encodeJSON(type: number, value: unknown): Buffer {
   return out;
 }
 
+const dialPayloads: unknown[] = [];
+
 function startStub(sockPath: string): net.Server {
   const server = net.createServer((sock) => {
     let buf = Buffer.alloc(0);
@@ -30,8 +32,9 @@ function startStub(sockPath: string): net.Server {
         const payload = buf.subarray(5, 4 + total);
         buf = buf.subarray(4 + total);
         if (type === FrameType.DIAL) {
-          const { channel } = JSON.parse(payload.toString('utf8'));
-          sock.write(encodeJSON(FrameType.DIALED, { channel, ok: true }));
+          const req = JSON.parse(payload.toString('utf8'));
+          dialPayloads.push(req);
+          sock.write(encodeJSON(FrameType.DIALED, { channel: req.channel, ok: true }));
         } else if (type === FrameType.LISTPORTS) {
           sock.write(encodeJSON(FrameType.PORTS, { ports: [{ port: 3000 }, { port: 8080 }] }));
         }
@@ -54,6 +57,21 @@ describe('BrokerClient port-forward RPCs', () => {
     const resp = await client.dial(1, 3000);
     expect(resp.ok).toBe(true);
     expect(resp.channel).toBe(1);
+    client.close();
+  });
+
+  it('dial sends host/allow/deny only with a target', async () => {
+    const sock = path.join(mkdtempSync(path.join(tmpdir(), 'broker-test-')), 'b.sock');
+    server = startStub(sock);
+    const client = new BrokerClient(sock);
+    await client.ready();
+    dialPayloads.length = 0;
+    await client.dial(1, 3000);
+    await client.dial(2, 443, { host: 'app', allow: ['172.30.0.0/16'], deny: ['172.30.0.1'] });
+    expect(dialPayloads).toEqual([
+      { channel: 1, port: 3000 },
+      { channel: 2, port: 443, host: 'app', allow: ['172.30.0.0/16'], deny: ['172.30.0.1'] }
+    ]);
     client.close();
   });
 

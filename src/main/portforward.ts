@@ -25,6 +25,7 @@
 // 127.0.0.1 inside its container. No container ports are published.
 
 import net from 'node:net';
+import type { Duplex } from 'node:stream';
 import { BrokerClient, brokerPtyStream } from './broker.js';
 
 type BrokerEndpoint = string | { host: string; port: number };
@@ -78,6 +79,34 @@ async function httpProbe(
   } finally {
     client.close();
   }
+}
+
+/** A dialed broker channel as a stream; destroying it CLOSEs the channel and the client. */
+export function brokerChannelDuplex(client: BrokerClient, channel: number): Duplex {
+  const duplex = brokerPtyStream(client, channel);
+  duplex.once('close', () => {
+    void client.closeChannel(channel).catch(() => undefined);
+    client.close();
+  });
+  return duplex;
+}
+
+/** Relay bytes both ways. The far end finishing ends the socket gracefully; any close or error tears both down. */
+export function splice(socket: Duplex, upstream: Duplex): void {
+  let done = false;
+  const teardown = (graceful = false): void => {
+    if (done) return;
+    done = true;
+    upstream.destroy();
+    if (graceful) socket.end();
+    else socket.destroy();
+  };
+  socket.pipe(upstream);
+  upstream.pipe(socket, { end: false });
+  socket.on('close', () => teardown());
+  socket.on('error', () => teardown());
+  upstream.on('end', () => teardown(true));
+  upstream.on('error', () => teardown());
 }
 
 /** Pure detection diff: which scanned ports are new vs `prev`, after
@@ -331,6 +360,7 @@ export class PortForwardManager {
     const sockets = new Set<net.Socket>();
     const server = net.createServer((socket) => {
       sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
       const client = this.deps.makeClient(endpoint);
       client
         .ready()
@@ -341,27 +371,9 @@ export class PortForwardManager {
             client.close();
             return;
           }
-          const duplex = brokerPtyStream(client, 1);
-          socket.pipe(duplex);
-          duplex.pipe(socket);
-          let closed = false;
-          const cleanup = (endSocket = false): void => {
-            if (closed) return;
-            closed = true;
-            sockets.delete(socket);
-            void client.closeChannel(1).catch(() => undefined);
-            duplex.destroy();
-            client.close();
-            if (endSocket) socket.end();
-            else socket.destroy();
-          };
-          socket.on('close', () => cleanup());
-          socket.on('error', () => cleanup());
-          duplex.on('end', () => cleanup(true));
-          duplex.on('error', () => cleanup());
+          splice(socket, brokerChannelDuplex(client, 1));
         })
         .catch(() => {
-          sockets.delete(socket);
           socket.destroy();
           client.close();
         });

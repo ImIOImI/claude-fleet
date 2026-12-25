@@ -42,6 +42,8 @@ import type { VaultEntry, VaultWorkspaceEdit } from './vaultTypes';
 export type { VaultEntry, VaultLine, VaultLineMode, VaultWorkspaceEdit } from './vaultTypes';
 export { FLEET_KEYS, FLEET_KEY_NAMES } from './fleetKeys';
 export type { FleetKey } from './fleetKeys';
+import type { BrowserBounds, BrowserOpenRequest, BrowserTabState } from './browserTypes';
+export type { BrowserBounds, BrowserOpenRequest, BrowserTabState } from './browserTypes';
 
 /** Outcome of a `pty:resize`. Lives here because preload is the IPC contract
  *  surface: main imports it type-only, and the renderer picks it up through
@@ -76,8 +78,10 @@ export interface SessionEntry {
   mirror?: 'on' | 'off';
   /** When true, the tab name tracks Claude's session summary (auto-rename). */
   autoName?: boolean;
-  /** 'shell': a container shell tab (D232), never mapped to a transcript. Absent = a Claude session. */
-  kind?: 'shell';
+  /** 'shell': a container shell tab (D232); 'browser': an in-app browser tab (D229). Neither maps to a transcript. Absent = a Claude session. */
+  kind?: 'shell' | 'browser';
+  /** Browser tabs: the page to reopen after a restart (http(s) only). */
+  url?: string;
 }
 export interface SessionInventory {
   version: 1;
@@ -1052,6 +1056,37 @@ const api = {
       return () => ipcRenderer.removeListener(channel, handler);
     }
   },
+  /** In-app browser tabs (D229): a sandboxed view main lays over the tab's placeholder. */
+  browser: {
+    /** Create (or, with a known `tabId`, re-bind) a browser tab; rejects with a user-facing message. */
+    open: (workspaceId: string, url?: string, tabId?: string): Promise<{ tabId: string }> =>
+      ipcRenderer.invoke('browser:open', workspaceId, url, tabId),
+    navigate: (tabId: string, url: string): Promise<void> => ipcRenderer.invoke('browser:navigate', tabId, url),
+    back: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:back', tabId),
+    forward: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:forward', tabId),
+    reload: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:reload', tabId),
+    devtools: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:devtools', tabId),
+    /** Placeholder rect in CSS px; null hides the view (tab hidden, overlay open, pane unmounted). */
+    setBounds: (tabId: string, rect: BrowserBounds | null): Promise<void> => ipcRenderer.invoke('browser:setBounds', tabId, rect),
+    close: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:close', tabId),
+    onState: (cb: (tabId: string, state: BrowserTabState) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, tabId: string, state: BrowserTabState): void => cb(tabId, state);
+      ipcRenderer.on('browser:state', handler);
+      return () => ipcRenderer.removeListener('browser:state', handler);
+    },
+    /** A page called window.open / followed a target=_blank link. */
+    onOpenRequest: (cb: (req: BrowserOpenRequest) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, req: BrowserOpenRequest): void => cb(req);
+      ipcRenderer.on('browser:openRequest', handler);
+      return () => ipcRenderer.removeListener('browser:openRequest', handler);
+    },
+    /** A blocked download and similar one-line notices. */
+    onNotice: (cb: (n: { workspaceId: string; message: string }) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, n: { workspaceId: string; message: string }): void => cb(n);
+      ipcRenderer.on('browser:notice', handler);
+      return () => ipcRenderer.removeListener('browser:notice', handler);
+    }
+  },
   ports: {
     /** Subscribe to preview popup cues. Returns an unsubscribe function. */
     onDetected: (cb: (p: PortDetected) => void): (() => void) => {
@@ -1060,10 +1095,17 @@ const api = {
       ipcRenderer.on(channel, handler);
       return () => ipcRenderer.removeListener(channel, handler);
     },
-    /** Open the preview in the system browser; null when nothing answers on the
-     *  port anymore. `via` is recorded for exposure tracking. */
-    open: (workspaceId: string, containerPort: number, via: PortOpenVia = 'rail'): Promise<{ hostPort: number | null }> =>
-      ipcRenderer.invoke('ports:open', workspaceId, containerPort, via),
+    /** Open a preview. Container ports default to a browser tab: the reply carries
+     *  `tabUrl` for the renderer to open. `target: 'external'` (and local ports) use the
+     *  system browser. `hostPort` null and no `tabUrl` when nothing answers on the port
+     *  anymore. `via` is recorded for exposure tracking. */
+    open: (
+      workspaceId: string,
+      containerPort: number,
+      via: PortOpenVia = 'rail',
+      opts?: { target?: 'tab' | 'external' }
+    ): Promise<{ hostPort: number | null; tabUrl?: string }> =>
+      ipcRenderer.invoke('ports:open', workspaceId, containerPort, via, opts),
     /** The user closed a preview popup with ✕. */
     dismiss: (workspaceId: string, port: number): Promise<void> =>
       ipcRenderer.invoke('ports:dismiss', workspaceId, port),
