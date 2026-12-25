@@ -49,8 +49,8 @@ export interface Backend {
     cols: number,
     rows: number,
     resumeOf?: string,
-    /** `foreground`: the attaching tab is visible; local spawns it first. `noCreate`: remote only, a missing session fails. */
-    opts?: { foreground?: boolean; noCreate?: boolean }
+    /** `foreground`: the attaching tab is visible; local spawns it first. `noCreate`: remote only, a missing session fails. `shell`: container only, a missing session is CREATEd as a shell. */
+    opts?: { foreground?: boolean; noCreate?: boolean; shell?: boolean }
   ): Promise<PtyHandle>;
   /** Drop a tab's attach that is queued but has not spawned yet. Local only. */
   cancelPendingAttach?(workspaceId: string, sessionId: string): boolean;

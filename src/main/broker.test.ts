@@ -280,6 +280,16 @@ describe('drain frames', () => {
     await q;
     expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).toEqual({ id: 'b', cols: 80, rows: 24 });
   });
+
+  it('createSession sends shell only when asked; STATE keeps shell flags and features', async () => {
+    const { client, toClient, fromClient } = pair();
+    const p = client.createSession('s', 100, 30, undefined, { shell: true });
+    toClient.write(encodeFrame(FrameType.CREATED, Buffer.from('{"id":"s","ok":true}')));
+    await p;
+    expect(JSON.parse(fromClient.at(-1)!.subarray(5).toString())).toEqual({ id: 's', cols: 100, rows: 30, shell: true });
+    expect(parseBrokerState('{"instance":"i","phase":"serving","features":["script","shell"],"sessions":[{"id":"s","alive":true,"shell":true},{"id":"c","alive":true,"shell":"yes"}]}'))
+      .toEqual({ instance: 'i', phase: 'serving', features: ['script', 'shell'], sessions: [{ id: 's', alive: true, shell: true }, { id: 'c', alive: true }] });
+  });
 });
 
 describe('CLOSE', () => {

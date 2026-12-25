@@ -6,6 +6,7 @@ package session
 
 import (
 	"errors"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -17,6 +18,8 @@ type ManagerConfig struct {
 	// OnChange runs after a session is created, ends or is closed.
 	OnChange func()
 	Script   ScriptConfig
+	// ShellDir is a shell session's cwd ("/workspace"); the user's home when it is missing.
+	ShellDir string
 }
 
 type Manager struct {
@@ -32,6 +35,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.ClaudeExec == "" {
 		cfg.ClaudeExec = "claude"
 	}
+	if cfg.ShellDir == "" {
+		cfg.ShellDir = "/workspace"
+	}
 	cfg.Script = cfg.Script.withDefaults()
 	return &Manager{cfg: cfg, sessions: map[string]*Session{}}
 }
@@ -46,16 +52,40 @@ func (m *Manager) Create(id string, cols, rows uint16, args []string) (*Session,
 // args, when non-empty, are appended to the claude exec (e.g.
 // ["--resume", "<uuid>"] to resume a prior session).
 func (m *Manager) CreateWith(id string, cols, rows uint16, args []string, headless bool) (*Session, error) {
+	return m.createPTY(id, m.cfg.ClaudeExec, args, cols, rows, headless, "", false)
+}
+
+// CreateShell spawns `$SHELL -l` (bash when unset) in a PTY under id, with the same lifecycle as a claude session.
+func (m *Manager) CreateShell(id string, cols, rows uint16) (*Session, error) {
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "bash"
+	}
+	return m.createPTY(id, shell, []string{"-l"}, cols, rows, false, shellDir(m.cfg.ShellDir), true)
+}
+
+func shellDir(dir string) string {
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		return dir
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return home
+	}
+	return "/"
+}
+
+func (m *Manager) createPTY(id, command string, args []string, cols, rows uint16, headless bool, dir string, shell bool) (*Session, error) {
 	m.mu.Lock()
 	if _, ok := m.sessions[id]; ok {
 		m.mu.Unlock()
 		return nil, ErrIDInUse
 	}
-	s, err := newSession(id, m.cfg.ClaudeExec, args, cols, rows, m.cfg.RingBufBytes, headless)
+	s, err := newSession(id, command, args, cols, rows, m.cfg.RingBufBytes, headless, dir, shell)
 	if err != nil {
 		m.mu.Unlock()
 		return nil, err
 	}
+	s.shell = shell
 	s.onEnd = m.changed
 	m.sessions[id] = s
 	m.mu.Unlock()
@@ -157,7 +187,7 @@ func (m *Manager) List() []SessionInfo {
 	defer m.mu.Unlock()
 	out := make([]SessionInfo, 0, len(m.sessions))
 	for id, s := range m.sessions {
-		out = append(out, SessionInfo{ID: id, Alive: s.Alive(), Ended: s.EndReason()})
+		out = append(out, SessionInfo{ID: id, Alive: s.Alive(), Ended: s.EndReason(), Shell: s.shell})
 	}
 	return out
 }
@@ -200,6 +230,7 @@ type SessionInfo struct {
 	ID    string
 	Alive bool
 	Ended string
+	Shell bool
 }
 
 type Snap struct {
@@ -207,6 +238,7 @@ type Snap struct {
 	Alive    bool
 	Headless bool
 	Script   bool
+	Shell    bool
 	Pid      int
 	Ended    string
 }
@@ -216,7 +248,7 @@ func (m *Manager) Snapshot() []Snap {
 	m.mu.Lock()
 	out := make([]Snap, 0, len(m.sessions))
 	for id, s := range m.sessions {
-		out = append(out, Snap{ID: id, Alive: s.Alive(), Headless: s.headless, Script: s.IsScript(), Pid: s.Pid(), Ended: s.EndReason()})
+		out = append(out, Snap{ID: id, Alive: s.Alive(), Headless: s.headless, Script: s.IsScript(), Shell: s.shell, Pid: s.Pid(), Ended: s.EndReason()})
 	}
 	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

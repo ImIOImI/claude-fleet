@@ -30,6 +30,7 @@ import { reorderDragHandlers } from '../dropIngestion';
 import { resolveTabBusy } from '../sessionStatusMerge';
 import { useBlinkSync } from '../blinkSync';
 import { usePortalMenu } from './portalMenu';
+import { isNewShellShortcut, SHELL_TAB_NAME } from '../shellTabs';
 import { IconAuto, IconChapters, IconEject, IconPencil, IconRefresh, IconTrash } from './menuIcons';
 
 /** How long a remote tab menu waits for the host's session list. */
@@ -191,6 +192,10 @@ interface Props {
    *  The raw title glyph governs only tabs whose broker→claude mapping is not
    *  yet resolved. */
   busySessionIds?: Set<string>;
+  /** Container workspaces: the `+` menu offers New shell (D232). */
+  canShell?: boolean;
+  /** A shell tab couldn't be opened (non-container workspace, runner image too old). */
+  onShellError?: (message: string) => void;
 }
 
 function contextBarPct(summary: WorkspaceObservabilitySummary | null): number {
@@ -219,6 +224,7 @@ interface Session {
   mirror?: MirrorSetting;
   /** When true, `name` tracks Claude's session summary; a manual rename clears it. */
   autoName?: boolean;
+  kind?: 'shell';
 }
 
 function uid(): string {
@@ -265,7 +271,9 @@ export function TerminalPane({
   onRefreshRequested,
   onRefreshUnresolved,
   waitingSessionIds,
-  busySessionIds
+  busySessionIds,
+  canShell = false,
+  onShellError
 }: Props) {
   // Transient `[committee]` toast (#123): show the injected message briefly so a
   // human watching this expert knows why text just appeared, then auto-dismiss.
@@ -338,7 +346,7 @@ export function TerminalPane({
     if (!loaded) return;
     onLiveIdsChange?.(
       workspaceId,
-      sessions.filter((s) => !endedIds.has(s.id)).map((s) => s.id)
+      sessions.filter((s) => !endedIds.has(s.id) && s.kind !== 'shell').map((s) => s.id)
     );
   }, [loaded, workspaceId, sessions, endedIds, onLiveIdsChange]);
   useEffect(() => {
@@ -410,7 +418,9 @@ export function TerminalPane({
   // auto-recreate path — every setActiveId call.
   useEffect(() => {
     if (!activeId || !workspaceId) return;
-    onActiveTabChange?.(workspaceId, activeId, freshIdsRef.current.has(activeId));
+    // A shell tab never has a transcript: treat it as fresh so App shows no session numbers.
+    const isShell = sessionsRef.current.some((x) => x.id === activeId && x.kind === 'shell');
+    onActiveTabChange?.(workspaceId, activeId, isShell || freshIdsRef.current.has(activeId));
   }, [activeId, workspaceId, onActiveTabChange]);
 
   const rules = paneRules(remoteTier, drain);
@@ -503,6 +513,44 @@ export function TerminalPane({
     setNextNum((n) => n + 1);
   }
 
+  const shellAllowed = canShell && rules.canNew && !rules.remote;
+  const addingShell = useRef(false);
+  async function addShell(): Promise<void> {
+    if (!loaded || paused || !shellAllowed || addingShell.current) return;
+    addingShell.current = true;
+    try {
+      const { id } = await window.api.sessions.createShell(workspaceId);
+      freshIdsRef.current.add(id);
+      setSessions((prev) => [...prev, { id, name: SHELL_TAB_NAME, createdAt: Date.now(), kind: 'shell' }]);
+      setActiveId(id);
+    } catch (err) {
+      onShellError?.(ipcErrorText(err));
+    } finally {
+      addingShell.current = false;
+    }
+  }
+  const addShellRef = useRef(addShell);
+  addShellRef.current = addShell;
+  useEffect(() => {
+    if (!visible || !shellAllowed) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (!isNewShellShortcut(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void addShellRef.current();
+    };
+    // Capture, so the focused xterm doesn't swallow it.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [visible, shellAllowed]);
+  const { menu: newMenu, toggle: toggleNewMenu, close: closeNewMenu } = usePortalMenu();
+
+  // Shell tabs show the title the shell sets; it isn't persisted.
+  const [shellTitles, setShellTitles] = useState<Record<string, string>>({});
+  const handleShellTitle = (id: string, title: string): void => {
+    setShellTitles((prev) => (prev[id] === title ? prev : { ...prev, [id]: title }));
+  };
+
   // Session-tab ⋮ menu: rename / auto-rename / close — shared portaled-menu
   // mechanics (state + close listeners + anchor math) live in usePortalMenu.
   const { menu: tabMenu, toggle: toggleTabMenu, close: closeTabMenu } = usePortalMenu();
@@ -580,6 +628,7 @@ export function TerminalPane({
     const resolve = async (): Promise<void> => {
       const next = new Map<string, string>();
       for (const s of sessionsRef.current) {
+        if (s.kind === 'shell') continue;
         try {
           const sum = await window.api.observability.summaryForBrokerSession(workspaceId, s.id);
           if (sum?.sessionId) next.set(s.id, sum.sessionId);
@@ -667,11 +716,12 @@ export function TerminalPane({
   }, [loaded, reloadRequest, onReloadConsumed, rules.remote]);
   useEffect(() => {
     if (!pendingReload || !activeId) return;
+    if (sessions.find((s) => s.id === activeId)?.kind === 'shell') return;
     if (busyIds.has(activeId)) return; // claude is working — defer until idle
     setPendingReload(false);
     setReloadTargets((prev) => ({ ...prev, [activeId]: ++reloadTokenRef.current }));
     onReloadStarted?.();
-  }, [pendingReload, activeId, busyIds, onReloadStarted]);
+  }, [pendingReload, activeId, busyIds, onReloadStarted, sessions]);
 
   // Manual chip-menu Refresh: a per-session queue. requestRefresh enqueues a
   // session id and shows the toast at click time; this effect drains the queue
@@ -705,7 +755,7 @@ export function TerminalPane({
   }
 
   function requestRefresh(s: Session): void {
-    if (!loaded || endedIds.has(s.id) || !refreshTriggerAllowed(rules, 'refresh')) return;
+    if (!loaded || s.kind === 'shell' || endedIds.has(s.id) || !refreshTriggerAllowed(rules, 'refresh')) return;
     setPendingRefresh((prev) => {
       if (prev.has(s.id)) return prev;
       const next = new Set(prev);
@@ -781,12 +831,13 @@ export function TerminalPane({
   // workspace default). Drives the tab-strip toggle.
   const activeSession = sessions.find((s) => s.id === activeId);
   const activeMirror: MirrorSetting = activeSession?.mirror ?? mirrorDefault;
+  const activeIsShell = activeSession?.kind === 'shell';
 
   // Flip the active session's override. Persists via the sessions effect and
   // applies live in the watcher (turning off stops further mirroring; turning
   // on starts from now — earlier turns aren't backfilled).
   function toggleMirror(): void {
-    if (!activeSession) return;
+    if (!activeSession || activeIsShell) return;
     const next: MirrorSetting = activeMirror === 'on' ? 'off' : 'on';
     setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? { ...s, mirror: next } : s)));
     void window.api.mirror.setOverride(workspaceId, activeSession.id, next);
@@ -795,6 +846,7 @@ export function TerminalPane({
   // Tab × — if this session has a mirror file, ask before dropping the tab;
   // otherwise close immediately (nothing to clean up).
   async function requestClose(s: Session): Promise<void> {
+    if (s.kind === 'shell') return closeSession(s.id);
     const hasMirror = await window.api.mirror.hasForBrokerSession(workspaceId, s.id);
     if (hasMirror) setCloseTarget({ id: s.id, name: s.name });
     else await closeSession(s.id);
@@ -879,6 +931,43 @@ export function TerminalPane({
       <div className="session-tab-strip" role="tablist" aria-label="Terminal sessions">
         {sessions.map((s) => {
           const ended = endedIds.has(s.id);
+          if (s.kind === 'shell') {
+            const label = shellTitles[s.id] || s.name;
+            return (
+              <div
+                key={s.id}
+                role="tab"
+                aria-selected={s.id === activeId}
+                className={`session-tab shell ${s.id === activeId ? 'active' : ''} ${ended ? 'ended' : ''} ${
+                  dragSessionId === s.id ? 'dragging' : ''
+                }`}
+                onClick={() => setActiveId(s.id)}
+                draggable
+                {...reorderDragHandlers({
+                  id: s.id,
+                  dragId: dragSessionId,
+                  setDragId: setDragSessionId,
+                  onReorder: reorderSessions
+                })}
+              >
+                <span className="session-tab-kind" aria-label={ended ? 'shell exited' : 'shell'} title={ended ? 'shell exited' : 'shell'}>
+                  $
+                </span>
+                <span className="session-tab-name">{label}</span>
+                <button
+                  className="session-tab-close"
+                  aria-label={`Close ${label}`}
+                  title="Close shell"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void closeSession(s.id);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            );
+          }
           const claudeId = claudeIdByBroker.get(s.id);
           const tabWaiting = !!claudeId && (waitingSessionIds?.has(claudeId) ?? false);
           // Busy dot on the same peer-reconciled set as the chip + Sessions list
@@ -949,15 +1038,31 @@ export function TerminalPane({
           );
         })}
         {rules.canNew && (
-          <button
-            className="session-tab-new"
-            onClick={addSession}
-            title="New session in this workspace"
-            aria-label="New session"
-            disabled={!loaded || paused}
-          >
-            +
-          </button>
+          <span className="session-tab-new-split">
+            <button
+              className="session-tab-new"
+              onClick={addSession}
+              title="New Claude session in this workspace"
+              aria-label="New session"
+              disabled={!loaded || paused}
+            >
+              +
+            </button>
+            <button
+              className="session-tab-new-caret"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleNewMenu(e.currentTarget, 'new');
+              }}
+              title="New tab…"
+              aria-label="New tab menu"
+              aria-haspopup="menu"
+              aria-expanded={newMenu !== null}
+              disabled={!loaded || paused}
+            >
+              ▾
+            </button>
+          </span>
         )}
         {rules.remote && (
           <button
@@ -982,7 +1087,7 @@ export function TerminalPane({
         <button
           className={`session-mirror-toggle ${activeMirror === 'on' ? 'on' : 'off'}`}
           onClick={toggleMirror}
-          disabled={!loaded || !activeSession}
+          disabled={!loaded || !activeSession || activeIsShell}
           aria-pressed={activeMirror === 'on'}
           title={
             activeMirror === 'on'
@@ -995,6 +1100,41 @@ export function TerminalPane({
         </button>
         )}
       </div>
+      {newMenu &&
+        createPortal(
+          <div
+            className="ws-chip-menu session-new-menu"
+            role="menu"
+            style={{ position: 'fixed', top: newMenu.top, left: newMenu.left }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              role="menuitem"
+              onClick={() => {
+                closeNewMenu();
+                addSession();
+              }}
+            >
+              <span className="session-new-glyph claude" aria-hidden="true" />
+              <span>New Claude session</span>
+            </button>
+            <button
+              role="menuitem"
+              disabled={!shellAllowed}
+              aria-disabled={!shellAllowed}
+              title={shellAllowed ? 'bash in this workspace\'s container' : 'Shell tabs are only available in container workspaces'}
+              onClick={() => {
+                closeNewMenu();
+                void addShell();
+              }}
+            >
+              <span className="session-new-glyph shell" aria-hidden="true">$</span>
+              <span>New shell</span>
+              <span className="ws-chip-menu-hint">Ctrl+Shift+`</span>
+            </button>
+          </div>,
+          document.body
+        )}
       {joinMenu &&
         createPortal(
           <div
@@ -1179,6 +1319,8 @@ export function TerminalPane({
             ssoUrl={ssoUrl ?? null}
             remoteName={remoteName}
             canRestart={rules.canRestart}
+            shell={s.kind === 'shell'}
+            onTitle={handleShellTitle}
           />
         ))}
         {loaded && sessions.length === 0 && rules.remote && (

@@ -2,6 +2,8 @@ package session
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -318,5 +320,35 @@ func TestManager_CloseDeadThenRecreateSameID(t *testing.T) {
 	}
 	if again == dead {
 		t.Fatal("Create after Close returned the dead session")
+	}
+}
+
+func TestManager_CreateShell(t *testing.T) {
+	dir := t.TempDir()
+	sh := filepath.Join(dir, "sh")
+	if err := os.WriteFile(sh, []byte("#!/bin/sh\necho \"cwd=$(pwd) args=$* sid=${CLAUDE_FLEET_BROKER_SESSION_ID:-none}\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", sh)
+	mgr := NewManager(ManagerConfig{RingBufBytes: 1024, ShellDir: dir})
+	defer mgr.CloseAll()
+	s, err := mgr.CreateShell("sh", 80, 24)
+	if err != nil {
+		t.Fatalf("CreateShell: %v", err)
+	}
+	<-s.Done()
+	if out := string(s.ring.ReplaySnapshot()); !strings.Contains(out, "cwd="+dir+" args=-l sid=none") {
+		t.Fatalf("got %q", out)
+	}
+	if !s.IsShell() || mgr.List()[0].Shell != true {
+		t.Fatal("shell flag not set")
+	}
+}
+
+func TestShellDirFallsBackToHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := shellDir(home + "/missing"); got != home {
+		t.Fatalf("got %q, want %q", got, home)
 	}
 }

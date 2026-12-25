@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -55,6 +56,7 @@ type Session struct {
 	done     chan struct{}
 
 	headless    bool
+	shell       bool
 	mark        string // end reason a drain action chose; applied at exit
 	terminating bool
 	endReason   string
@@ -80,14 +82,21 @@ type ChannelWriter interface {
 	WriteChannelData(channel uint32, body []byte) error
 }
 
-func newSession(id, command string, args []string, cols, rows uint16, ringBytes int, headless bool) (*Session, error) {
+func newSession(id, command string, args []string, cols, rows uint16, ringBytes int, headless bool, dir string, shell bool) (*Session, error) {
 	cmd := exec.Command(command, args...)
+	cmd.Dir = dir
 	// TERM for the TUI; CLAUDE_FLEET_BROKER_SESSION_ID so in-container hooks
 	// can pair their claude session with the tab that owns this PTY (#207).
-	cmd.Env = append(cmd.Environ(),
-		"TERM=xterm-256color",
-		"CLAUDE_FLEET_BROKER_SESSION_ID="+id,
-	)
+	// A shell omits it: a claude started inside it must not claim the shell tab.
+	for _, kv := range cmd.Environ() {
+		if !strings.HasPrefix(kv, "CLAUDE_FLEET_BROKER_SESSION_ID=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+	if !shell {
+		cmd.Env = append(cmd.Env, "CLAUDE_FLEET_BROKER_SESSION_ID="+id)
+	}
 	// Detach the child from the broker's controlling tty so signals
 	// the broker receives don't propagate automatically.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -264,6 +273,8 @@ func (s *Session) Pid() int {
 }
 
 func (s *Session) Headless() bool { return s.headless }
+
+func (s *Session) IsShell() bool { return s.shell }
 
 // EndReason is "" while the session is alive.
 func (s *Session) EndReason() string {

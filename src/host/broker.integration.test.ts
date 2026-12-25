@@ -129,7 +129,7 @@ describe.runIf(BIN)('fleet-host against the real broker', () => {
     const c = new BrokerClient(socket);
     await c.ready();
     try {
-      expect((await c.status())?.features).toEqual(['script']);
+      expect((await c.status())?.features).toEqual(['script', 'shell']);
       const created = await c.createSession('auto-01JC0000000000000000000000-sync', 0, 0, [], {
         headless: true,
         script: { run: 'echo "{\\"todo\\":{\\"title\\":\\"$FLEET_RUN_ID\\"}}"; echo warn >&2; exit 10', env: { FLEET_RUN_ID: 'r1' }, dir: `${scriptRoot}/automations/a`, timeoutMs: 5000 }
@@ -146,7 +146,7 @@ describe.runIf(BIN)('fleet-host against the real broker', () => {
 
   it('a script session refuses ATTACH, and brokerOps reads its result (D181)', async () => {
     const ops = brokerOps(socket);
-    expect((await ops.status!())?.features).toEqual(['script']);
+    expect((await ops.status!())?.features).toEqual(['script', 'shell']);
     expect(await ops.create('auto-01JC0000000000000000000001-hold', 0, 0, [], { headless: true, script: { run: 'sleep 30', env: {}, dir: `${scriptRoot}/automations/b`, timeoutMs: 60_000 } })).toMatchObject({ ok: true });
     const c = new BrokerClient(socket);
     await c.ready();

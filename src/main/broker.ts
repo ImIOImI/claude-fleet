@@ -167,13 +167,19 @@ export interface SessionInfo {
   alive: boolean;
   /** exit | drain-idle | drain-interrupted | drain-killed, once ended (drain-capable brokers). */
   ended?: string;
+  shell?: boolean;
 }
 
 export type DrainPhase = 'serving' | 'draining' | 'done';
-export interface BrokerStateSession { id: string; alive: boolean; headless?: boolean; ended?: string }
+export interface BrokerStateSession { id: string; alive: boolean; headless?: boolean; ended?: string; shell?: boolean }
 /** Times are epoch ms, present once a drain started. */
 export interface BrokerState { instance: string; phase: DrainPhase; features?: string[]; startedAt?: number; softAt?: number; hardAt?: number; sessions: BrokerStateSession[] }
 /** End reasons that cut a turn short (the drain's Esc/SIGINT, or its hard stop). */
+/** STATE.features entry of a broker that accepts `CREATE {shell: true}`. */
+export const FEATURE_SHELL = 'shell';
+export const SHELL_TOO_OLD = 'Recreate the workspace to use shell tabs (runner image too old)';
+export const SHELL_CONTAINER_ONLY = 'Shell tabs are only available in container workspaces';
+
 export const DRAIN_CUT_REASONS: ReadonlySet<string> = new Set(['drain-interrupted', 'drain-killed']);
 
 const DRAIN_PHASES = new Set<string>(['serving', 'draining', 'done']);
@@ -227,7 +233,7 @@ export function parseBrokerState(raw: string): BrokerState | null {
     if (!s || typeof s !== 'object') continue;
     const x = s as Record<string, unknown>;
     if (typeof x.id !== 'string' || typeof x.alive !== 'boolean') continue;
-    sessions.push({ id: x.id, alive: x.alive, ...(x.headless === true ? { headless: true } : {}), ...(typeof x.ended === 'string' ? { ended: x.ended } : {}) });
+    sessions.push({ id: x.id, alive: x.alive, ...(x.headless === true ? { headless: true } : {}), ...(typeof x.ended === 'string' ? { ended: x.ended } : {}), ...(x.shell === true ? { shell: true } : {}) });
   }
   // A phase from a newer broker is not serving: fail safe. Dropping the STATE would read as legacy (serving) after 5 s.
   const phase: DrainPhase = DRAIN_PHASES.has(r.phase) ? (r.phase as DrainPhase) : 'draining';
@@ -473,7 +479,7 @@ export class BrokerClient extends EventEmitter {
     cols: number,
     rows: number,
     args?: string[],
-    opts: { headless?: boolean; script?: BrokerScriptSpec } = {}
+    opts: { headless?: boolean; script?: BrokerScriptSpec; shell?: boolean } = {}
   ): Promise<CreateResponse> {
     const body = {
       id,
@@ -481,7 +487,8 @@ export class BrokerClient extends EventEmitter {
       rows,
       ...(args && args.length > 0 ? { args } : {}),
       ...(opts.headless ? { headless: true } : {}),
-      ...(opts.script ? { script: opts.script } : {})
+      ...(opts.script ? { script: opts.script } : {}),
+      ...(opts.shell ? { shell: true } : {})
     };
     const payload = await this.rpc(
       { type: FrameType.CREATE, payload: Buffer.from(JSON.stringify(body), 'utf8') },

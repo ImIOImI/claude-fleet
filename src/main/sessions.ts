@@ -42,6 +42,8 @@ export interface SessionEntry {
   // AI title) and is refreshed as the conversation evolves. A manual rename
   // turns this off. Absent = off (the default "main"/"session N" naming).
   autoName?: boolean;
+  // 'shell': `$SHELL -l` in the container (D232), never mapped to a transcript. Absent = a Claude session.
+  kind?: 'shell';
 }
 
 export interface SessionInventory {
@@ -84,7 +86,8 @@ export async function readInventory(workspaceId: string): Promise<SessionInvento
         ...s,
         resumeOf: typeof s.resumeOf === 'string' ? s.resumeOf : undefined,
         mirror: s.mirror === 'on' || s.mirror === 'off' ? s.mirror : undefined,
-        autoName: s.autoName === true ? true : undefined
+        autoName: s.autoName === true ? true : undefined,
+        kind: s.kind === 'shell' ? ('shell' as const) : undefined
       }));
     return {
       version: 1,

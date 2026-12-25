@@ -71,12 +71,12 @@ func (s *Server) stateNotice() proto.StateNotice {
 	} else {
 		st = drain.State{Instance: s.Instance, Phase: drain.PhaseServing, Sessions: s.mgr.Snapshot()}
 	}
-	out := proto.StateNotice{Instance: st.Instance, Phase: st.Phase, Features: []string{proto.FeatureScript}, Sessions: make([]proto.StateSession, len(st.Sessions))}
+	out := proto.StateNotice{Instance: st.Instance, Phase: st.Phase, Features: []string{proto.FeatureScript, proto.FeatureShell}, Sessions: make([]proto.StateSession, len(st.Sessions))}
 	if !st.StartedAt.IsZero() {
 		out.StartedAt, out.SoftAt, out.HardAt = st.StartedAt.UnixMilli(), st.SoftAt.UnixMilli(), st.HardAt.UnixMilli()
 	}
 	for i, x := range st.Sessions {
-		out.Sessions[i] = proto.StateSession{ID: x.ID, Alive: x.Alive, Headless: x.Headless, Ended: x.Ended}
+		out.Sessions[i] = proto.StateSession{ID: x.ID, Alive: x.Alive, Headless: x.Headless, Ended: x.Ended, Shell: x.Shell}
 	}
 	return out
 }
@@ -238,6 +238,15 @@ func (s *Server) dispatch(ft proto.FrameType, payload []byte, c *connState) erro
 		if s.phase() != drain.PhaseServing {
 			return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: ErrDraining})
 		}
+		if req.Shell {
+			if len(req.Args) > 0 || req.Script != nil || req.Headless {
+				return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: "shell: args, script and headless are not allowed"})
+			}
+			if _, err := s.mgr.CreateShell(req.ID, req.Cols, req.Rows); err != nil {
+				return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: err.Error()})
+			}
+			return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: true})
+		}
 		if req.Script != nil {
 			if len(req.Args) > 0 {
 				return cw.writeJSON(proto.FrameCreated, proto.CreateResponse{ID: req.ID, OK: false, Error: "script: args are not allowed"})
@@ -377,7 +386,7 @@ func (s *Server) dispatch(ft proto.FrameType, payload []byte, c *connState) erro
 		infos := s.mgr.List()
 		resp := proto.SessionsResponse{Sessions: make([]proto.SessionInfo, len(infos))}
 		for i, info := range infos {
-			resp.Sessions[i] = proto.SessionInfo{ID: info.ID, Alive: info.Alive, Ended: info.Ended}
+			resp.Sessions[i] = proto.SessionInfo{ID: info.ID, Alive: info.Alive, Ended: info.Ended, Shell: info.Shell}
 		}
 		return cw.writeJSON(proto.FrameSessions, resp)
 
