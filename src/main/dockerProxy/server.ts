@@ -268,7 +268,7 @@ export class DockerProxy {
       body?: Buffer;
       transform?: (status: number, body: Buffer) => Buffer;
       headers?: (h: http.IncomingHttpHeaders) => http.IncomingHttpHeaders;
-      tap?: (chunk: Buffer) => void;
+      tap?: (chunk: Buffer) => Promise<unknown>[];
       done?: (status: number) => void;
     } = {}
   ): void {
@@ -296,7 +296,24 @@ export class DockerProxy {
           return;
         }
         res.writeHead(status, o.headers ? o.headers(upRes.headers) : upRes.headers);
-        if (o.tap) upRes.on('data', o.tap);
+        if (o.tap) {
+          // The response ends only after tap's work settles, so a client never sees its build before it's recorded.
+          const pending: Promise<unknown>[] = [];
+          upRes.on('data', (c: Buffer) => {
+            pending.push(...o.tap!(c));
+            if (!res.write(c)) {
+              upRes.pause();
+              res.once('drain', () => upRes.resume());
+            }
+          });
+          upRes.on('end', () => {
+            void Promise.allSettled(pending).then(() => {
+              res.end();
+              o.done?.(status);
+            });
+          });
+          return;
+        }
         upRes.on('end', () => o.done?.(status));
         upRes.pipe(res);
       }
@@ -381,8 +398,9 @@ export class DockerProxy {
         return this.forward(req, res, req.url ?? pathname, {
           tap: (chunk) => {
             const text = tail + chunk.toString('utf8');
-            for (const id of builtImageIds(text)) void this.opts.images.add(id, 'build');
             tail = text.slice(-256);
+            return builtImageIds(text).map((id) =>
+              this.opts.images.add(id, 'build').catch((e) => this.opts.onError?.(`recording built ${id}: ${String(e)}`)));
           }
         });
       }

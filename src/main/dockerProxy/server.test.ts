@@ -315,7 +315,6 @@ describe('DockerProxy', () => {
       req.end('tar-bytes');
     });
     p2.close();
-    await new Promise((res) => setTimeout(res, 20));
     expect(await fresh.list()).toEqual([{ id: IMG_MINE, source: 'build' }]);
   });
 
