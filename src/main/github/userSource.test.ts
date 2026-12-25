@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createUserSource, READINESS_MESSAGES, type UserSourceDeps, type WorkspaceTokenResult, type WorkspaceTokenState } from './userSource.js';
 
-function rig(o: { clientId?: string | null; secretFor?: string | null; state?: WorkspaceTokenState; token?: WorkspaceTokenResult } = {}) {
+function rig(o: { clientId?: string | null; secretFor?: string | null; state?: WorkspaceTokenState; token?: WorkspaceTokenResult; vault?: boolean } = {}) {
   const reqs: Array<{ url: string; method: string; body: unknown }> = [];
   const fetch = (async (url: string, init: RequestInit) => {
     reqs.push({ url, method: String(init.method), body: JSON.parse(String(init.body)) });
@@ -16,6 +16,7 @@ function rig(o: { clientId?: string | null; secretFor?: string | null; state?: W
   const workspaceToken = vi.fn(async (): Promise<WorkspaceTokenResult> => o.token ?? byState);
   const deps: UserSourceDeps = {
     clientId: async () => clientId,
+    journalAvailable: async () => o.vault ?? true,
     clientSecret: async (id) => (id === secretFor ? 'secret_0123456789abcdef' : null),
     tokenState: async () => ({ state: o.state ?? 'available', login: o.state === 'signed-out' ? null : 'octocat' }),
     workspaceToken,
@@ -33,6 +34,8 @@ describe('createUserSource readiness', () => {
     ['no client ID', { clientId: null }, 'no-client-id'],
     ['an OAuth App client ID', { clientId: 'Ov23liXYZ' }, 'not-app-client-id'],
     ['a classic OAuth client ID', { clientId: '0123456789abcdef0123' }, 'not-app-client-id'],
+    ['no secret storage', { vault: false, secretFor: null }, 'no-vault'],
+    ['no secret storage, even with a secret read before', { vault: false }, 'no-vault'],
     ['no client secret', { secretFor: null }, 'no-secret'],
     ['a secret saved for another client ID', { secretFor: 'Iv23liOTHER' }, 'no-secret'],
     ['signed out', { state: 'signed-out' as const }, 'signed-out'],
@@ -44,6 +47,12 @@ describe('createUserSource readiness', () => {
     const s = await r.src.source();
     expect(s).toEqual({ ok: false, reason, message: READINESS_MESSAGES[reason as keyof typeof READINESS_MESSAGES] });
     expect(r.reqs).toEqual([]);
+  });
+
+  it('checks the client ID before secret storage (D226 order)', async () => {
+    expect(await rig({ clientId: null, vault: false }).src.readiness()).toMatchObject({ reason: 'no-client-id' });
+    expect(await rig({ clientId: 'Ov23liXYZ', vault: false }).src.readiness()).toMatchObject({ reason: 'not-app-client-id' });
+    expect(READINESS_MESSAGES['no-vault']).toMatch(/Secret storage isn't available/);
   });
 
   it('never refreshes from readiness', async () => {
@@ -65,7 +74,7 @@ describe('createUserSource minter', () => {
     if (!s.ok) throw new Error('not ready');
     expect(s.minter.login).toBe('octocat');
     const t = await s.minter.mint('acme/api', { contents: 'read' });
-    expect(t).toMatchObject({ token: 'ghu_scoped', expiresAt: Date.parse('2026-12-24T08:00:00Z') });
+    expect(t).toMatchObject({ token: 'ghu_scoped', clientId: 'Iv23liAAZlpUnK5QwwCB', expiresAt: Date.parse('2026-12-24T08:00:00Z') });
     await t.revoke();
     expect(r.reqs).toEqual([
       { url: 'https://gh.test/applications/Iv23liAAZlpUnK5QwwCB/token/scoped', method: 'POST', body: { access_token: 'ghu_base', target: 'acme', repositories: ['api'], permissions: { contents: 'read' } } },

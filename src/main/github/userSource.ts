@@ -10,6 +10,7 @@ import { revokeUserToken, scopeUserToken, type GithubAppCredentials, type UserTo
 export const READINESS_MESSAGES: Record<Exclude<GithubReadinessReason, 'ready'>, string> = {
   'no-client-id': "GitHub sign-in isn't set up. Enter the GitHub App's client ID in Settings → Account.",
   'not-app-client-id': "The client ID in Settings → Account isn't a GitHub App's (Iv…), so workspaces can't use this sign-in.",
+  'no-vault': "Secret storage isn't available on this computer, so workspace GitHub tokens can't be tracked for revocation and aren't issued.",
   'no-secret': "Add the GitHub App's client secret in Settings → Account.",
   'signed-out': 'Sign in with GitHub in Settings → Account.',
   'not-expiring': "Your GitHub sign-in doesn't expire, so it isn't a GitHub App sign-in. Sign in with GitHub again in Settings → Account.",
@@ -23,6 +24,8 @@ export type WorkspaceTokenResult =
 
 export interface UserSourceDeps {
   clientId(): Promise<string | null>;
+  /** Whether issued tokens can be journaled (D237). */
+  journalAvailable(): Promise<boolean>;
   /** The saved secret, only when it was saved for `clientId`. */
   clientSecret(clientId: string): Promise<string | null>;
   /** No refresh, no network. */
@@ -34,6 +37,7 @@ export interface UserSourceDeps {
 
 export interface IssuedUserToken {
   token: string;
+  clientId: string;
   expiresAt: number;
   /** Bound to the credentials it was minted with, so it still works after they change. */
   revoke(): Promise<void>;
@@ -58,6 +62,7 @@ export function createUserSource(deps: UserSourceDeps) {
     const clientId = await deps.clientId();
     if (!clientId) return 'no-client-id';
     if (githubClientIdKind(clientId) !== 'github-app') return 'not-app-client-id';
+    if (!(await deps.journalAvailable())) return 'no-vault';
     const clientSecret = await deps.clientSecret(clientId);
     return clientSecret ? { clientId, clientSecret } : 'no-secret';
   }
@@ -87,7 +92,7 @@ export function createUserSource(deps: UserSourceDeps) {
           login: w.login,
           async mint(repo, permissions) {
             const t = await scopeUserToken(c, { baseToken: w.token, repo, permissions, ...deps.http });
-            return { ...t, revoke: () => revokeUserToken(c, t.token, deps.http) };
+            return { ...t, clientId: c.clientId, revoke: () => revokeUserToken(c, t.token, deps.http) };
           }
         }
       };

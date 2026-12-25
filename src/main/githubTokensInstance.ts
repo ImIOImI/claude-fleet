@@ -7,7 +7,9 @@ import { readWorkspaceManifest, writeWorkspaceManifestGithubAccess } from './wor
 import { createGithubAccess, type GithubAccessService } from './githubAccess.js';
 import { createClientSecretStore, type ClientSecretStore } from './github/clientSecret.js';
 import { createUserSource, type UserSource, type WorkspaceTokenResult, type WorkspaceTokenState } from './github/userSource.js';
-import { GithubTokenBroker, type RevokeCause } from './github/tokenBroker.js';
+import { GithubTokenBroker, type RecoverRevoke, type RevokeCause } from './github/tokenBroker.js';
+import { createTokenJournal, type TokenJournal } from './github/tokenJournal.js';
+import { revokeUserToken } from './github/userTokens.js';
 import { auditRow } from './github/audit.js';
 import { writeGithubFiles, writeGithubShim } from './github/filesWriter.js';
 import { githubShimDir } from './github/containerEnv.js';
@@ -33,6 +35,7 @@ let broker: GithubTokenBroker | null = null;
 let access: GithubAccessService | null = null;
 let secrets: ClientSecretStore | null = null;
 let source: UserSource | null = null;
+let journal: TokenJournal | null = null;
 
 function broadcast(change: GithubChange): void {
   for (const w of BrowserWindow.getAllWindows()) {
@@ -75,9 +78,15 @@ function getClientSecrets(): ClientSecretStore {
   return secrets;
 }
 
+function getJournal(): TokenJournal {
+  journal ??= createTokenJournal(vault);
+  return journal;
+}
+
 function getUserSource(): UserSource {
   source ??= createUserSource({
     clientId,
+    journalAvailable: () => getJournal().available(),
     clientSecret: (id) => getClientSecrets().get(id),
     tokenState: () => signIn?.workspaceTokenState() ?? Promise.resolve({ state: 'signed-out' as const, login: null }),
     workspaceToken: () => signIn?.workspaceToken() ?? Promise.resolve({ ok: false as const, reason: 'signed-out' as const })
@@ -89,6 +98,7 @@ export function getGithubTokenBroker(): GithubTokenBroker {
   broker ??= new GithubTokenBroker({
     readWorkspace: readWorkspaceManifest,
     source: () => getUserSource().source(),
+    journal: getJournal(),
     onTokensChanged: pushTokens,
     log: (e) => logError(auditRow(e))
   });
@@ -122,9 +132,18 @@ export function githubSignInChanged(cause: RevokeCause | null): void {
   broadcast({ cause: 'readiness' });
 }
 
-/** Answer `fleet/githubToken` / `fleet/githubRevoke` on the MCP listeners and run the 15-minute sweep. */
+const revokeJournaled: RecoverRevoke = async (id, token) => {
+  const clientSecret = await getClientSecrets().get(id);
+  if (!clientSecret) return 'no-secret';
+  await revokeUserToken({ clientId: id, clientSecret }, token);
+  return 'revoked';
+};
+
+/** Revoke what an earlier run left outstanding, answer `fleet/githubToken` / `fleet/githubRevoke` on the MCP listeners and run the 15-minute sweep. */
 export function installGithubTokens(): void {
   const b = getGithubTokenBroker();
+  // Reads the journal before any request can add to it; the revokes run in the background.
+  void b.recover(revokeJournaled);
   setGithubTokenHandlers({ token: (id, p) => b.token(id, p), revoke: (id, p) => b.revokeToken(id, p), undelivered: (id, t) => b.revokeUndelivered(id, t) });
   setInterval(() => void b.sweep(), SWEEP_EVERY_MS).unref?.();
   void purgeLegacyAppKey();

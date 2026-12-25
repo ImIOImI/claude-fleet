@@ -1298,7 +1298,8 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
     const mint = vi.fn();
     const broker = new GithubTokenBroker({
       readWorkspace: async (id) => ({ id, kind: id === WS_A ? 'local' : 'remote', githubAccess: { repositories: ['acme/api'], level: 'write' } }),
-      source: async () => ({ ok: true, minter: { login: 'octocat', mint } })
+      source: async () => ({ ok: true, minter: { login: 'octocat', mint } }),
+      journal: { available: async () => true, add: async () => undefined, remove: async () => undefined, list: async () => [] },
     });
     setGithubTokenHandlers({ token: (id, p) => broker.token(id, p), revoke: (id, p) => broker.revokeToken(id, p), undelivered: (id, t) => broker.revokeUndelivered(id, t) });
     expect((await call(GITHUB_TOKEN_METHOD, WS_A, { repo: 'acme/api' })).error).toEqual({ code: -32001, message: MSG_NOT_CONTAINER });
@@ -1336,8 +1337,9 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
       readWorkspace: async (id) => ({ id, kind: 'container', githubAccess: { repositories: ['acme/api'], level: 'write' } }),
       source: async () => ({
         ok: true,
-        minter: { login: 'octocat', mint: async () => ({ token: 'ghu_late', expiresAt: Date.now() + 3_600_000, revoke: async () => void revoked.push('ghu_late') }) }
+        minter: { login: 'octocat', mint: async () => ({ token: 'ghu_late', clientId: 'Iv1', expiresAt: Date.now() + 3_600_000, revoke: async () => void revoked.push('ghu_late') }) }
       }),
+      journal: { available: async () => true, add: async () => undefined, remove: async () => undefined, list: async () => [] },
       log: (e) => logs.push(e)
     });
     setGithubTokenHandlers({ token: (id, p) => broker.token(id, p), revoke: (id, p) => broker.revokeToken(id, p), undelivered: (id, t) => broker.revokeUndelivered(id, t) });

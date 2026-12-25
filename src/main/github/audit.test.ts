@@ -32,8 +32,9 @@ describe('auditRow', () => {
       readWorkspace: async (id) => ({ id, kind: 'container', githubAccess: { repositories: ['acme/api'], level: 'write-prs' } }),
       source: async () => ({
         ok: true,
-        minter: { login: 'octocat', mint: async () => ({ token: 'ghu_SECRETTOKEN', expiresAt: Date.now() + 60_000, revoke: vi.fn(async () => undefined) }) }
+        minter: { login: 'octocat', mint: async () => ({ token: 'ghu_SECRETTOKEN', clientId: 'Iv1', expiresAt: Date.now() + 60_000, revoke: vi.fn(async () => undefined) }) }
       }),
+      journal: { available: async () => true, add: async () => undefined, remove: async () => undefined, list: async () => [] },
       log: (e: TokenBrokerLogEntry) => rows.push(auditRow(e))
     });
     const { token } = await broker.token('W', { repo: 'acme/api' });

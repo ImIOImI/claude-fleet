@@ -25,7 +25,9 @@ export function auditRow(e: TokenBrokerLogEntry): GithubAuditRow {
     issuedAt: iso(e.issuedAt),
     revokedAt: iso(e.revokedAt),
     expiresAt: iso(e.expiresAt),
-    cause: e.cause
+    cause: e.cause,
+    attempt: e.attempt === undefined ? undefined : String(e.attempt),
+    retry: e.retry
   };
   return {
     source: 'main',

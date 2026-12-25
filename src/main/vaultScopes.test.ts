@@ -5,6 +5,7 @@ import {
   IDENTITY_VAULT_PREFIX,
   GITHUB_IDENTITY_SCOPE,
   GITHUB_CLIENT_SECRET_SCOPE,
+  GITHUB_OUTSTANDING_SCOPE,
   LEGACY_GITHUB_APP_SCOPE,
   RESERVED_VAULT_PREFIXES,
   sourceVaultScope,
@@ -65,7 +66,8 @@ describe('identity scope', () => {
     expect(GITHUB_CLIENT_SECRET_SCOPE).toBe('identity:github-client');
     expect(GITHUB_CLIENT_SECRET_SCOPE).not.toBe(GITHUB_IDENTITY_SCOPE);
     expect(LEGACY_GITHUB_APP_SCOPE).toBe('identity:github-app');
-    for (const s of [GITHUB_CLIENT_SECRET_SCOPE, LEGACY_GITHUB_APP_SCOPE]) {
+    expect(GITHUB_OUTSTANDING_SCOPE).toBe('identity:github-outstanding');
+    for (const s of [GITHUB_CLIENT_SECRET_SCOPE, GITHUB_OUTSTANDING_SCOPE, LEGACY_GITHUB_APP_SCOPE]) {
       expect(() => assertRendererWorkspaceId(s)).toThrow(/workspace id/);
       expect(() => assertNotReservedVaultScope(s)).toThrow(/reserved/);
     }

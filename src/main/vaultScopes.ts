@@ -22,6 +22,10 @@ export const AWS_IDENTITY_SCOPE = `${IDENTITY_VAULT_PREFIX}aws`;
  *  identity:github so sign-out, which purges that scope, can still revoke workspace tokens. */
 export const GITHUB_CLIENT_SECRET_SCOPE = `${IDENTITY_VAULT_PREFIX}github-client`;
 export const GITHUB_CLIENT_SECRET_KEY = 'CLIENT_SECRET';
+/** Workspace user tokens issued and not yet revoked: key TOKENS (JSON { <sha256>: entry }).
+ *  Revoked at the next start (github/tokenJournal.ts). */
+export const GITHUB_OUTSTANDING_SCOPE = `${IDENTITY_VAULT_PREFIX}github-outstanding`;
+export const GITHUB_OUTSTANDING_KEY = 'TOKENS';
 /** No longer written; purged at start. */
 export const LEGACY_GITHUB_APP_SCOPE = `${IDENTITY_VAULT_PREFIX}github-app`;
 /** Scope prefix of the store's own credentials. Host-only. */
