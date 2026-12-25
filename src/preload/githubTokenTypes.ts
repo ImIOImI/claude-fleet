@@ -14,7 +14,7 @@ export interface GithubAccess {
   level: GithubAccessLevel;
 }
 
-export type GithubReadinessReason = 'ready' | 'no-client-id' | 'not-app-client-id' | 'no-secret' | 'signed-out' | 'not-expiring' | 'unavailable';
+export type GithubReadinessReason = 'ready' | 'no-client-id' | 'not-app-client-id' | 'no-vault' | 'no-secret' | 'signed-out' | 'not-expiring' | 'unavailable';
 
 /** github:readiness: whether workspaces can get tokens now, and as whom. */
 export interface GithubReadiness {

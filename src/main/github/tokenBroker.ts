@@ -3,16 +3,18 @@
 // signed-in user's token to that one repo at the workspace's level, and revoke
 // it when the operation ends, its access changes, the sign-in changes, or 15
 // minutes pass. Spec: 2026-12-23-workspace-github-tokens-design.md (D207–D218,
-// D219–).
+// D219–, D237).
 //
-// An outstanding token is held in memory only, keyed by its SHA-256, because
-// revoking it needs the token itself; it is never logged, persisted or returned
-// anywhere but to the workspace it was minted for.
+// An outstanding token is held in memory, keyed by its SHA-256, and journaled
+// in the vault before it is handed out, so the next start can revoke what a
+// quit or crash left behind. It is never logged or returned anywhere but to the
+// workspace it was minted for.
 
 import { createHash } from 'node:crypto';
 import { parseGithubRepo, type GithubAccess, type GithubAccessLevel } from '../../preload/githubTokenTypes.js';
 import type { Permissions } from '../../host/appToken.js';
 import type { UserMinter, UserSourceResult } from './userSource.js';
+import type { JournalEntry, TokenJournal } from './tokenJournal.js';
 
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
 export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
@@ -22,6 +24,7 @@ const HOUR_MS = 60 * 60_000;
 const MAX_TOKEN_CHARS = 512;
 
 export const MSG_NOT_CONTAINER = 'claude-fleet: GitHub access is only available in container workspaces.';
+export const MSG_NOT_JOURNALED = "claude-fleet: the GitHub token couldn't be saved for revocation (secret storage failed), so it was revoked. Retry.";
 export const MSG_ACCESS_CHANGED = "claude-fleet: this workspace's GitHub access changed during the request. Retry.";
 export const msgNotInList = (repo: string): string =>
   `claude-fleet: ${repo} isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.`;
@@ -67,6 +70,7 @@ export interface TokenBrokerDeps {
   readWorkspace: (id: string) => Promise<TokenBrokerWorkspace | null>;
   /** The signed-in user's minter, or why there is none. */
   source: () => Promise<UserSourceResult>;
+  journal: TokenJournal;
   now?: () => number;
   log?: (e: TokenBrokerLogEntry) => void;
   /** Issued or outstanding counts changed for the workspace. */
@@ -86,16 +90,12 @@ export interface GithubTokenReply {
   expiresAt: string;
 }
 
-interface Outstanding {
-  workspaceId: string;
-  repo: string;
-  level: GithubAccessLevel;
-  login: string;
-  issuedAt: number;
-  expiresAt: number;
-  token: string;
+interface Outstanding extends JournalEntry {
   revoke: () => Promise<void>;
 }
+
+/** Revokes a token journaled by an earlier run with the secret saved for its client ID. */
+export type RecoverRevoke = (clientId: string, token: string) => Promise<'revoked' | 'no-secret'>;
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
@@ -112,7 +112,7 @@ function refusal(err: unknown, repo: string, login: string | null): { message: s
   return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false };
 }
 
-export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered';
+export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered' | 'not-journaled' | 'restart';
 
 export class GithubTokenBroker {
   private readonly outstanding = new Map<string, Outstanding>();
@@ -140,7 +140,7 @@ export class GithubTokenBroker {
       const startWs = wsEpochAt();
       const { minter, level } = await this.authorize(callerId, repo, shown);
       login = minter.login;
-      let t: { token: string; expiresAt: number; revoke: () => Promise<void> };
+      let t: { token: string; clientId: string; expiresAt: number; revoke: () => Promise<void> };
       try {
         t = await minter.mint(repo!, levelPermissions(level));
       } catch (err) {
@@ -150,7 +150,14 @@ export class GithubTokenBroker {
       }
       const issuedAt = this.now();
       const key = sha256(t.token);
-      this.outstanding.set(key, { workspaceId: callerId, repo: repo!, level, login, issuedAt, expiresAt: t.expiresAt, token: t.token, revoke: t.revoke });
+      const entry: JournalEntry = { token: t.token, clientId: t.clientId, workspaceId: callerId, repo: repo!, level, login, issuedAt, expiresAt: t.expiresAt };
+      this.outstanding.set(key, { ...entry, revoke: t.revoke });
+      try {
+        await this.deps.journal.add(key, entry);
+      } catch {
+        await this.revokeEntries([key], 'revoked', 'not-journaled');
+        throw new GithubTokenError(MSG_NOT_JOURNALED);
+      }
       if (this.epoch !== startGlobal || wsEpochAt() !== startWs) {
         // A revoke ran while minting without this token. After a revoke-all (sign-in, client ID or secret) it never survives.
         let still = false;
@@ -218,14 +225,44 @@ export class GithubTokenBroker {
   async sweep(): Promise<void> {
     const now = this.now();
     const due: string[] = [];
+    const expired: string[] = [];
     for (const [k, e] of this.outstanding) {
       if (e.expiresAt <= now) {
         this.outstanding.delete(k);
+        expired.push(k);
         this.log({ workspaceId: e.workspaceId, repo: e.repo, outcome: 'expired', login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt });
         this.changed(e.workspaceId);
       } else if (now - e.issuedAt >= SWEEP_AFTER_MS) due.push(k);
     }
-    await this.revokeEntries(due, 'swept', 'sweep');
+    await Promise.all([this.unjournal(expired), this.revokeEntries(due, 'swept', 'sweep')]);
+  }
+
+  /**
+   * At start: revoke every token an earlier run journaled and drop the expired
+   * ones, then remove those records. Call before serving requests: the journal
+   * is read first, so tokens minted meanwhile are left alone.
+   */
+  async recover(revoke: RecoverRevoke): Promise<void> {
+    let entries: Array<[string, JournalEntry]>;
+    try {
+      entries = await this.deps.journal.list();
+    } catch {
+      return;
+    }
+    const now = this.now();
+    await Promise.all(
+      entries.map(async ([, e]) => {
+        const audit = { workspaceId: e.workspaceId, repo: e.repo, login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt, cause: 'restart' as const };
+        if (e.expiresAt <= now) return this.log({ ...audit, outcome: 'expired' });
+        try {
+          const r = await revoke(e.clientId, e.token);
+          this.log(r === 'no-secret' ? { ...audit, outcome: 'revoke-failed', code: 'no-secret' } : { ...audit, outcome: 'revoked', revokedAt: this.now() });
+        } catch (err) {
+          this.log({ ...audit, outcome: 'revoke-failed', code: refusal(err, e.repo, null).code });
+        }
+      })
+    );
+    await this.unjournal(entries.map(([k]) => k));
   }
 
   /** The workspace's access changed: revoke tokens it no longer covers (all, if the level changed or access was removed). */
@@ -280,6 +317,17 @@ export class GithubTokenBroker {
         this.changed(e.workspaceId);
       })
     );
+    await this.unjournal(entries.map(([k]) => k));
+  }
+
+  /** A record left behind is revoked (or found expired) at the next start. */
+  private async unjournal(keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    try {
+      await this.deps.journal.remove(keys);
+    } catch {
+      /* retried at the next start */
+    }
   }
 
   private changed(workspaceId: string): void {
