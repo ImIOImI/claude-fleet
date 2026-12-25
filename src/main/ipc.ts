@@ -228,9 +228,7 @@ import { MCP_TCP_PORT } from './mcpSocket.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { mergeWorkspaces } from './workspaceMerge.js';
 import {
-  CONTAINER_DOCKER_HOST,
-  DOCKER_UNSUPPORTED_WINDOWS,
-  dockerProxySupported,
+  dockerEndpoint,
   ensureDockerProxy,
   isDockerProxyRunning,
   stopDockerProxy
@@ -681,12 +679,6 @@ interface WorkspaceCreatePayload {
   githubAccess?: unknown;
   /** kind 'container' only: `{ enabled }` Docker access (D221); sanitized server-side. */
   docker?: unknown;
-}
-
-function dockerForWrite(kind: WorkspaceKind | undefined, raw: unknown): WorkspaceSpec['docker'] {
-  const docker = sanitizeDocker(kind, raw);
-  if (docker?.enabled && !dockerProxySupported()) throw new Error(DOCKER_UNSUPPORTED_WINDOWS);
-  return docker;
 }
 
 /** Runs the workspace's Docker proxy iff its manifest opts in. */
@@ -1525,7 +1517,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
           ? validateGithubAccess(input.githubAccess)
           : undefined;
       const githubAccess = kind === 'container' ? (prior ? prior.githubAccess : newGithubAccess) : undefined;
-      const dockerAccess = dockerForWrite(kind, input.docker);
+      const dockerAccess = sanitizeDocker(kind, input.docker);
 
       // Name-uniqueness is checked here (and not in the renderer alone) so
       // a stale list doesn't allow duplicates through.
@@ -1869,7 +1861,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       // incoming spec — even set to undefined, e.g. clearing `accessibility` by
       // toggling reachability off — is authoritative and overrides existing.
       const beforeCapture = effectiveCaptureSettings(existing);
-      const dockerAccess = 'docker' in spec ? dockerForWrite(spec.kind, (spec as { docker?: unknown }).docker) : existing?.docker;
+      const dockerAccess = 'docker' in spec ? sanitizeDocker(spec.kind, (spec as { docker?: unknown }).docker) : existing?.docker;
       await writeWorkspaceManifest({
         ...(existing ?? {}),
         ...spec,
@@ -1930,12 +1922,11 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     assertRendererWorkspaceId(workspaceId);
     const m = await readWorkspaceManifest(workspaceId);
     const enabled = m?.kind === 'container' && m.docker?.enabled === true;
-    const unavailable = dockerProxySupported() ? undefined : DOCKER_UNSUPPORTED_WINDOWS;
     const running = !MOCK_MODE && isDockerProxyRunning(workspaceId);
     const owned = MOCK_MODE || m?.kind !== 'container'
       ? { containers: 0, networks: 0, volumes: 0 }
       : await realDocker.ownedDockerCounts(workspaceId).catch(() => null);
-    return { enabled, endpoint: enabled && running ? CONTAINER_DOCKER_HOST : null, unavailable, owned };
+    return { enabled, endpoint: enabled && running ? dockerEndpoint() : null, owned };
   });
 
   ipcMain.handle('workspace:stop', async (_e, containerId: string) => {

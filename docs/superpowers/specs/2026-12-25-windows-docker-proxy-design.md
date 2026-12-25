@@ -38,13 +38,13 @@ docker CLI ──TLS(client cert)──► host.docker.internal:7072
 
 New and changed units:
 
-- `dockerProxy/certs.ts` — `ensureCa(dir)`, `ensureServerCert(dir)`, `issueClientCert(ca, id) → { certPem, keyPem, fingerprint }`, `fingerprintOf(pem)`. Only file that imports `@peculiar/x509`.
-- `dockerProxy/tls.ts` — `DockerTlsListener` with `start(port, serverCreds, caPem)`, `pin(id, fingerprint)`, `unpin(id)`, `close()`, and a `route(id) → DockerProxy | undefined` callback.
+- `dockerProxy/certs.ts` — `ensureCa(dir)`, `ensureServerCert(dir, ca)`, `issueClientCert(ca, id) → { certPem, keyPem, fingerprint }`, `fingerprintOf(pem)`. Only file that imports `@peculiar/x509` (and the `reflect-metadata` polyfill it requires), loaded with a dynamic import on the Windows transport only.
+- `dockerProxy/tls.ts` — `DockerTlsListener` with `start({ host, port, server, caPem })`, `pin(id, fingerprint)`, `unpin(id)`, `close()`, and a `route(id) → DockerProxy | undefined` callback.
 - `dockerProxy/server.ts` — `DockerProxy.attach(socket: Duplex)`.
-- `dockerProxy/index.ts` — `dockerProxySupported()` returns true everywhere; `upstreamDockerSocket` learns `npipe://`; `ensureDockerProxy` picks the transport (Unix socket, or TLS listener + cert rotation); `stopDockerProxy` unpins; `stopAllDockerProxies` closes the listener; `dockerEndpoint()` returns the in-container `DOCKER_HOST`.
+- `dockerProxy/index.ts` — `dockerProxySupported()` and the Windows refusal go away; `dockerTransport()` picks `tcp` on win32; `upstreamDockerSocket` learns `npipe://`; `containerDockerEnv()` gives the D243 env; `ensureDockerProxy` picks the transport (Unix socket, or TLS listener + cert rotation); `stopDockerProxy` unpins; `stopAllDockerProxies` closes the listener; `dockerEndpoint()` returns the in-container `DOCKER_HOST`.
 - `docker.ts`, `ipc.ts`, `WorkspaceForm.tsx` — drop the Windows refusal and set the env from D243.
 
-A test-only switch (`CLAUDE_FLEET_DOCKER_TRANSPORT=tcp`) selects the TLS transport on Linux so the real-daemon test can exercise it.
+The real-daemon test drives `DockerTlsListener` + `DockerProxy` directly on Linux, so no production switch is needed to exercise the TLS path.
 
 ## Security
 
@@ -63,7 +63,8 @@ Accepted residuals (added to SPEC §8):
 - `certs.test.ts` — the client cert chains to the CA; server SAN has `host.docker.internal` and `127.0.0.1`; CN is the id; reissue near expiry; rotation yields a new fingerprint.
 - `tls.test.ts` — a pinned cert reaches its workspace's proxy; a foreign-CA cert, no cert, a valid-CA but unpinned cert (the rotated-out one), and a pinned cert whose proxy is stopped are all dropped; two workspaces route to their own proxies concurrently.
 - `index.test.ts` — `upstreamDockerSocket` for `npipe://`, `unix://`, `tcp://`, unset, per platform; `dockerEndpoint` per transport.
-- `proxy.docker.test.ts` — a TLS variant running the docker CLI with `DOCKER_TLS_VERIFY` against the listener on Linux: `run`, `build`, `exec`/`attach` over the TLS hijack path.
+- `server.test.ts` — requests and a hijacked exec over the mTLS listener against the fake daemon.
+- `proxy.docker.test.ts` — a TLS variant running the docker CLI with `DOCKER_TLS_VERIFY` against the listener on Linux: `run` (attach), `build`, `exec`, and refusal after rotation.
 - Not covered by CI: a real Windows + Docker Desktop run. The PR lists a manual smoke test.
 
 ## Out of scope

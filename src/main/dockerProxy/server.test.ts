@@ -1,13 +1,17 @@
 // DockerProxy against a fake daemon on a Unix socket.
 import http from 'node:http';
+import https from 'node:https';
+import tls from 'node:tls';
 import net from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ensureCa, ensureServerCert, issueClientCert, type CertPair } from './certs';
 import { ImageStore } from './images';
 import { DockerProxy } from './server';
 import { PORTS_WARNING } from './policy';
+import { DockerTlsListener } from './tls';
 
 const WS = '01JWORKSPACEAAAAAAAAAAAAAA';
 const OWN = { 'claude-fleet.owner': WS };
@@ -339,5 +343,59 @@ describe('DockerProxy', () => {
     expect(await hijack('/containers/mine1/attach?stream=1')).toContain('ping');
     expect(await hijack('/containers/theirs1/attach?stream=1')).toMatch(/^HTTP\/1\.1 403/);
     expect(await hijack('/containers/prune')).toMatch(/^HTTP\/1\.1 403/);
+  });
+});
+
+describe('DockerProxy over the mTLS transport', () => {
+  let listener: DockerTlsListener;
+  let ca: CertPair;
+  let client: CertPair;
+  let port: number;
+
+  beforeAll(async () => {
+    ca = await ensureCa(join(dir, 'ca'));
+    const server = await ensureServerCert(join(dir, 'ca'), ca);
+    const c = await issueClientCert(ca, WS);
+    client = c;
+    listener = new DockerTlsListener({ route: (id) => (id === WS ? proxy : undefined) });
+    await listener.start({ host: '127.0.0.1', port: 0, server, caPem: ca.certPem });
+    listener.pin(WS, c.fingerprint);
+    port = (listener.address() as net.AddressInfo).port;
+  });
+
+  afterAll(() => listener.close());
+
+  const connect = () =>
+    tls.connect({ host: '127.0.0.1', port, servername: 'host.docker.internal', ca: ca.certPem, cert: client.certPem, key: client.keyPem });
+
+  it('applies the same policy to requests', async () => {
+    const res = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = https.request({ createConnection: connect, method: 'GET', path: `/v1.47/containers/theirs1/json` }, (r) => {
+        let text = '';
+        r.on('data', (d) => (text += d));
+        r.on('end', () => resolve({ status: r.statusCode ?? 0, text }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('relays a hijacked exec stream', async () => {
+    const out = await new Promise<string>((resolve, reject) => {
+      const s = connect();
+      s.on('secureConnect', () => s.write('POST /v1.47/exec/e-mine/start HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n'));
+      let buf = '';
+      s.on('data', (d) => {
+        buf += d.toString('utf8');
+        if (buf.includes('101 UPGRADED') && !buf.includes('ping')) s.write('ping');
+        if (buf.includes('ping') || /^HTTP\/1\.1 [45]/.test(buf)) {
+          s.destroy();
+          resolve(buf);
+        }
+      });
+      s.on('error', reject);
+    });
+    expect(out).toContain('ping');
   });
 });

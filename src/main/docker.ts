@@ -78,7 +78,7 @@ import {
   removeWorkspaceNetwork,
   type NetworkDocker
 } from './workspaceNetwork.js';
-import { CONTAINER_DOCKER_DIR, CONTAINER_DOCKER_HOST, dockerProxySupported, dockerSocketDir, imageStoreFor } from './dockerProxy/index.js';
+import { CONTAINER_DOCKER_DIR, containerDockerEnv, dockerSocketDir, imageStoreFor } from './dockerProxy/index.js';
 import { countOwned, removeOwnedObjects, stopOwnedContainers, type OwnedCounts, type OwnedDocker } from './dockerProxy/lifecycle.js';
 
 export const FLEET_LABEL = 'com.claude-fleet.managed';
@@ -713,13 +713,12 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   binds.push(mcpWorkspaceBind(app.getPath('userData'), spec.id));
   if (hasGithubAccess) await writeGithubShim(githubShimDir(app.getPath('userData')));
 
-  if (spec.docker?.enabled && dockerProxySupported()) {
+  if (spec.docker?.enabled) {
+    // Holds the proxy's socket, or on Windows the workspace's mTLS client cert (D240).
     const dir = dockerSocketDir(app.getPath('userData'), spec.id);
     await mkdir(dir, { recursive: true });
     binds.push(`${dir}:${CONTAINER_DOCKER_DIR}:rw`);
-    envArr.push(`DOCKER_HOST=${CONTAINER_DOCKER_HOST}`);
-    // The proxy refuses BuildKit's /grpc and /session; this keeps docker build and compose on classic /build.
-    envArr.push('DOCKER_BUILDKIT=0');
+    envArr.push(...containerDockerEnv());
   }
 
   // The dir, not the file: an app update replaces the file (new inode).

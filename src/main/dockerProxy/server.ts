@@ -1,5 +1,5 @@
 // One workspace's Docker API endpoint: an HTTP/1.1 server that applies
-// policy.ts and forwards what it allows to the host daemon's Unix socket.
+// policy.ts and forwards what it allows to the host daemon (a Unix socket, or a named pipe on Windows).
 
 import http from 'node:http';
 import net from 'node:net';
@@ -130,6 +130,7 @@ function forwardHeaders(req: http.IncomingMessage, bodyLength?: number): http.Ou
 
 export class DockerProxy {
   private readonly server: http.Server;
+  private closed = false;
   private readonly ctx: PolicyCtx;
   readonly resolver: Resolver;
 
@@ -159,7 +160,17 @@ export class DockerProxy {
     });
   }
 
+  /** Serves a connection accepted elsewhere (the Windows mTLS listener, D239). */
+  attach(socket: Duplex): void {
+    if (this.closed) {
+      socket.destroy();
+      return;
+    }
+    this.server.emit('connection', socket);
+  }
+
   close(): void {
+    this.closed = true;
     this.server.close();
     this.server.closeAllConnections?.();
   }
