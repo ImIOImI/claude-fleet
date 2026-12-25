@@ -170,7 +170,7 @@ func TestExitedButUnreapedIsNotMarked(t *testing.T) {
 		"kill":      func(s *Session) { s.KillWith(ReasonKilled) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, err := newSession("x", "/bin/sh", []string{"-c", "exit 0"}, 80, 24, 1024, true, "")
+			s, err := newSession("x", "/bin/sh", []string{"-c", "exit 0"}, 80, 24, 1024, true, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -80,7 +80,7 @@ func (m *Manager) createPTY(id, command string, args []string, cols, rows uint16
 		m.mu.Unlock()
 		return nil, ErrIDInUse
 	}
-	s, err := newSession(id, command, args, cols, rows, m.cfg.RingBufBytes, headless, dir)
+	s, err := newSession(id, command, args, cols, rows, m.cfg.RingBufBytes, headless, dir, shell)
 	if err != nil {
 		m.mu.Unlock()
 		return nil, err

@@ -326,7 +326,7 @@ func TestManager_CloseDeadThenRecreateSameID(t *testing.T) {
 func TestManager_CreateShell(t *testing.T) {
 	dir := t.TempDir()
 	sh := filepath.Join(dir, "sh")
-	if err := os.WriteFile(sh, []byte("#!/bin/sh\necho \"cwd=$(pwd) args=$*\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(sh, []byte("#!/bin/sh\necho \"cwd=$(pwd) args=$* sid=${CLAUDE_FLEET_BROKER_SESSION_ID:-none}\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELL", sh)
@@ -337,7 +337,7 @@ func TestManager_CreateShell(t *testing.T) {
 		t.Fatalf("CreateShell: %v", err)
 	}
 	<-s.Done()
-	if out := string(s.ring.ReplaySnapshot()); !strings.Contains(out, "cwd="+dir+" args=-l") {
+	if out := string(s.ring.ReplaySnapshot()); !strings.Contains(out, "cwd="+dir+" args=-l sid=none") {
 		t.Fatalf("got %q", out)
 	}
 	if !s.IsShell() || mgr.List()[0].Shell != true {
