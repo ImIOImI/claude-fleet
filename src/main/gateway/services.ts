@@ -29,7 +29,8 @@ export interface DerivedServices {
   dropped: string[];
 }
 
-const DNS_NAME = /^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?)*$/;
+// Single labels only: a dotted alias like `pypi.org` would let a launched container answer for a real host on `ws-<id>`.
+const SERVICE_NAME = /^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?$/;
 
 /** Names on `ws-<id>` a launched container may never take: the gateway's and the workspace container's. */
 export function isReservedAlias(name: string): boolean {
@@ -37,12 +38,12 @@ export function isReservedAlias(name: string): boolean {
   return n === GATEWAY_ALIAS || n.startsWith('cf-') || n === 'localhost';
 }
 
-/** A container's DNS names on every network: its name, aliases and `DNSNames`, minus short ids and reserved names. */
+/** A container's single-label DNS names on every network: its name, aliases and `DNSNames`, minus short ids and reserved names. */
 export function containerNames(c: OwnedContainerInfo): string[] {
   const out = new Set<string>();
   const add = (raw: string | undefined | null) => {
     const n = raw?.replace(/^\//, '').trim().toLowerCase();
-    if (!n || !DNS_NAME.test(n) || isReservedAlias(n)) return;
+    if (!n || !SERVICE_NAME.test(n) || isReservedAlias(n)) return;
     if (/^[0-9a-f]{12,64}$/.test(n) && c.Id.toLowerCase().startsWith(n)) return;
     out.add(n);
   };

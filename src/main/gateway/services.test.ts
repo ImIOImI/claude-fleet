@@ -30,10 +30,10 @@ function c(name: string, ports: string[], ip: string | null, opts: { aliases?: s
 }
 
 describe('service derivation', () => {
-  it('names a container by its name and every alias, minus short ids and reserved names', () => {
+  it('names a container by its name and every single-label alias, minus short ids and reserved names', () => {
     const x = c('p-app-1', [], null, { aliases: ['app', 'App', 'cf-gateway', 'p-app-1'] });
-    x.NetworkSettings!.Networks!.p_default.DNSNames = ['p-app-1', 'app', 'web.local', x.Id.slice(0, 12)];
-    expect(containerNames(x)).toEqual(['app', 'p-app-1', 'web.local']);
+    x.NetworkSettings!.Networks!.p_default.DNSNames = ['p-app-1', 'app', 'web', 'pypi.org', x.Id.slice(0, 12)];
+    expect(containerNames(x)).toEqual(['app', 'p-app-1', 'web']);
   });
 
   it('takes exposed TCP ports only', () => {
