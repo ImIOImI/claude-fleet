@@ -95,6 +95,8 @@
 !src/main/ociCore.ts
 # fleet-embedder for the host image (docker/host/Dockerfile embedder-build stage).
 !embedder/**
+# fleet-gatekeeper for the gateway image (docker/gateway/Dockerfile).
+!gatekeeper/**
 
 # Even within broker/, drop things the binary doesn't need:
 broker/**/*_test.go
@@ -111,3 +113,6 @@ src/host/testTar.ts
 docker/host/*.test.sh
 embedder/target/**
 embedder/bin/**
+gatekeeper/target/**
+gatekeeper/tests/**
+gatekeeper/testdata/**

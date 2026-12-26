@@ -1,0 +1,70 @@
+{
+  "admin": {
+    "address": {
+      "socket_address": {
+        "address": "127.0.0.1",
+        "port_value": 9901
+      }
+    }
+  },
+  "dynamic_resources": {
+    "cds_config": {
+      "path_config_source": {
+        "path": "/var/lib/gatekeeper/xds/cds.json",
+        "watched_directory": {
+          "path": "/var/lib/gatekeeper/xds"
+        }
+      },
+      "resource_api_version": "V3"
+    },
+    "lds_config": {
+      "path_config_source": {
+        "path": "/var/lib/gatekeeper/xds/lds.json",
+        "watched_directory": {
+          "path": "/var/lib/gatekeeper/xds"
+        }
+      },
+      "resource_api_version": "V3"
+    }
+  },
+  "node": {
+    "cluster": "fleet-gateway",
+    "id": "fleet-gateway"
+  },
+  "static_resources": {
+    "clusters": [
+      {
+        "connect_timeout": "1s",
+        "load_assignment": {
+          "cluster_name": "gatekeeper_authz",
+          "endpoints": [
+            {
+              "lb_endpoints": [
+                {
+                  "endpoint": {
+                    "address": {
+                      "socket_address": {
+                        "address": "127.0.0.1",
+                        "port_value": 9191
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "name": "gatekeeper_authz",
+        "type": "STATIC",
+        "typed_extension_protocol_options": {
+          "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+            "explicit_http_config": {
+              "http2_protocol_options": {}
+            }
+          }
+        }
+      }
+    ]
+  }
+}

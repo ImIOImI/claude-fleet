@@ -1,0 +1,39 @@
+// Trimmed from envoyproxy/envoy v1.40.2 (Apache-2.0): only the fields
+// fleet-gatekeeper reads or writes. Field numbers are unchanged.
+syntax = "proto3";
+
+package envoy.service.auth.v3;
+
+import "envoy/config/core/v3/base.proto";
+import "envoy/service/auth/v3/attribute_context.proto";
+import "envoy/type/v3/http_status.proto";
+import "google/protobuf/struct.proto";
+import "google/rpc/status.proto";
+
+service Authorization {
+  rpc Check(CheckRequest) returns (CheckResponse) {}
+}
+
+message CheckRequest {
+  AttributeContext attributes = 1;
+}
+
+message DeniedHttpResponse {
+  type.v3.HttpStatus status = 1;
+  repeated config.core.v3.HeaderValueOption headers = 2;
+  string body = 3;
+}
+
+message OkHttpResponse {
+  repeated config.core.v3.HeaderValueOption headers = 2;
+  repeated string headers_to_remove = 5;
+}
+
+message CheckResponse {
+  google.rpc.Status status = 1;
+  oneof http_response {
+    DeniedHttpResponse denied_response = 2;
+    OkHttpResponse ok_response = 3;
+  }
+  google.protobuf.Struct dynamic_metadata = 4;
+}
