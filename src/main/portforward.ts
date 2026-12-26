@@ -26,9 +26,9 @@
 
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
-import { BrokerClient, brokerPtyStream } from './broker.js';
+import { BrokerClient, brokerPtyStream, type BrokerTcpEndpoint } from './broker.js';
 
-type BrokerEndpoint = string | { host: string; port: number };
+type BrokerEndpoint = string | BrokerTcpEndpoint;
 
 /** Consecutive failed probes before a listening port is written off as
  *  non-HTTP. At the 3s poll interval this gives a slow-starting dev server

@@ -2,16 +2,21 @@
 // container was created / its local sessions spawned (`envStale`), or whose
 // container predates the env its AWS roles (`awsEnvMissing`) or GitHub access
 // (`githubEnvMissing`) need, or that still sits on Docker's default bridge
-// (`sharedNetwork`). One recreate fixes all of them.
+// (`sharedNetwork`), or whose TCP broker has no token (`brokerTokenMissing`).
+// One recreate fixes all of them.
 
 type Kind = 'container' | 'local' | 'remote';
 type State = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
-type StaleFlags = { envStale?: boolean; awsEnvMissing?: boolean; githubEnvMissing?: boolean; sharedNetwork?: boolean };
+type StaleFlags = { envStale?: boolean; awsEnvMissing?: boolean; githubEnvMissing?: boolean; sharedNetwork?: boolean; brokerTokenMissing?: boolean };
 
 function credsMissing(w: StaleFlags): boolean {
-  return w.awsEnvMissing === true || w.githubEnvMissing === true || w.sharedNetwork === true;
+  return w.awsEnvMissing === true || w.githubEnvMissing === true || w.sharedNetwork === true || w.brokerTokenMissing === true;
 }
+
+const BROKER_TOKEN_TITLE = 'Recreate to secure the terminal connection';
+const BROKER_TOKEN_NOTE = "This workspace's terminal connection has no password. Other containers on its network could control its sessions.";
+const BROKER_TOKEN_START = `${BROKER_TOKEN_NOTE} Recreate to secure it.`;
 
 const SHARED_NETWORK_NOTE = "This container is on Docker's shared network, where other workspaces can reach its ports.";
 const SHARED_NETWORK_ALSO = "It also moves the container off Docker's shared network.";
@@ -27,8 +32,17 @@ export function startPromptReason(w: StaleFlags): 'env' | 'creds' {
 
 type CredsWorkspace = StaleFlags;
 
-/** The `creds` recreate's wording. */
+/** The `creds` recreate's wording; a missing broker token leads. */
 export function credsRecreateCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
+  if (w.brokerTokenMissing !== true) return otherCredsCopy(w);
+  if (!w.awsEnvMissing && !w.githubEnvMissing && !w.sharedNetwork) {
+    return { title: BROKER_TOKEN_TITLE, note: BROKER_TOKEN_NOTE, start: BROKER_TOKEN_START };
+  }
+  const rest = otherCredsCopy(w);
+  return { title: BROKER_TOKEN_TITLE, note: `${BROKER_TOKEN_NOTE} ${rest.note}`, start: `${BROKER_TOKEN_NOTE} ${rest.start}` };
+}
+
+function otherCredsCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
   if (w.sharedNetwork === true && !w.awsEnvMissing && !w.githubEnvMissing) {
     return { title: 'Recreate to leave the shared network', note: SHARED_NETWORK_NOTE, start: `${SHARED_NETWORK_NOTE} A recreate gives it its own network.` };
   }

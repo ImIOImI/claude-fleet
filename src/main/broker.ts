@@ -53,7 +53,8 @@ export enum FrameType {
   DRAIN = 0x1d,
   NOTICE = 0x1e,
   RESULT = 0x1f,
-  RESULTED = 0x20
+  RESULTED = 0x20,
+  AUTH = 0x21
 }
 
 export const MAX_FRAME_PAYLOAD = 1 << 20; // mirror proto.MaxFramePayload
@@ -294,6 +295,9 @@ export interface BrokerPortInfo {
  *   'error'   (Error)            — socket-level error
  *   'close'   ()                 — socket closed
  */
+/** A broker's TCP listener (Windows, remote). `token` is sent as the AUTH first frame. */
+export interface BrokerTcpEndpoint { host: string; port: number; token?: string }
+
 export class BrokerClient extends EventEmitter {
   private socket: Duplex;
   private reader = new FrameReader();
@@ -303,7 +307,7 @@ export class BrokerClient extends EventEmitter {
   // can take it.
   private waiters: Partial<Record<FrameType, { resolve: (payload: Buffer) => void; reject: (err: Error) => void }>> = {};
 
-  constructor(endpoint: string | { host: string; port: number } | Duplex) {
+  constructor(endpoint: string | BrokerTcpEndpoint | Duplex) {
     super();
     // A string is a unix-socket path (Linux/macOS). An {host,port} object
     // is a loopback TCP endpoint (Windows), where the broker can't be
@@ -319,6 +323,10 @@ export class BrokerClient extends EventEmitter {
         typeof endpoint === 'string'
           ? net.createConnection(endpoint)
           : net.createConnection(endpoint.port, endpoint.host);
+      // Queued until connect; the broker must see AUTH before any other frame.
+      if (typeof endpoint !== 'string' && endpoint.token) {
+        this.socket.write(encodeJSONFrame(FrameType.AUTH, { token: endpoint.token }));
+      }
     }
     this.socket.on('data', (chunk: Buffer) => this.onData(chunk));
     // Re-emit socket errors on the BrokerClient EventEmitter — but ONLY

@@ -151,6 +151,8 @@ export interface WorkspaceSummary {
   githubEnvMissing?: boolean;
   /** Container still on Docker's default bridge; a recreate moves it to its own network. */
   sharedNetwork?: boolean;
+  /** Windows container whose TCP broker was created without a token; a recreate adds one. */
+  brokerTokenMissing?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;

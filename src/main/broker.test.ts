@@ -214,6 +214,48 @@ describe('BrokerClient over a unix socket (container path)', () => {
   });
 });
 
+describe('BrokerClient over TCP', () => {
+  let server: net.Server | undefined;
+  afterEach(() => server?.close());
+
+  // Records each frame type and payload the client sends, answering LIST.
+  async function tcpStub(): Promise<{ port: number; frames: { type: number; payload: string }[] }> {
+    const frames: { type: number; payload: string }[] = [];
+    server = net.createServer((sock) => {
+      let buf = Buffer.alloc(0);
+      sock.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+          const total = buf.readUInt32BE(0);
+          frames.push({ type: buf[4], payload: buf.subarray(5, 4 + total).toString('utf8') });
+          if (buf[4] === FrameType.LIST) sock.write(encodeJSON(FrameType.SESSIONS, { sessions: [] }));
+          buf = buf.subarray(4 + total);
+        }
+      });
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', () => r()));
+    return { port: (server.address() as net.AddressInfo).port, frames };
+  }
+
+  it('sends AUTH {token} before any other frame', async () => {
+    const { port, frames } = await tcpStub();
+    const client = new BrokerClient({ host: '127.0.0.1', port, token: 'deadbeef' });
+    await client.ready();
+    await client.listSessions();
+    expect(frames.map((f) => f.type)).toEqual([FrameType.AUTH, FrameType.LIST]);
+    expect(JSON.parse(frames[0].payload)).toEqual({ token: 'deadbeef' });
+    client.close();
+  });
+
+  it('sends no AUTH without a token', async () => {
+    const { port, frames } = await tcpStub();
+    const client = new BrokerClient({ host: '127.0.0.1', port });
+    await client.ready();
+    await client.listSessions();
+    expect(frames.map((f) => f.type)).toEqual([FrameType.LIST]);
+    client.close();
+  });
+});
 
 function pair(): { client: BrokerClient; toClient: PassThrough; fromClient: Buffer[] } {
   const toClient = new PassThrough();
