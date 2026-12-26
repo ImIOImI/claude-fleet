@@ -210,10 +210,11 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 
 #[test]
 fn proxy_through_real_envoy() {
-    let (Some(envoy), Some(ip)) = (envoy_bin(), primary_ip()) else {
-        eprintln!("skipping: needs ENVOY_BIN (or envoy on PATH) and a non-loopback IPv4");
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
         return;
     };
+    let ip = primary_ip().expect("a non-loopback IPv4 for the upstreams");
     let http_port = http_server(ip);
     let echo_port = echo_server(ip);
     let dir = tempfile::tempdir().unwrap();

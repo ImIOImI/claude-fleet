@@ -117,8 +117,13 @@ async fn run() -> Result<(), String> {
         let app = app.clone();
         async move {
             let mut t = tokio::time::interval(Duration::from_secs(1));
-            loop {
+            for n in 1u64.. {
                 t.tick().await;
+                // The app attaches the gateway to new networks between PUTs.
+                if n % 30 == 0 {
+                    let state = app.gate.compiled().state.clone();
+                    app.gate.set_env(netenv::build(&app.probe, &state, &app.resolver).await);
+                }
                 app.drain_revoked().await;
             }
         }
