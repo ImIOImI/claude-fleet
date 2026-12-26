@@ -172,3 +172,32 @@ describe('broker without a token', () => {
     expect(credsRecreateCopy({ ...c, awsEnvMissing: true }).start).toBe(`${note} This container was created before AWS roles. They work after a recreate.`);
   });
 });
+
+describe('not behind the network gateway', () => {
+  const none = new Set<string>();
+  const c = { id: 'a', kind: 'container' as const, state: 'running' as const, gatewayMissing: true };
+
+  it('prompts a stopped container and bannered a live one', () => {
+    expect(startAction({ ...c, state: 'stopped' })).toBe('prompt');
+    expect(startPromptReason({ gatewayMissing: true })).toBe('creds');
+    expect(recreateBanner(c, none, none)).toBe('creds-container');
+    expect(startAction({ ...c, kind: 'local', state: 'stopped' })).toBe('start');
+  });
+
+  it('leads the wording and covers the shared-network case', () => {
+    const copy = credsRecreateCopy({ gatewayMissing: true, sharedNetwork: true });
+    expect(copy.title).toBe('Recreate to move behind the network gateway');
+    expect(copy.note).toBe('Recreate to move this workspace behind the network gateway. Until then it can reach your computer and local network.');
+    expect(startPromptNote({ gatewayMissing: true })).toBe(copy.start);
+  });
+
+  it('appends AWS/GitHub reasons', () => {
+    const copy = credsRecreateCopy({ gatewayMissing: true, awsEnvMissing: true });
+    expect(copy.title).toBe('Recreate to move behind the network gateway');
+    expect(copy.note).toContain('This container was created before AWS roles.');
+  });
+
+  it('leads a missing broker token', () => {
+    expect(credsRecreateCopy({ gatewayMissing: true, brokerTokenMissing: true }).title).toBe('Recreate to move behind the network gateway');
+  });
+});

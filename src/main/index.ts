@@ -67,6 +67,7 @@ import { storeStartupOutcome, storeStartupPrompt } from './store/startupPrompt.j
 import { ensureWorkspaceClaudeJson, joinWorkspaceNetwork } from './docker.js';
 import { isDaemonConnectError } from './workspaceMerge.js';
 import { ensureDockerProxy, stopAllDockerProxies } from './dockerProxy/index.js';
+import { stopGateway } from './gateway/index.js';
 import { hardwareAccelDisabledAtStartup } from './config.js';
 import { setWorkspaceDefault } from './mirrorPolicy.js';
 import { makeEmbedder } from './embeddings.js';
@@ -916,6 +917,7 @@ app.on('before-quit', (e) => {
     await peerStatusWatcher?.stop();
     await stopMcpServer();
     stopAllDockerProxies();
+    stopGateway();
     await inboxStore?.close();
     inboxStore = null;
     await shutdownPerf();

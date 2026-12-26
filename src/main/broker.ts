@@ -22,6 +22,7 @@
 //     RESIZE             → [u32 channel BE][u16 cols BE][u16 rows BE]
 
 import net from 'node:net';
+import tls from 'node:tls';
 import { Duplex } from 'node:stream';
 import { EventEmitter } from 'node:events';
 
@@ -295,11 +296,31 @@ export interface BrokerPortInfo {
  *   'error'   (Error)            — socket-level error
  *   'close'   ()                 — socket closed
  */
-/** A broker's TCP listener (Windows, remote). `token` is sent as the AUTH first frame. */
-export interface BrokerTcpEndpoint { host: string; port: number; token?: string }
+/** TLS to a broker behind the gateway's SNI listener (Windows, D257); the gateway requires the app's client cert. */
+export interface BrokerTlsOptions { servername: string; ca: string; cert: string; key: string }
+
+/** A broker's TCP listener (Windows, remote). `token` is sent as the AUTH first frame; with `tls`, reached through the gateway. */
+export interface BrokerTcpEndpoint { host: string; port: number; token?: string; tls?: BrokerTlsOptions }
+
+/** Opens the transport for a unix path or TCP endpoint. TLS sockets signal readiness with 'secureConnect'. */
+export function openBrokerSocket(endpoint: string | BrokerTcpEndpoint): { socket: net.Socket; readyEvent: 'connect' | 'secureConnect' } {
+  if (typeof endpoint === 'string') return { socket: net.createConnection(endpoint), readyEvent: 'connect' };
+  if (!endpoint.tls) return { socket: net.createConnection(endpoint.port, endpoint.host), readyEvent: 'connect' };
+  const socket = tls.connect({
+    host: endpoint.host,
+    port: endpoint.port,
+    servername: endpoint.tls.servername,
+    ca: endpoint.tls.ca,
+    cert: endpoint.tls.cert,
+    key: endpoint.tls.key,
+    minVersion: 'TLSv1.2'
+  });
+  return { socket, readyEvent: 'secureConnect' };
+}
 
 export class BrokerClient extends EventEmitter {
   private socket: Duplex;
+  private readyEvent: 'connect' | 'secureConnect' = 'connect';
   private reader = new FrameReader();
   private connected = false;
   // One outstanding waiter per response-frame type. Resolves when the
@@ -319,11 +340,10 @@ export class BrokerClient extends EventEmitter {
       // A generic Duplex may not close itself when the peer ends (ws streams don't).
       endpoint.on('end', () => endpoint.destroy());
     } else {
-      this.socket =
-        typeof endpoint === 'string'
-          ? net.createConnection(endpoint)
-          : net.createConnection(endpoint.port, endpoint.host);
-      // Queued until connect; the broker must see AUTH before any other frame.
+      const opened = openBrokerSocket(endpoint);
+      this.socket = opened.socket;
+      this.readyEvent = opened.readyEvent;
+      // Queued until connect (or the TLS handshake); the broker must see AUTH before any other frame.
       if (typeof endpoint !== 'string' && endpoint.token) {
         this.socket.write(encodeJSONFrame(FrameType.AUTH, { token: endpoint.token }));
       }
@@ -365,10 +385,10 @@ export class BrokerClient extends EventEmitter {
         resolve();
       };
       const onError = (err: Error): void => {
-        this.socket.off('connect', onConnect);
+        this.socket.off(this.readyEvent, onConnect);
         reject(err);
       };
-      this.socket.once('connect', onConnect);
+      this.socket.once(this.readyEvent, onConnect);
       this.socket.once('error', onError);
     });
   }

@@ -26,7 +26,7 @@ export interface ExecOutcome { exitCode: number; stdout: string; stderr: string;
 export interface CaptureExecDeps {
   execScript: typeof dockerExecScript;
   /** Inline `--mcp-config` JSON naming only the container's fleet-state server. */
-  containerMcpConfig: () => string;
+  containerMcpConfig: (workspaceId: string) => Promise<string>;
   spawnFile: (file: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<ExecOutcome>;
   buildEnv: (id: string) => Promise<NodeJS.ProcessEnv>;
   /** The workspace's own plain+secret env key names (not the values) — needed
@@ -136,7 +136,7 @@ export async function runCapture(target: CaptureTarget, args: string[], timeoutM
   if (target.kind === 'container') {
     // The fork runs with --strict-mcp-config, so it ignores the container's
     // ~/.claude.json servers: hand it the fleet-state entry (and only that) inline.
-    const fullArgs = [...args, '--mcp-config', deps.containerMcpConfig()];
+    const fullArgs = [...args, '--mcp-config', await deps.containerMcpConfig(target.workspaceId)];
     const script = `cd ${posixQuote(target.cwd)} && exec claude ${fullArgs.map(posixQuote).join(' ')}`;
     return deps.execScript(target.workspaceId, { automationId: 'knowledge-capture', script, env: {}, timeoutMs });
   }

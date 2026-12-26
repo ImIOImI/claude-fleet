@@ -38,14 +38,14 @@ export function dockerTcpPort(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : DOCKER_TCP_PORT;
 }
 
-/** The in-container DOCKER_HOST for a transport. */
-export function dockerEndpoint(transport: DockerTransport = dockerTransport(), port = dockerTcpPort()): string {
-  return transport === 'tcp' ? `tcp://host.docker.internal:${port}` : CONTAINER_DOCKER_HOST;
+/** The in-container DOCKER_HOST for a transport; `host` is `cf-gateway` for a container behind the gateway (D255). */
+export function dockerEndpoint(transport: DockerTransport = dockerTransport(), port = dockerTcpPort(), host = 'host.docker.internal'): string {
+  return transport === 'tcp' ? `tcp://${host}:${port}` : CONTAINER_DOCKER_HOST;
 }
 
 /** Env for a Docker-enabled container (D243). The proxy refuses BuildKit's /grpc and /session, so builds stay classic. */
-export function containerDockerEnv(transport: DockerTransport = dockerTransport(), port = dockerTcpPort()): string[] {
-  const env = [`DOCKER_HOST=${dockerEndpoint(transport, port)}`];
+export function containerDockerEnv(transport: DockerTransport = dockerTransport(), port = dockerTcpPort(), host?: string): string[] {
+  const env = [`DOCKER_HOST=${dockerEndpoint(transport, port, host)}`];
   if (transport === 'tcp') env.push('DOCKER_TLS_VERIFY=1', `DOCKER_CERT_PATH=${CONTAINER_DOCKER_DIR}`);
   env.push('DOCKER_BUILDKIT=0');
   return env;

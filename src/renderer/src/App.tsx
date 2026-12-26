@@ -152,6 +152,8 @@ export interface WorkspaceSummary {
   sharedNetwork?: boolean;
   /** Windows container whose TCP broker was created without a token; a recreate adds one. */
   brokerTokenMissing?: boolean;
+  /** Container not yet behind the network gateway; a recreate moves it. */
+  gatewayMissing?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;

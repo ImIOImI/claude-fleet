@@ -8,7 +8,7 @@ describe('runCapture', () => {
   it('container: cds into the session cwd and runs quoted claude args via execScript', async () => {
     const execScript = vi.fn(async () => ({ exitCode: 0, stdout: '{}', stderr: '', timedOut: false }));
     await runCapture({ kind: 'container', workspaceId: 'w1', cwd: '/workspace/app' }, ['-p', "it's"], 300_000,
-      { execScript, containerMcpConfig: () => '{"mcpServers":{}}' } as never);
+      { execScript, containerMcpConfig: async () => '{"mcpServers":{}}' } as never);
     // NOTE: the brief's expected script used double-quote embedding
     // (`'it'"'"'s'`) for the escaped apostrophe, but the real `posixQuote` in
     // localLauncher.ts uses backslash-escaping (`'it'\''s'`) — verified by
