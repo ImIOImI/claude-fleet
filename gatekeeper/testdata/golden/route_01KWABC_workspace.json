@@ -1,0 +1,62 @@
+{
+  "resources": [
+    {
+      "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+      "name": "route_01KWABC_workspace",
+      "virtual_hosts": [
+        {
+          "domains": [
+            "*"
+          ],
+          "name": "egress",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "dfp",
+                "max_stream_duration": {
+                  "grpc_timeout_header_max": "0s"
+                },
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            },
+            {
+              "match": {
+                "prefix": "/"
+              },
+              "request_headers_to_remove": [
+                "grpc-timeout"
+              ],
+              "route": {
+                "cluster": "dfp",
+                "max_stream_duration": {
+                  "grpc_timeout_header_max": "0s"
+                },
+                "timeout": "0s"
+              }
+            }
+          ],
+          "typed_per_filter_config": {
+            "envoy.filters.http.ext_authz": {
+              "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+              "check_settings": {
+                "context_extensions": {
+                  "subject": "workspace",
+                  "workspace": "01KWABC"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

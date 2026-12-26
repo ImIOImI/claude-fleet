@@ -1,0 +1,491 @@
+//! Envoy bootstrap and the LDS/CDS/RDS files gatekeeper compiles from state.
+//! Policy never reaches these files: ext_authz decides per request, so a
+//! policy or grant change rewrites nothing. Listeners change only when
+//! workspaces, ports or forwards do, or when a listener's `generation` is
+//! bumped to drain the connections a revoked grant authorized.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::state::{parse_target, State, Subject, Workspace};
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub xds_dir: PathBuf,
+    pub tls_dir: PathBuf,
+    pub authz: SocketAddr,
+    pub dns: SocketAddr,
+    pub admin: SocketAddr,
+}
+
+/// Envoy holds a request this long for ext_authz; asks give up first.
+pub const AUTHZ_TIMEOUT: &str = "125s";
+
+pub fn listener_name(ws: &str, s: Subject) -> String {
+    format!("proxy_{ws}_{}", s.as_str())
+}
+
+fn route_name(ws: &str, s: Subject) -> String {
+    format!("route_{ws}_{}", s.as_str())
+}
+
+fn sock(addr: &str, port: u16) -> Value {
+    json!({ "socket_address": { "address": addr, "port_value": port } })
+}
+
+fn file_source(dir: &Path, file: &str) -> Value {
+    json!({
+        "resource_api_version": "V3",
+        "path_config_source": {
+            "path": dir.join(file).to_string_lossy(),
+            "watched_directory": { "path": dir.to_string_lossy() }
+        }
+    })
+}
+
+/// Shared by the DFP filter and cluster; Envoy requires them identical.
+fn dns_cache(p: &Paths) -> Value {
+    json!({
+        "name": "dfp",
+        "dns_lookup_family": "V4_ONLY",
+        "dns_refresh_rate": "10s",
+        "host_ttl": "60s",
+        "typed_dns_resolver_config": {
+            "name": "envoy.network.dns_resolver.cares",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                "resolvers": [sock(&p.dns.ip().to_string(), p.dns.port())],
+                "dns_resolver_options": { "no_default_search_domain": true }
+            }
+        }
+    })
+}
+
+pub fn bootstrap(p: &Paths) -> Value {
+    json!({
+        "node": { "id": "fleet-gateway", "cluster": "fleet-gateway" },
+        "admin": { "address": sock(&p.admin.ip().to_string(), p.admin.port()) },
+        "dynamic_resources": {
+            "lds_config": file_source(&p.xds_dir, "lds.json"),
+            "cds_config": file_source(&p.xds_dir, "cds.json")
+        },
+        "static_resources": {
+            "clusters": [
+                {
+                    "name": "gatekeeper_authz",
+                    "type": "STATIC",
+                    "connect_timeout": "1s",
+                    "typed_extension_protocol_options": {
+                        "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+                            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+                            "explicit_http_config": { "http2_protocol_options": {} }
+                        }
+                    },
+                    "load_assignment": {
+                        "cluster_name": "gatekeeper_authz",
+                        "endpoints": [{ "lb_endpoints": [{ "endpoint": { "address": sock(&p.authz.ip().to_string(), p.authz.port()) } }] }]
+                    }
+                },
+                {
+                    "name": "dfp",
+                    "connect_timeout": "10s",
+                    "lb_policy": "CLUSTER_PROVIDED",
+                    "cluster_type": {
+                        "name": "envoy.clusters.dynamic_forward_proxy",
+                        "typed_config": {
+                            "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+                            "dns_cache_config": dns_cache(p)
+                        }
+                    }
+                }
+            ]
+        }
+    })
+}
+
+fn proxy_listener(p: &Paths, w: &Workspace, s: Subject, addr: IpAddr, generation: u64) -> Value {
+    let name = listener_name(&w.id, s);
+    json!({
+        "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+        "name": name,
+        "address": sock(&addr.to_string(), w.proxy_port),
+        "filter_chains": [{
+            // Bumping generation makes Envoy drain this chain's connections.
+            "metadata": { "filter_metadata": { "fleet": { "generation": generation } } },
+            "filters": [{
+                "name": "envoy.filters.network.http_connection_manager",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                    "stat_prefix": name,
+                    "stream_idle_timeout": "3600s",
+                    "upgrade_configs": [{ "upgrade_type": "CONNECT" }],
+                    "rds": {
+                        "route_config_name": route_name(&w.id, s),
+                        "config_source": file_source(&p.xds_dir, &format!("{}.json", route_name(&w.id, s)))
+                    },
+                    "http_filters": [
+                        {
+                            "name": "envoy.filters.http.ext_authz",
+                            "typed_config": {
+                                "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                                "transport_api_version": "V3",
+                                "failure_mode_allow": false,
+                                "clear_route_cache": true,
+                                "grpc_service": { "envoy_grpc": { "cluster_name": "gatekeeper_authz" }, "timeout": AUTHZ_TIMEOUT }
+                            }
+                        },
+                        {
+                            "name": "envoy.filters.http.dynamic_forward_proxy",
+                            "typed_config": {
+                                "@type": "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig",
+                                "dns_cache_config": dns_cache(p)
+                            }
+                        },
+                        {
+                            "name": "envoy.filters.http.router",
+                            "typed_config": { "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router" }
+                        }
+                    ],
+                    // gatekeeper reads these lines from Envoy's stdout.
+                    "access_log": [{
+                        "name": "envoy.access_loggers.stdout",
+                        "typed_config": {
+                            "@type": "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog",
+                            "log_format": { "json_format": {
+                                "sid": "%DYNAMIC_METADATA(envoy.filters.http.ext_authz:sid)%",
+                                "up": "%BYTES_RECEIVED%",
+                                "down": "%BYTES_SENT%",
+                                "ms": "%DURATION%"
+                            } }
+                        }
+                    }]
+                }
+            }]
+        }]
+    })
+}
+
+pub fn route_config(w: &Workspace, s: Subject) -> Value {
+    // grpc_timeout_header_max 0: ext_authz sets grpc-timeout to a grant's
+    // remaining lifetime and Envoy ends the stream (tunnel included) then.
+    let route = |extra: Value| {
+        let mut r = json!({ "cluster": "dfp", "timeout": "0s", "max_stream_duration": { "grpc_timeout_header_max": "0s" } });
+        if let (Some(r), Some(e)) = (r.as_object_mut(), extra.as_object()) {
+            r.extend(e.clone());
+        }
+        r
+    };
+    json!({
+        "resources": [{
+            "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+            "name": route_name(&w.id, s),
+            "virtual_hosts": [{
+                "name": "egress",
+                "domains": ["*"],
+                "typed_per_filter_config": {
+                    "envoy.filters.http.ext_authz": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+                        "check_settings": { "context_extensions": { "workspace": w.id, "subject": s.as_str() } }
+                    }
+                },
+                "routes": [
+                    {
+                        "match": { "connect_matcher": {} },
+                        "route": route(json!({ "upgrade_configs": [{ "upgrade_type": "CONNECT", "connect_config": {} }] }))
+                    },
+                    {
+                        "match": { "prefix": "/" },
+                        "route": route(json!({})),
+                        "request_headers_to_remove": ["grpc-timeout"]
+                    }
+                ]
+            }]
+        }]
+    })
+}
+
+fn cluster_name(target: &str) -> String {
+    let safe: String = target.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    format!("t_{safe}")
+}
+
+fn cluster(target: &str) -> Value {
+    let (host, port) = parse_target(target).expect("validated");
+    let ty = if host.parse::<IpAddr>().is_ok() { "STATIC" } else { "STRICT_DNS" };
+    json!({
+        "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+        "name": cluster_name(target),
+        "type": ty,
+        "dns_lookup_family": "V4_ONLY",
+        "connect_timeout": "5s",
+        "load_assignment": {
+            "cluster_name": cluster_name(target),
+            "endpoints": [{ "lb_endpoints": [{ "endpoint": { "address": sock(&host, port) } }] }]
+        }
+    })
+}
+
+fn tcp_proxy(stat: &str, target: &str) -> Value {
+    json!({
+        "name": "envoy.filters.network.tcp_proxy",
+        "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
+            "stat_prefix": stat,
+            "cluster": cluster_name(target)
+        }
+    })
+}
+
+fn forward_listener(w: &Workspace, kind: &str, port: u16, target: &str) -> Value {
+    let name = format!("{kind}_{}_{port}", w.id);
+    json!({
+        "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+        "name": name,
+        "address": sock(&w.listeners.workspace.address.to_string(), port),
+        "filter_chains": [{ "filters": [tcp_proxy(&name, target)] }]
+    })
+}
+
+fn broker_listener(p: &Paths, state: &State, port: u16) -> Option<Value> {
+    let tls = |f: &str| json!({ "filename": p.tls_dir.join(f).to_string_lossy() });
+    let chains: Vec<Value> = state
+        .workspaces
+        .iter()
+        .filter_map(|w| {
+            let b = w.broker_sni.as_ref()?;
+            Some(json!({
+                "filter_chain_match": { "server_names": [format!("{}.broker.fleet", w.id.to_ascii_lowercase())] },
+                "transport_socket": {
+                    "name": "envoy.transport_sockets.tls",
+                    "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+                        "require_client_certificate": true,
+                        "common_tls_context": {
+                            "tls_certificates": [{ "certificate_chain": tls("broker-server.pem"), "private_key": tls("broker-server-key.pem") }],
+                            "validation_context": { "trusted_ca": tls("client-ca.pem") }
+                        }
+                    }
+                },
+                "filters": [tcp_proxy(&format!("broker_{}", w.id), &b.target)]
+            }))
+        })
+        .collect();
+    if chains.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+        "name": "broker",
+        "address": sock("0.0.0.0", port),
+        "listener_filters": [{
+            "name": "envoy.filters.listener.tls_inspector",
+            "typed_config": { "@type": "type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector" }
+        }],
+        "filter_chains": chains
+    }))
+}
+
+/// Every xDS file for `state`, by file name.
+pub fn render(p: &Paths, state: &State, generations: &HashMap<String, u64>) -> BTreeMap<String, String> {
+    let mut listeners = Vec::new();
+    let mut clusters = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    for w in &state.workspaces {
+        for s in [Subject::Workspace, Subject::Containers] {
+            let Some(addr) = w.listener(s) else { continue };
+            let g = generations.get(&listener_name(&w.id, s)).copied().unwrap_or(0);
+            listeners.push(proxy_listener(p, w, s, addr, g));
+            files.insert(format!("{}.json", route_name(&w.id, s)), pretty(&route_config(w, s)));
+        }
+        for (kind, list) in [("app", &w.app_endpoints), ("svc", &w.services)] {
+            for f in list {
+                listeners.push(forward_listener(w, kind, f.port, &f.target));
+                clusters.insert(cluster_name(&f.target), cluster(&f.target));
+            }
+        }
+        if let (Some(b), Some(_)) = (&w.broker_sni, &state.broker) {
+            clusters.insert(cluster_name(&b.target), cluster(&b.target));
+        }
+    }
+    if let Some(l) = state.broker.as_ref().and_then(|b| broker_listener(p, state, b.port)) {
+        listeners.push(l);
+    }
+    files.insert("cds.json".into(), pretty(&json!({ "resources": clusters.into_values().collect::<Vec<_>>() })));
+    files.insert("lds.json".into(), pretty(&json!({ "resources": listeners })));
+    files
+}
+
+pub fn pretty(v: &Value) -> String {
+    let mut s = serde_json::to_string_pretty(v).expect("json");
+    s.push('\n');
+    s
+}
+
+pub fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+/// Writes only files whose content changed. Route files go first and LDS
+/// last, so a listener never references a route or cluster Envoy hasn't seen.
+pub struct Writer {
+    pub paths: Paths,
+    written: HashMap<String, String>,
+    pub generations: HashMap<String, u64>,
+}
+
+impl Writer {
+    pub fn new(paths: Paths) -> Writer {
+        Writer { paths, written: HashMap::new(), generations: HashMap::new() }
+    }
+
+    pub fn bump(&mut self, ws: &str, s: Subject) {
+        *self.generations.entry(listener_name(ws, s)).or_default() += 1;
+    }
+
+    pub fn sync(&mut self, state: &State) -> std::io::Result<usize> {
+        std::fs::create_dir_all(&self.paths.xds_dir)?;
+        let files = render(&self.paths, state, &self.generations);
+        let mut names: Vec<&String> = files.keys().filter(|k| k.starts_with("route_")).collect();
+        names.extend(files.keys().filter(|k| *k == "cds.json"));
+        names.extend(files.keys().filter(|k| *k == "lds.json"));
+        let mut n = 0;
+        for name in names {
+            let content = &files[name];
+            if self.written.get(name) == Some(content) {
+                continue;
+            }
+            write_atomic(&self.paths.xds_dir.join(name), content)?;
+            self.written.insert(name.clone(), content.clone());
+            n += 1;
+        }
+        let stale: Vec<String> = self.written.keys().filter(|k| !files.contains_key(*k)).cloned().collect();
+        for name in stale {
+            let _ = std::fs::remove_file(self.paths.xds_dir.join(&name));
+            self.written.remove(&name);
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::state::*;
+
+    fn paths() -> Paths {
+        Paths {
+            xds_dir: "/var/lib/gatekeeper/xds".into(),
+            tls_dir: "/etc/gatekeeper/tls".into(),
+            authz: "127.0.0.1:9191".parse().unwrap(),
+            dns: "127.0.0.1:5353".parse().unwrap(),
+            admin: "127.0.0.1:9901".parse().unwrap(),
+        }
+    }
+
+    pub fn sample() -> State {
+        serde_json::from_value(json!({
+            "revision": 42,
+            "egress": { "denyCidrs": ["192.168.65.0/24"] },
+            "workspaces": [{
+                "id": "01KWABC",
+                "listeners": { "workspace": { "address": "172.29.3.2" }, "containers": { "address": "172.29.4.2" } },
+                "proxyPort": 3128,
+                "appEndpoints": [{ "port": 7071, "target": "host.docker.internal:7071" }],
+                "services": [{ "port": 3000, "target": "172.29.4.5:3000" }],
+                "brokerSni": { "target": "172.29.3.3:7070" },
+                "policy": {
+                    "workspace": { "internet": "allow", "local": "deny" },
+                    "containers": { "internet": "ask", "local": "deny" },
+                    "allow": [{ "pattern": "pypi.org:443", "subject": "containers", "expiresAt": 4102444800000u64 }]
+                }
+            }, {
+                "id": "01KWDEF",
+                "listeners": { "workspace": { "address": "172.29.5.2" } },
+                "proxyPort": 3128
+            }],
+            "broker": { "port": 7073 }
+        }))
+        .unwrap()
+    }
+
+    fn golden(name: &str, actual: &str) {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/golden").join(name);
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, actual).unwrap();
+        }
+        let want = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {path:?}; run with UPDATE_GOLDEN=1"));
+        assert_eq!(actual, want, "{name} differs from golden; UPDATE_GOLDEN=1 to accept");
+    }
+
+    #[test]
+    fn golden_files() {
+        let s = sample();
+        s.validate().unwrap();
+        golden("bootstrap.json", &pretty(&bootstrap(&paths())));
+        let files = render(&paths(), &s, &HashMap::new());
+        assert_eq!(
+            files.keys().cloned().collect::<Vec<_>>(),
+            vec!["cds.json", "lds.json", "route_01KWABC_containers.json", "route_01KWABC_workspace.json", "route_01KWDEF_workspace.json"]
+        );
+        for (k, v) in &files {
+            golden(k, v);
+        }
+    }
+
+    #[test]
+    fn policy_changes_touch_no_files() {
+        let a = sample();
+        let mut b = sample();
+        b.revision = 43;
+        b.workspaces[0].policy.containers.internet = Mode::Deny;
+        b.workspaces[0].policy.allow.clear();
+        assert_eq!(render(&paths(), &a, &HashMap::new()), render(&paths(), &b, &HashMap::new()));
+    }
+
+    #[test]
+    fn generation_changes_only_that_listener() {
+        let s = sample();
+        let g0 = HashMap::new();
+        let g1 = HashMap::from([(listener_name("01KWABC", Subject::Containers), 1)]);
+        let l0: Value = serde_json::from_str(&render(&paths(), &s, &g0)["lds.json"]).unwrap();
+        let l1: Value = serde_json::from_str(&render(&paths(), &s, &g1)["lds.json"]).unwrap();
+        let changed: Vec<&str> = l0["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(l1["resources"].as_array().unwrap())
+            .filter(|(a, b)| a != b)
+            .map(|(a, _)| a["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(changed, vec!["proxy_01KWABC_containers"]);
+    }
+
+    #[test]
+    fn writer_is_atomic_and_incremental() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = paths();
+        p.xds_dir = dir.path().join("xds");
+        let mut w = Writer::new(p.clone());
+        let s = sample();
+        assert_eq!(w.sync(&s).unwrap(), 5);
+        assert_eq!(w.sync(&s).unwrap(), 0, "unchanged state writes nothing");
+        w.bump("01KWABC", Subject::Workspace);
+        assert_eq!(w.sync(&s).unwrap(), 1, "only lds.json");
+        let mut s2 = s.clone();
+        s2.workspaces.pop();
+        w.sync(&s2).unwrap();
+        assert!(!p.xds_dir.join("route_01KWDEF_workspace.json").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&p.xds_dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "tmp")).collect();
+        assert!(leftovers.is_empty());
+    }
+}

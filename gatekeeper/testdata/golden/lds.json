@@ -1,0 +1,461 @@
+{
+  "resources": [
+    {
+      "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+      "address": {
+        "socket_address": {
+          "address": "172.29.3.2",
+          "port_value": 3128
+        }
+      },
+      "filter_chains": [
+        {
+          "filters": [
+            {
+              "name": "envoy.filters.network.http_connection_manager",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                "access_log": [
+                  {
+                    "name": "envoy.access_loggers.stdout",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog",
+                      "log_format": {
+                        "json_format": {
+                          "down": "%BYTES_SENT%",
+                          "ms": "%DURATION%",
+                          "sid": "%DYNAMIC_METADATA(envoy.filters.http.ext_authz:sid)%",
+                          "up": "%BYTES_RECEIVED%"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "http_filters": [
+                  {
+                    "name": "envoy.filters.http.ext_authz",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                      "clear_route_cache": true,
+                      "failure_mode_allow": false,
+                      "grpc_service": {
+                        "envoy_grpc": {
+                          "cluster_name": "gatekeeper_authz"
+                        },
+                        "timeout": "125s"
+                      },
+                      "transport_api_version": "V3"
+                    }
+                  },
+                  {
+                    "name": "envoy.filters.http.dynamic_forward_proxy",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig",
+                      "dns_cache_config": {
+                        "dns_lookup_family": "V4_ONLY",
+                        "dns_refresh_rate": "10s",
+                        "host_ttl": "60s",
+                        "name": "dfp",
+                        "typed_dns_resolver_config": {
+                          "name": "envoy.network.dns_resolver.cares",
+                          "typed_config": {
+                            "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                            "dns_resolver_options": {
+                              "no_default_search_domain": true
+                            },
+                            "resolvers": [
+                              {
+                                "socket_address": {
+                                  "address": "127.0.0.1",
+                                  "port_value": 5353
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "name": "envoy.filters.http.router",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
+                    }
+                  }
+                ],
+                "rds": {
+                  "config_source": {
+                    "path_config_source": {
+                      "path": "/var/lib/gatekeeper/xds/route_01KWABC_workspace.json",
+                      "watched_directory": {
+                        "path": "/var/lib/gatekeeper/xds"
+                      }
+                    },
+                    "resource_api_version": "V3"
+                  },
+                  "route_config_name": "route_01KWABC_workspace"
+                },
+                "stat_prefix": "proxy_01KWABC_workspace",
+                "stream_idle_timeout": "3600s",
+                "upgrade_configs": [
+                  {
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ],
+          "metadata": {
+            "filter_metadata": {
+              "fleet": {
+                "generation": 0
+              }
+            }
+          }
+        }
+      ],
+      "name": "proxy_01KWABC_workspace"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+      "address": {
+        "socket_address": {
+          "address": "172.29.4.2",
+          "port_value": 3128
+        }
+      },
+      "filter_chains": [
+        {
+          "filters": [
+            {
+              "name": "envoy.filters.network.http_connection_manager",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                "access_log": [
+                  {
+                    "name": "envoy.access_loggers.stdout",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog",
+                      "log_format": {
+                        "json_format": {
+                          "down": "%BYTES_SENT%",
+                          "ms": "%DURATION%",
+                          "sid": "%DYNAMIC_METADATA(envoy.filters.http.ext_authz:sid)%",
+                          "up": "%BYTES_RECEIVED%"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "http_filters": [
+                  {
+                    "name": "envoy.filters.http.ext_authz",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                      "clear_route_cache": true,
+                      "failure_mode_allow": false,
+                      "grpc_service": {
+                        "envoy_grpc": {
+                          "cluster_name": "gatekeeper_authz"
+                        },
+                        "timeout": "125s"
+                      },
+                      "transport_api_version": "V3"
+                    }
+                  },
+                  {
+                    "name": "envoy.filters.http.dynamic_forward_proxy",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig",
+                      "dns_cache_config": {
+                        "dns_lookup_family": "V4_ONLY",
+                        "dns_refresh_rate": "10s",
+                        "host_ttl": "60s",
+                        "name": "dfp",
+                        "typed_dns_resolver_config": {
+                          "name": "envoy.network.dns_resolver.cares",
+                          "typed_config": {
+                            "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                            "dns_resolver_options": {
+                              "no_default_search_domain": true
+                            },
+                            "resolvers": [
+                              {
+                                "socket_address": {
+                                  "address": "127.0.0.1",
+                                  "port_value": 5353
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "name": "envoy.filters.http.router",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
+                    }
+                  }
+                ],
+                "rds": {
+                  "config_source": {
+                    "path_config_source": {
+                      "path": "/var/lib/gatekeeper/xds/route_01KWABC_containers.json",
+                      "watched_directory": {
+                        "path": "/var/lib/gatekeeper/xds"
+                      }
+                    },
+                    "resource_api_version": "V3"
+                  },
+                  "route_config_name": "route_01KWABC_containers"
+                },
+                "stat_prefix": "proxy_01KWABC_containers",
+                "stream_idle_timeout": "3600s",
+                "upgrade_configs": [
+                  {
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ],
+          "metadata": {
+            "filter_metadata": {
+              "fleet": {
+                "generation": 0
+              }
+            }
+          }
+        }
+      ],
+      "name": "proxy_01KWABC_containers"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+      "address": {
+        "socket_address": {
+          "address": "172.29.3.2",
+          "port_value": 7071
+        }
+      },
+      "filter_chains": [
+        {
+          "filters": [
+            {
+              "name": "envoy.filters.network.tcp_proxy",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
+                "cluster": "t_host.docker.internal_7071",
+                "stat_prefix": "app_01KWABC_7071"
+              }
+            }
+          ]
+        }
+      ],
+      "name": "app_01KWABC_7071"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+      "address": {
+        "socket_address": {
+          "address": "172.29.3.2",
+          "port_value": 3000
+        }
+      },
+      "filter_chains": [
+        {
+          "filters": [
+            {
+              "name": "envoy.filters.network.tcp_proxy",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
+                "cluster": "t_172.29.4.5_3000",
+                "stat_prefix": "svc_01KWABC_3000"
+              }
+            }
+          ]
+        }
+      ],
+      "name": "svc_01KWABC_3000"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+      "address": {
+        "socket_address": {
+          "address": "172.29.5.2",
+          "port_value": 3128
+        }
+      },
+      "filter_chains": [
+        {
+          "filters": [
+            {
+              "name": "envoy.filters.network.http_connection_manager",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                "access_log": [
+                  {
+                    "name": "envoy.access_loggers.stdout",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog",
+                      "log_format": {
+                        "json_format": {
+                          "down": "%BYTES_SENT%",
+                          "ms": "%DURATION%",
+                          "sid": "%DYNAMIC_METADATA(envoy.filters.http.ext_authz:sid)%",
+                          "up": "%BYTES_RECEIVED%"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "http_filters": [
+                  {
+                    "name": "envoy.filters.http.ext_authz",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                      "clear_route_cache": true,
+                      "failure_mode_allow": false,
+                      "grpc_service": {
+                        "envoy_grpc": {
+                          "cluster_name": "gatekeeper_authz"
+                        },
+                        "timeout": "125s"
+                      },
+                      "transport_api_version": "V3"
+                    }
+                  },
+                  {
+                    "name": "envoy.filters.http.dynamic_forward_proxy",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig",
+                      "dns_cache_config": {
+                        "dns_lookup_family": "V4_ONLY",
+                        "dns_refresh_rate": "10s",
+                        "host_ttl": "60s",
+                        "name": "dfp",
+                        "typed_dns_resolver_config": {
+                          "name": "envoy.network.dns_resolver.cares",
+                          "typed_config": {
+                            "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                            "dns_resolver_options": {
+                              "no_default_search_domain": true
+                            },
+                            "resolvers": [
+                              {
+                                "socket_address": {
+                                  "address": "127.0.0.1",
+                                  "port_value": 5353
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "name": "envoy.filters.http.router",
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
+                    }
+                  }
+                ],
+                "rds": {
+                  "config_source": {
+                    "path_config_source": {
+                      "path": "/var/lib/gatekeeper/xds/route_01KWDEF_workspace.json",
+                      "watched_directory": {
+                        "path": "/var/lib/gatekeeper/xds"
+                      }
+                    },
+                    "resource_api_version": "V3"
+                  },
+                  "route_config_name": "route_01KWDEF_workspace"
+                },
+                "stat_prefix": "proxy_01KWDEF_workspace",
+                "stream_idle_timeout": "3600s",
+                "upgrade_configs": [
+                  {
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ],
+          "metadata": {
+            "filter_metadata": {
+              "fleet": {
+                "generation": 0
+              }
+            }
+          }
+        }
+      ],
+      "name": "proxy_01KWDEF_workspace"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+      "address": {
+        "socket_address": {
+          "address": "0.0.0.0",
+          "port_value": 7073
+        }
+      },
+      "filter_chains": [
+        {
+          "filter_chain_match": {
+            "server_names": [
+              "01kwabc.broker.fleet"
+            ]
+          },
+          "filters": [
+            {
+              "name": "envoy.filters.network.tcp_proxy",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
+                "cluster": "t_172.29.3.3_7070",
+                "stat_prefix": "broker_01KWABC"
+              }
+            }
+          ],
+          "transport_socket": {
+            "name": "envoy.transport_sockets.tls",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+              "common_tls_context": {
+                "tls_certificates": [
+                  {
+                    "certificate_chain": {
+                      "filename": "/etc/gatekeeper/tls/broker-server.pem"
+                    },
+                    "private_key": {
+                      "filename": "/etc/gatekeeper/tls/broker-server-key.pem"
+                    }
+                  }
+                ],
+                "validation_context": {
+                  "trusted_ca": {
+                    "filename": "/etc/gatekeeper/tls/client-ca.pem"
+                  }
+                }
+              },
+              "require_client_certificate": true
+            }
+          }
+        }
+      ],
+      "listener_filters": [
+        {
+          "name": "envoy.filters.listener.tls_inspector",
+          "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector"
+          }
+        }
+      ],
+      "name": "broker"
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "admin": {
+    "address": {
+      "socket_address": {
+        "address": "127.0.0.1",
+        "port_value": 9901
+      }
+    }
+  },
+  "dynamic_resources": {
+    "cds_config": {
+      "path_config_source": {
+        "path": "/var/lib/gatekeeper/xds/cds.json",
+        "watched_directory": {
+          "path": "/var/lib/gatekeeper/xds"
+        }
+      },
+      "resource_api_version": "V3"
+    },
+    "lds_config": {
+      "path_config_source": {
+        "path": "/var/lib/gatekeeper/xds/lds.json",
+        "watched_directory": {
+          "path": "/var/lib/gatekeeper/xds"
+        }
+      },
+      "resource_api_version": "V3"
+    }
+  },
+  "node": {
+    "cluster": "fleet-gateway",
+    "id": "fleet-gateway"
+  },
+  "static_resources": {
+    "clusters": [
+      {
+        "connect_timeout": "1s",
+        "load_assignment": {
+          "cluster_name": "gatekeeper_authz",
+          "endpoints": [
+            {
+              "lb_endpoints": [
+                {
+                  "endpoint": {
+                    "address": {
+                      "socket_address": {
+                        "address": "127.0.0.1",
+                        "port_value": 9191
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "name": "gatekeeper_authz",
+        "type": "STATIC",
+        "typed_extension_protocol_options": {
+          "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+            "explicit_http_config": {
+              "http2_protocol_options": {}
+            }
+          }
+        }
+      },
+      {
+        "cluster_type": {
+          "name": "envoy.clusters.dynamic_forward_proxy",
+          "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+            "dns_cache_config": {
+              "dns_lookup_family": "V4_ONLY",
+              "dns_refresh_rate": "10s",
+              "host_ttl": "60s",
+              "name": "dfp",
+              "typed_dns_resolver_config": {
+                "name": "envoy.network.dns_resolver.cares",
+                "typed_config": {
+                  "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                  "dns_resolver_options": {
+                    "no_default_search_domain": true
+                  },
+                  "resolvers": [
+                    {
+                      "socket_address": {
+                        "address": "127.0.0.1",
+                        "port_value": 5353
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "connect_timeout": "10s",
+        "lb_policy": "CLUSTER_PROVIDED",
+        "name": "dfp"
+      }
+    ]
+  }
+}
