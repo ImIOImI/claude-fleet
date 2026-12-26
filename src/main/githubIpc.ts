@@ -1,12 +1,16 @@
-// The renderer-facing GitHub channels: workspace access, readiness, and the
-// GitHub App's client secret. The secret goes in and never comes back; no
-// response carries a token.
+// The renderer-facing GitHub channels: workspace access rules, agent access
+// requests, rule coverage, readiness, and the GitHub App's client secret. The
+// secret goes in and never comes back; no response carries a token.
 
 import type { IpcHandleLike } from './vaultIpc.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import {
+  parseGithubPattern,
   validateGithubAccess,
   type GithubAccess,
+  type GithubAccessAnswer,
+  type GithubAccessRequestView,
+  type GithubRuleCoverage,
   type GithubClientSecretStatus,
   type GithubReadiness,
   type GithubWorkspaceAccessView
@@ -15,6 +19,10 @@ import {
 export const GITHUB_CHANNELS = [
   'github:setWorkspaceAccess',
   'github:workspaceAccess',
+  'github:accessRequests',
+  'github:answerAccessRequest',
+  'github:revokeGrant',
+  'github:ruleCoverage',
   'github:readiness',
   'github:clientSecretStatus',
   'github:setClientSecret',
@@ -24,6 +32,11 @@ export const GITHUB_CHANNELS = [
 export interface GithubAccessIpcApi {
   setWorkspaceAccess(workspaceId: string, access: GithubAccess | null): Promise<void>;
   workspaceAccess(workspaceId: string): Promise<GithubWorkspaceAccessView | null>;
+  accessRequests(): GithubAccessRequestView[];
+  /** The service validates the answer. */
+  answerAccessRequest(requestId: string, answer: unknown): Promise<void>;
+  revokeGrant(workspaceId: string, grantId: string): Promise<void>;
+  ruleCoverage(pattern: string): Promise<GithubRuleCoverage>;
 }
 
 export interface GithubAccountIpcApi {
@@ -42,6 +55,21 @@ export function registerGithubIpc(ipc: IpcHandleLike, access: GithubAccessIpcApi
   ipc.handle('github:workspaceAccess', (_e, workspaceId: unknown) => {
     assertRendererWorkspaceId(workspaceId);
     return access.workspaceAccess(workspaceId);
+  });
+  ipc.handle('github:accessRequests', () => access.accessRequests());
+  ipc.handle('github:answerAccessRequest', (_e, requestId: unknown, answer: unknown) => {
+    if (typeof requestId !== 'string' || !/^[\w-]{1,64}$/.test(requestId)) throw new Error('Bad request id');
+    return access.answerAccessRequest(requestId, answer as GithubAccessAnswer);
+  });
+  ipc.handle('github:revokeGrant', (_e, workspaceId: unknown, grantId: unknown) => {
+    assertRendererWorkspaceId(workspaceId);
+    if (typeof grantId !== 'string' || !/^[\w-]{1,64}$/.test(grantId)) throw new Error('Bad grant id');
+    return access.revokeGrant(workspaceId, grantId);
+  });
+  ipc.handle('github:ruleCoverage', (_e, raw: unknown) => {
+    const pattern = parseGithubPattern(raw);
+    if (!pattern) throw new Error('Not a repository pattern');
+    return access.ruleCoverage(pattern);
   });
   ipc.handle('github:readiness', () => account.readiness());
   ipc.handle('github:clientSecretStatus', () => account.clientSecretStatus());

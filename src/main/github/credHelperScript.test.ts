@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { repoFromGhArgs } from '../../host/credCli.js';
-import { GH_CRED_UNREACHABLE, GH_REPO_RULES_JS, GH_SHIM_SCRIPT, renderGhCredScript } from './credHelperScript.js';
+import { GH_CRED_UNREACHABLE, GH_OP_RULES_JS, GH_REPO_RULES_JS, GH_SHIM_SCRIPT, renderGhCredScript } from './credHelperScript.js';
 
 const isWin = process.platform === 'win32';
 const isLinux = process.platform === 'linux';
@@ -103,6 +103,32 @@ const waitFor = async (pred: () => boolean, ms = 10_000): Promise<void> => {
   }
 };
 
+describe('operation rules', () => {
+  const rules = runInNewContext(`${GH_REPO_RULES_JS}; ${GH_OP_RULES_JS}; ({ gitOpFromArgv, ghOperation })`) as {
+    gitOpFromArgv: (argv: string[]) => { op: string; level: string };
+    ghOperation: (args: string[]) => { op: string; level: string };
+  };
+
+  it('names the git subcommand and needs write only to push', () => {
+    expect(rules.gitOpFromArgv(['git', 'push', 'origin', 'x'])).toEqual({ op: 'git push', level: 'write' });
+    expect(rules.gitOpFromArgv(['git', '-c', 'a=b', '-C', '/w', 'push'])).toEqual({ op: 'git push', level: 'write' });
+    expect(rules.gitOpFromArgv(['git', 'clone', 'https://github.com/a/b'])).toEqual({ op: 'git clone', level: 'read' });
+    expect(rules.gitOpFromArgv(['git', '--no-pager', 'fetch'])).toEqual({ op: 'git fetch', level: 'read' });
+    expect(rules.gitOpFromArgv(['git'])).toEqual({ op: 'git', level: 'read' });
+  });
+
+  it('classifies gh subcommands', () => {
+    expect(rules.ghOperation(['pr', 'create', '--title', 'merge everything', '-R', 'a/b'])).toEqual({ op: 'gh pr create', level: 'write-prs' });
+    expect(rules.ghOperation(['pr', 'view', '1'])).toEqual({ op: 'gh pr view', level: 'read' });
+    expect(rules.ghOperation(['issue', 'comment', '3', '-b', 'create'])).toEqual({ op: 'gh issue comment', level: 'write-prs' });
+    expect(rules.ghOperation(['release', 'create', 'v1'])).toEqual({ op: 'gh release create', level: 'write' });
+    expect(rules.ghOperation(['api', 'repos/a/b/pulls'])).toEqual({ op: 'gh api', level: 'read' });
+    expect(rules.ghOperation(['api', '-X', 'POST', 'repos/a/b/issues'])).toEqual({ op: 'gh api', level: 'write-prs' });
+    expect(rules.ghOperation(['api', '--method=GET', '-f', 'q=x', 'search/issues'])).toEqual({ op: 'gh api', level: 'read' });
+    expect(rules.ghOperation(['api', 'repos/a/b/labels', '-f', 'name=x'])).toEqual({ op: 'gh api', level: 'write-prs' });
+  });
+});
+
 describe('repo rules', () => {
   const rules = runInNewContext(`${GH_REPO_RULES_JS}; ({ repoFromGhArgs, ownerRepo })`) as {
     repoFromGhArgs: (a: string[], env: Record<string, string>, r: () => { name: string; url: string }[]) => string | null;
@@ -145,7 +171,42 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET });
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/^username=x-access-token\npassword=ghu_test\d+\n$/);
-    expect(f.reqs.map((q) => [q.method, q.params])).toEqual([['fleet/githubToken', { repo: 'Acme/API' }]]);
+    expect(f.reqs.map((q) => [q.method, q.params])).toEqual([['fleet/githubToken', { repo: 'Acme/API', op: 'git' }]]);
+  });
+
+  it('asks in the app when the host says so, waits, then retries once with asked', async () => {
+    let first = true;
+    const f = await setup((q) => {
+      if (q.method === 'fleet/githubToken' && first) return (first = false), { result: { ask: true } };
+      if (q.method === 'fleet/githubAsk') return { result: { granted: true, expiresAt: '2026-12-26T18:00:00.000Z' } };
+      return issue(q);
+    });
+    const r = await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_BROKER_SESSION_ID: 'tab-1' } });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("claude-fleet: Acme/API isn't in this workspace's access. Asking you in the app… (waits up to 5 min)\n");
+    expect(r.out).toMatch(/password=ghu_test\d+/);
+    expect(f.reqs.map((q) => [q.method, q.params])).toEqual([
+      ['fleet/githubToken', { repo: 'Acme/API', op: 'git', session: 'tab-1' }],
+      ['fleet/githubAsk', { repo: 'Acme/API', op: 'git', session: 'tab-1' }],
+      ['fleet/githubToken', { asked: true, repo: 'Acme/API', op: 'git', session: 'tab-1' }]
+    ]);
+  });
+
+  it('prints the denial once and fails when the user says no and nothing covers the repo', async () => {
+    const f = await setup((q) =>
+      q.method === 'fleet/githubAsk' ? { result: { granted: false, message: 'claude-fleet: you denied access to acme/api.' } }
+      : q.method === 'fleet/githubToken' && !q.params.asked ? { result: { ask: true } }
+      : q.method === 'fleet/githubToken' ? { error: { code: -32001, message: "claude-fleet: acme/api isn't in this workspace's GitHub access." } }
+      : issue(q)
+    );
+    const r = await run(helper(), ['git-credential', 'get'], { stdin: GET });
+    expect(r.code).toBe(1);
+    expect(r.out).toBe('');
+    expect(r.err.trim().split('\n')).toEqual([
+      "claude-fleet: Acme/API isn't in this workspace's access. Asking you in the app… (waits up to 5 min)",
+      'claude-fleet: you denied access to acme/api.'
+    ]);
+    expect(f.reqs.map((q) => q.method)).toEqual(['fleet/githubToken', 'fleet/githubAsk', 'fleet/githubToken']);
   });
 
   it('get ignores other hosts, plain http and a missing path', async () => {
@@ -249,7 +310,7 @@ describe.skipIf(isWin)('gh shim', () => {
     expect(r.out).toMatch(/^token=ghu_test\d+ args=pr view -R acme\/api --json title\n$/);
     const token = /token=(\S+)/.exec(r.out)![1];
     expect(f.reqs.map((q) => [q.method, q.params])).toEqual([
-      ['fleet/githubToken', { repo: 'acme/api' }],
+      ['fleet/githubToken', { repo: 'acme/api', level: 'read', op: 'gh pr view' }],
       ['fleet/githubRevoke', { token }]
     ]);
   });

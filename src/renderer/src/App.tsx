@@ -29,6 +29,7 @@ import {
 import { contextBarSummary } from './contextBarSource';
 import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, credsRecreateCopy, undismissEnv } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
+import { GithubAccessRequestModal } from './components/GithubAccessRequestModal';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
 import {
@@ -63,7 +64,7 @@ import { InboxChip } from './components/InboxChip';
 import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
-import type { AwsStatus } from '../../preload';
+import type { AwsStatus, GithubAccess, GithubAccessRequestView } from '../../preload';
 import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
@@ -184,8 +185,8 @@ export interface WorkspaceSummary {
   docker?: { enabled: boolean };
   /** kind 'container' only: AWS catalog profile names; index 0 is the default. */
   awsRoles?: string[];
-  /** kind 'container' only: repositories and level for per-operation GitHub App tokens. */
-  githubAccess?: { repositories: string[]; level: 'read' | 'write' | 'write-prs' };
+  /** kind 'container' only: GitHub access rules and the request policy. */
+  githubAccess?: GithubAccess;
   /** Local and container only: remote workspaces this one publishes to (main sets `since`). */
   publish?: WorkspacePublish;
   mirror: WorkspaceMirror;
@@ -269,6 +270,19 @@ export function App() {
   const [vaultAvailable, setVaultAvailable] = useState<boolean | null>(null);
   const [mockMode, setMockMode] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [githubRequests, setGithubRequests] = useState<GithubAccessRequestView[]>([]);
+  useEffect(() => {
+    let live = true;
+    window.api.github.accessRequests().then(
+      (l) => live && setGithubRequests(l),
+      () => undefined
+    );
+    const off = window.api.github.onAccessRequests(setGithubRequests);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
   // Latest workspace list, readable from stable callbacks without re-binding.
   const workspacesRef = useRef<WorkspaceSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -2155,6 +2169,7 @@ export function App() {
           }}
         />
       )}
+      {githubRequests.length > 0 && <GithubAccessRequestModal request={githubRequests[0]} more={githubRequests.length - 1} />}
       {dragging && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-overlay-card">

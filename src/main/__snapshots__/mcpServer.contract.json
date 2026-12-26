@@ -271,6 +271,32 @@
         }
       },
       {
+        "name": "request_github_access",
+        "description": "Ask the user for GitHub access to a repository THIS container workspace's rules don't cover, before git or gh needs it. Raises a popup in the app and blocks until the user answers (up to 5 min). Args: repo (required, owner/repo), level (read | write | write-prs; default read), reason (≤300 chars, shown to the user). Returns { granted, expiresAt? } (expiresAt ISO; absent when permanent) or { granted: false, message }. Covered repos return granted at once. git and gh ask by themselves too; use this to ask ahead of time.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repo": {
+              "type": "string"
+            },
+            "level": {
+              "type": "string",
+              "enum": [
+                "read",
+                "write",
+                "write-prs"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "repo"
+          ]
+        }
+      },
+      {
         "name": "committee_pause",
         "description": "Pause a reachable expert workspace you hold a \"pause\" grant for. Freezes its container; the conversation is preserved. Arg: id (the target workspace id).",
         "inputSchema": {

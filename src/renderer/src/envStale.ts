@@ -25,7 +25,7 @@ export function startPromptReason(w: StaleFlags): 'env' | 'creds' {
   return w.envStale ? 'env' : 'creds';
 }
 
-type CredsWorkspace = StaleFlags & { githubAccess?: { repositories: readonly string[] } | null };
+type CredsWorkspace = StaleFlags;
 
 /** The `creds` recreate's wording. */
 export function credsRecreateCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
@@ -37,20 +37,11 @@ export function credsRecreateCopy(w: CredsWorkspace): { title: string; note: str
   return { title: copy.title, note: `${copy.note} ${SHARED_NETWORK_ALSO}`, start: `${copy.start} ${SHARED_NETWORK_ALSO}` };
 }
 
-/** `githubEnvMissing` with no access left means the container still has the wiring for access that was since removed. */
+/** `githubEnvMissing`: the container predates the git/gh wiring every container gets at create. */
 function credsCopyFor(w: CredsWorkspace): { title: string; note: string; start: string } {
-  const githubOff = w.githubEnvMissing === true && (w.githubAccess?.repositories.length ?? 0) === 0;
-  const on = [w.awsEnvMissing && 'AWS roles', w.githubEnvMissing && !githubOff && 'GitHub access'].filter(Boolean).join(' and ') || 'AWS roles';
-  if (!githubOff) {
-    const note = `This container was created before ${on}.`;
-    return { title: `Recreate to use ${on}`, note, start: `${note} ${on === 'GitHub access' ? 'It works' : 'They work'} after a recreate.` };
-  }
-  if (!w.awsEnvMissing) {
-    const note = 'This container was created with GitHub access, which has since been removed.';
-    return { title: 'Recreate to remove GitHub access', note, start: `${note} A recreate removes it.` };
-  }
-  const note = 'This container was created before AWS roles, and with GitHub access, which has since been removed.';
-  return { title: 'Recreate to use AWS roles and remove GitHub access', note, start: `${note} A recreate applies both.` };
+  const on = [w.awsEnvMissing && 'AWS roles', w.githubEnvMissing && 'GitHub access'].filter(Boolean).join(' and ') || 'AWS roles';
+  const note = `This container was created before ${on}.`;
+  return { title: `Recreate to use ${on}`, note, start: `${note} ${on === 'GitHub access' ? 'It works' : 'They work'} after a recreate.` };
 }
 
 /** The start dialog's reason line. */
