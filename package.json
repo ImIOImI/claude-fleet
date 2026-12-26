@@ -1,6 +1,6 @@
 {
   "name": "claude-fleet",
-  "version": "0.15.9",
+  "version": "0.15.10",
   "engines": {
     "node": ">=22"
   },
