@@ -13,8 +13,9 @@ trap cleanup EXIT
 docker run --rm --entrypoint fleet-gatekeeper "$img" --version | grep -q '^fleet-gatekeeper '
 docker run --rm --entrypoint sh "$img" -c '[ "$(id -u)" = 101 ]'
 
-docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --tmpfs /var/lib/gatekeeper:uid=101,gid=101 --tmpfs /tmp \
+# Run it the way the app does: the host user's uid, read-only, no capabilities.
+docker run -d --name "$name" --user 1000:1000 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /var/lib/gatekeeper --tmpfs /tmp \
   -v "$run":/run/gatekeeper "$img" >/dev/null
 
 api() { curl -sf --unix-socket "$run/control.sock" "$@"; }
@@ -36,6 +37,9 @@ for _ in $(seq 1 50); do
 done
 [ "$(stat)" = 2 ]
 api http://gk/v1/health | grep -q '"restarts":0'
+
+# The app resolves host.docker.internal through getent in the gateway.
+docker exec "$name" getent ahostsv4 localhost | grep -q 127.0.0.1
 
 # A request with no policy for its workspace listener is refused by ext_authz.
 code=$(docker exec "$name" bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128; printf "GET http://127.0.0.1:9901/ HTTP/1.1\r\nHost: 127.0.0.1:9901\r\nConnection: close\r\n\r\n" >&3; head -1 <&3' | tr -d '\r' | awk '{print $2}')
