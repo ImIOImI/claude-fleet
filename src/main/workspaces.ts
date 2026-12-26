@@ -367,6 +367,8 @@ export interface Workspace extends WorkspaceSpec {
   githubEnvMissing?: boolean;
   /** Container only: still attached to Docker's default bridge, shared with other workspaces; a recreate moves it off. */
   sharedNetwork?: boolean;
+  /** Set by `workspace:list` only: a Windows container whose TCP broker was created without a token. */
+  brokerTokenMissing?: boolean;
 }
 
 /**

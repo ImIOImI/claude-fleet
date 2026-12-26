@@ -149,3 +149,26 @@ describe('shared default bridge', () => {
     expect(credsRecreateCopy({ awsEnvMissing: true }).note).toBe('This container was created before AWS roles.');
   });
 });
+
+describe('broker without a token', () => {
+  const none = new Set<string>();
+  const c = { id: 'a', kind: 'container' as const, state: 'running' as const, brokerTokenMissing: true };
+  const note = "This workspace's terminal connection has no password. Other containers on its network could control its sessions.";
+
+  it('offers a recreate, never forces one', () => {
+    expect(recreateBanner(c, none, none)).toBe('creds-container');
+    expect(recreateBanner(c, none, new Set(['a']))).toBeNull();
+    expect(startAction({ ...c, state: 'stopped' })).toBe('prompt');
+    expect(startPromptReason(c)).toBe('creds');
+    expect(recreateBanner({ ...c, kind: 'local' }, none, none)).toBeNull();
+  });
+
+  it('leads the wording, alone or with other reasons', () => {
+    expect(credsRecreateCopy(c)).toEqual({ title: 'Recreate to secure the terminal connection', note, start: `${note} Recreate to secure it.` });
+    expect(startPromptNote(c)).toBe(`${note} Recreate to secure it.`);
+    const shared = credsRecreateCopy({ ...c, sharedNetwork: true });
+    expect(shared.title).toBe('Recreate to secure the terminal connection');
+    expect(shared.note).toBe(`${note} This container is on Docker's shared network, where other workspaces can reach its ports.`);
+    expect(credsRecreateCopy({ ...c, awsEnvMissing: true }).start).toBe(`${note} This container was created before AWS roles. They work after a recreate.`);
+  });
+});
