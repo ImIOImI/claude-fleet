@@ -44,6 +44,8 @@ import {
   setUsageBudget,
   getUiPrefs,
   setUiPrefs,
+  getPersistedWindows,
+  setPersistedWindows,
   USAGE_BUDGET_WINDOW_HOURS,
   type UsageBudgetPreset,
   setFavorite,
@@ -224,6 +226,7 @@ import { BrowserService } from './browser/service.js';
 import { BrokerDialer } from './browser/brokerDial.js';
 import { MockSite } from './browser/mockSite.js';
 import { registerBrowserIpc } from './browser/ipc.js';
+import { registerWindowsIpc, windowManager } from './windows.js';
 import { MCP_TCP_PORT } from './mcpSocket.js';
 import { injectAndSubmit } from './ptyInput.js';
 import { mergeWorkspaces } from './workspaceMerge.js';
@@ -640,6 +643,7 @@ const mappingUnresolvedSeen = new Set<string>();
 interface RegisterIpcOpts {
   jsonlWatcher: JsonlWatcher | null;
   peerStatusWatcher?: PeerStatusWatcher | null;
+  createPopoutWindow?: (workspaceId: string, bounds: import('../preload/windowTypes.js').WindowRect) => BrowserWindow;
 }
 
 /**
@@ -1296,6 +1300,21 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     }
   });
 
+  windowManager.configure({
+    createWindow: opts.createPopoutWindow ?? (() => {
+      throw new Error('pop-out windows are unavailable');
+    }),
+    readPersisted: getPersistedWindows,
+    writePersisted: setPersistedWindows,
+    inventoryTabs: async (workspaceId) => {
+      if (!(await listAllWorkspaces()).some((w) => w.id === workspaceId)) return null;
+      return new Set((await sessions.readInventory(workspaceId)).sessions.map((s) => s.id));
+    },
+    moveBrowserTab: (tabId, win) => browser.moveToWindow(tabId, win),
+    logError: (message) => logError({ source: 'main', level: 'warn', type: 'windows', message })
+  });
+  registerWindowsIpc(windowManager);
+
   const { jsonlWatcher, peerStatusWatcher } = opts;
 
   const mountsFor = async (kind: WorkspaceKind, id: string, raw: unknown, existing?: ExtraMount[]) =>
@@ -1650,8 +1669,16 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   );
   ipcMain.handle(
     'sessions:write',
-    (_e, workspaceId: string, inventory: sessions.SessionInventory) =>
-      sessions.writeInventory(workspaceId, inventory)
+    async (e, workspaceId: string, inventory: sessions.SessionInventory) => {
+      await sessions.writeInventory(workspaceId, inventory);
+      // Every window showing this workspace keeps the same inventory (pop-out windows).
+      const saved = await sessions.readInventory(workspaceId);
+      windowManager.pruneTabs(workspaceId, new Set(saved.sessions.map((s) => s.id)));
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isDestroyed() || w.webContents === e.sender) continue;
+        try { w.webContents.send('sessions:changed', workspaceId, saved); } catch { /* mid-teardown */ }
+      }
+    }
   );
 
   // ── Sessions table (#3) ──────────────────────────────────────────────
@@ -2058,6 +2085,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // by local native workspaces is left registered — other local workspaces and
     // the user's own claude sessions share it (#286).
     if (opts?.id) peerStatusWatcher?.unregisterDir(workspaceClaudeSessionsDir(opts.id));
+    if (opts?.deleteState && opts.id) windowManager.forgetWorkspace(opts.id);
     if (opts?.id) {
       const id = opts.id;
       browserDialer?.forget(id);
@@ -3033,6 +3061,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     return listTabs(getTabReport(), allowed, workspaceId, {
       workspaceName: async (id) => all.find((w) => w.id === id)?.name,
       tabNames: async (id) => new Map((await sessions.readInventory(id)).sessions.map((s) => [s.id, s.name])),
+      inWindow: (tabId) => windowManager.windowOf(tabId) !== null,
       session: (id) => getSession(id).catch(() => null)
     });
   });

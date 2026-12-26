@@ -85,6 +85,8 @@ import { killLocalCaptures, resolveCaptureTarget, runCapture } from './claims/ca
 import { ensureContainerRetention } from './claims/retention.js';
 import { effectiveCaptureSettings } from '../preload/captureSettings.js';
 import { randomUUID } from 'node:crypto';
+import { windowManager } from './windows.js';
+import type { WindowRect } from '../preload/windowTypes.js';
 
 // Mock mode is for UI iteration without Docker; no real JSONLs exist, so the
 // watcher and DB stay dormant.
@@ -190,10 +192,9 @@ if (hardwareAccelDisabledAtStartup()) {
   app.disableHardwareAcceleration();
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(popout?: { workspaceId: string; bounds: WindowRect }): BrowserWindow {
   const win = new BrowserWindow({
-    width: 1400,
-    height: 900,
+    ...(popout ? popout.bounds : { width: 1400, height: 900 }),
     show: false,
     title: 'claude-fleet',
     ...(process.platform === 'linux' ? { icon: join(presenceDir(), 'window-256.png') } : {}),
@@ -212,10 +213,13 @@ function createWindow(): BrowserWindow {
     return { action: 'deny' };
   });
 
+  const query = popout ? { popout: popout.workspaceId } : undefined;
   if (isDev && process.env.ELECTRON_RENDERER_URL) {
-    win.loadURL(process.env.ELECTRON_RENDERER_URL);
+    const url = new URL(process.env.ELECTRON_RENDERER_URL);
+    if (query) url.searchParams.set('popout', query.popout);
+    win.loadURL(url.toString());
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'));
+    win.loadFile(join(__dirname, '../renderer/index.html'), query ? { query } : undefined);
   }
 
   return win;
@@ -849,12 +853,16 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
   // registered handler runs inside a claude_fleet.ipc.<channel> span.
   // With recording off the tracer is a no-op — cost is one async frame/invoke.
   instrumentIpcHandle(ipcMain);
-  perfSpan('claude_fleet.boot.register_ipc', () => registerIpc({ jsonlWatcher, peerStatusWatcher }));
+  perfSpan('claude_fleet.boot.register_ipc', () =>
+    registerIpc({ jsonlWatcher, peerStatusWatcher, createPopoutWindow: (workspaceId, bounds) => createWindow({ workspaceId, bounds }) })
+  );
   startLoadoutUpdateChecks();
   registerStoreIpc();
   if (sqlite && inboxStore) startInboxServices(inboxStore);
   registerPresenceIpc(ipcMain, { get: getKeepRunningInTray, set: setKeepRunningInTray });
   mainWindow = createWindow();
+  windowManager.setMain(mainWindow);
+  void windowManager.restore();
   startPresenceServices(mainWindow);
   void supervisor?.run();
   if (historyAfterVacuum && jsonlWatcher && embed) {
@@ -879,6 +887,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       mainWindow = createWindow();
+      windowManager.setMain(mainWindow);
       attachKeepRunning(mainWindow, () => presence?.hasTray() ?? false);
     }
   });
@@ -891,6 +900,7 @@ app.on('before-quit', (e) => {
   shuttingDown = true;
   e.preventDefault();
   markQuitting();
+  windowManager.markQuitting();
   supervisor?.stop();
   let vacuumAfterQuit = false;
   let stateClosed = false;

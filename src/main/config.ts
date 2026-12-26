@@ -17,6 +17,8 @@ import { emptyAwsSettings, parseAwsConfig } from './aws/settings.js';
 import { sanitizeRoles } from './aws/catalog.js';
 import type { AwsRoleEntry, AwsSettings } from './aws/types.js';
 import type { AwsSignInSettings } from '../preload/awsTypes.js';
+import type { PersistedWindow } from '../preload/windowTypes.js';
+import { parsePersistedWindows } from './windowsModel.js';
 
 /** Which plan the usage bar measures spend against. `custom` uses the
  *  user-entered token amount; the rest resolve to USAGE_BUDGET_PRESETS. */
@@ -102,8 +104,8 @@ interface AppConfig {
   usageBudget?: UsageBudgetConfig;
   /** Global loadout favorites (loadout ids), shown in every workspace's rail. */
   favorites?: string[];
-  /** Display preferences; partial on disk — getUiPrefs() resolves defaults. */
-  uiPrefs?: Partial<UiPrefs>;
+  /** Display preferences; partial on disk — getUiPrefs() resolves defaults. `windows` is main-owned (pop-out windows). */
+  uiPrefs?: Partial<UiPrefs> & { windows?: PersistedWindow[] };
   /** Perf telemetry recording (docs/superpowers/specs/2026-08-07-perf-telemetry-design.md).
    *  Absent ⇒ default ON. CLAUDE_FLEET_PERF=0 overrides at resolve time (perfConfig.ts). */
   perfTelemetry?: boolean;
@@ -161,6 +163,13 @@ function parseUiPrefs(v: unknown): Partial<UiPrefs> | undefined {
   const maxSessionAgeDays = num(o.maxSessionAgeDays);
   if (maxSessionAgeDays !== undefined) out.maxSessionAgeDays = maxSessionAgeDays;
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseStoredUiPrefs(v: unknown): AppConfig['uiPrefs'] {
+  const prefs = parseUiPrefs(v);
+  const windows = parsePersistedWindows((v as { windows?: unknown } | null)?.windows);
+  if (!windows?.length) return prefs;
+  return { ...prefs, windows };
 }
 
 /** Defensively parse the persisted perfOtlp block (untrusted JSON on disk). */
@@ -235,7 +244,7 @@ async function read(): Promise<AppConfig> {
       autoReloadLoadouts:
         typeof parsed.autoReloadLoadouts === 'boolean' ? parsed.autoReloadLoadouts : undefined,
       usageBudget: parseUsageBudget(parsed.usageBudget),
-      uiPrefs: parseUiPrefs(parsed.uiPrefs),
+      uiPrefs: parseStoredUiPrefs(parsed.uiPrefs),
       favorites: Array.isArray(parsed.favorites)
         ? parsed.favorites.filter((x): x is string => typeof x === 'string')
         : undefined,
@@ -583,6 +592,17 @@ export async function getUiPrefs(): Promise<UiPrefs> {
 export async function setUiPrefs(partial: Partial<UiPrefs>): Promise<void> {
   const cfg = await read();
   await write({ ...cfg, uiPrefs: { ...cfg.uiPrefs, ...parseUiPrefs(partial) } });
+}
+
+/** Pop-out windows restored at startup (D234). */
+export async function getPersistedWindows(): Promise<PersistedWindow[]> {
+  return (await read()).uiPrefs?.windows ?? [];
+}
+
+export async function setPersistedWindows(windows: PersistedWindow[]): Promise<void> {
+  const cfg = await read();
+  const { windows: _old, ...rest } = cfg.uiPrefs ?? {};
+  await write({ ...cfg, uiPrefs: windows.length ? { ...rest, windows } : rest });
 }
 
 /** `<fleetRoot>/<id>` — a workspace's private folder, mounted at /workspace. */
