@@ -27,6 +27,7 @@ pub struct App {
     pub gate: Arc<Gate>,
     pub resolver: Arc<Resolver>,
     pub writer: Mutex<Writer>,
+    pub dns: crate::dns::Pool,
     pub envoy: Arc<EnvoyStatus>,
     pub probe: Probe,
 }
@@ -75,6 +76,7 @@ impl App {
         let env = netenv::build(&self.probe, &state, &self.resolver).await;
         self.gate.set_env(env);
         self.gate.apply(state.clone());
+        w.resolvers = self.dns.sync(&state).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         w.sync(&state, true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("writing xds: {e}")))?;
         drop(w);
         self.drain_revoked().await;
@@ -297,14 +299,17 @@ mod tests {
 
     fn app() -> Arc<App> {
         let dir = std::env::temp_dir().join(format!("gk-ctl-{}", std::process::id()));
+        let gate = Gate::new(Timing::default());
+        let resolver = Arc::new(Resolver::fixed(Default::default()));
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         Arc::new(App {
-            gate: Gate::new(Timing::default()),
-            resolver: Arc::new(Resolver::fixed(Default::default())),
+            dns: crate::dns::Pool::new(([127, 53, 1, 1], port).into(), gate.clone(), resolver.clone()).unwrap(),
+            gate,
+            resolver,
             writer: Mutex::new(Writer::new(crate::xds::Paths {
                 xds_dir: dir,
                 tls_dir: "/nonexistent".into(),
                 authz: "127.0.0.1:9191".parse().unwrap(),
-                dns: "127.0.0.1:5353".parse().unwrap(),
                 admin: "127.0.0.1:9901".parse().unwrap(),
             })),
             envoy: Arc::new(EnvoyStatus::default()),

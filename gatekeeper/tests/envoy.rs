@@ -81,7 +81,34 @@ struct Gk {
     child: Child,
     sock: PathBuf,
     admin: u16,
+    hosts: PathBuf,
     _dir: tempfile::TempDir,
+}
+
+/// Starts fleet-gatekeeper with Envoy and waits until both are up.
+fn start(envoy: &Path, hosts_file: &str) -> Gk {
+    let dir = tempfile::tempdir().unwrap();
+    let hosts = dir.path().join("hosts");
+    std::fs::write(&hosts, hosts_file).unwrap();
+    let sock = dir.path().join("control.sock");
+    let admin = free_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_fleet-gatekeeper"))
+        .env("GATEKEEPER_CONTROL", format!("unix:{}", sock.display()))
+        .env("GATEKEEPER_STATE_DIR", dir.path().join("state"))
+        .env("GATEKEEPER_AUTHZ", format!("127.0.0.1:{}", free_port()))
+        .env("GATEKEEPER_DNS", format!("127.53.0.1:{}", free_port()))
+        .env("GATEKEEPER_ADMIN", format!("127.0.0.1:{admin}"))
+        .env("GATEKEEPER_ENVOY", envoy)
+        .env("GATEKEEPER_HOSTS", &hosts)
+        .env("GATEKEEPER_INTERFACES", "0")
+        .env("GATEKEEPER_ASK_HOLD_MS", "2000")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let gk = Gk { child, sock: sock.clone(), admin, hosts, _dir: dir };
+    wait_for("envoy", || sock.exists() && unix_http(&sock, "GET", "/v1/health", None).1["envoy"]["running"] == true);
+    wait_for("admin", || TcpStream::connect(("127.0.0.1", gk.admin)).is_ok());
+    gk
 }
 
 impl Drop for Gk {
@@ -217,28 +244,8 @@ fn proxy_through_real_envoy() {
     let ip = primary_ip().expect("a non-loopback IPv4 for the upstreams");
     let http_port = http_server(ip);
     let echo_port = echo_server(ip);
-    let dir = tempfile::tempdir().unwrap();
-    let hosts = dir.path().join("hosts");
-    std::fs::write(&hosts, format!("{ip} svc.test\n")).unwrap();
-    let sock = dir.path().join("control.sock");
-    let admin = free_port();
-    let child = Command::new(env!("CARGO_BIN_EXE_fleet-gatekeeper"))
-        .env("GATEKEEPER_CONTROL", format!("unix:{}", sock.display()))
-        .env("GATEKEEPER_STATE_DIR", dir.path().join("state"))
-        .env("GATEKEEPER_AUTHZ", format!("127.0.0.1:{}", free_port()))
-        .env("GATEKEEPER_DNS", format!("127.0.0.1:{}", free_port()))
-        .env("GATEKEEPER_ADMIN", format!("127.0.0.1:{admin}"))
-        .env("GATEKEEPER_ENVOY", &envoy)
-        .env("GATEKEEPER_HOSTS", &hosts)
-        .env("GATEKEEPER_INTERFACES", "0")
-        .env("GATEKEEPER_ASK_HOLD_MS", "2000")
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let gk = Gk { child, sock: sock.clone(), admin, _dir: dir };
-    wait_for("envoy", || sock.exists() && unix_http(&sock, "GET", "/v1/health", None).1["envoy"]["running"] == true);
+    let gk = start(&envoy, &format!("{ip} svc.test\n"));
     let envoy_pid = unix_http(&gk.sock, "GET", "/v1/health", None).1["envoy"]["pid"].as_u64().unwrap();
-    wait_for("admin", || TcpStream::connect(("127.0.0.1", gk.admin)).is_ok());
 
     let proxy_port = free_port();
     let ws = SocketAddr::from(([127, 0, 0, 1], proxy_port));
@@ -376,4 +383,55 @@ fn proxy_through_real_envoy() {
     let h = unix_http(&gk.sock, "GET", "/v1/health", None).1;
     assert_eq!(h["envoy"]["pid"].as_u64().unwrap(), envoy_pid);
     assert_eq!(h["envoy"]["restarts"], 0);
+}
+
+/// Two workspaces with different local grants for the same name: each
+/// reaches only its own, and an answer cached for one never serves the other.
+#[test]
+fn workspaces_dont_share_grants_or_dns() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let ip = primary_ip().expect("a non-loopback IPv4 for the upstreams");
+    let http_port = http_server(ip);
+    let echo_port = echo_server(ip);
+    let gk = start(&envoy, &format!("{ip} svc.test\n"));
+    let port = free_port();
+    let a = SocketAddr::from(([127, 0, 0, 4], port));
+    let b = SocketAddr::from(([127, 0, 0, 5], port));
+    let ws = |id: &str, addr: &str, grant: String| {
+        json!({
+            "id": id,
+            "listeners": { "workspace": { "address": addr } },
+            "proxyPort": port,
+            "policy": { "workspace": { "internet": "allow", "local": "deny" }, "allow": [{ "pattern": grant }] }
+        })
+    };
+    let state = json!({ "revision": 1, "workspaces": [
+        ws("WSA", "127.0.0.4", format!("{ip}:{echo_port}")),
+        ws("WSB", "127.0.0.5", format!("{ip}:{http_port}")),
+    ] });
+    assert_eq!(unix_http(&gk.sock, "PUT", "/v1/state", Some(&state)).0, 200);
+    wait_for("listeners", || TcpStream::connect(a).is_ok() && TcpStream::connect(b).is_ok());
+
+    // Each workspace reaches only the address:port it was granted.
+    let (s, code, body) = connect(a, &format!("svc.test:{echo_port}"));
+    assert_eq!(code, 200, "{body}");
+    drop(s);
+    assert_eq!(proxy_get(a, &format!("http://svc.test:{http_port}/")).0, 403);
+    assert_eq!(proxy_get(b, &format!("http://svc.test:{http_port}/")), (200, "hello\n".to_string()));
+    assert_eq!(connect(b, &format!("svc.test:{echo_port}")).1, 403);
+
+    // svc.test:<echo> is now in A's forward-proxy cache as the local address.
+    // Flip the name to a public address B may use: B must connect to that,
+    // not to the local address cached for A.
+    std::fs::write(&gk.hosts, "192.0.2.1 svc.test\n").unwrap();
+    let (s, code, _) = connect(b, &format!("svc.test:{echo_port}"));
+    if code == 200 {
+        let lived = ping_until_closed(s, Duration::from_secs(3));
+        assert!(lived < Duration::from_millis(500), "B reached the echo server through A's cache");
+    } else {
+        assert_eq!(code, 503, "B's own cache resolves to the unreachable public address");
+    }
 }

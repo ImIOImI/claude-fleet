@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hickory_resolver::TokioAsyncResolver;
 
@@ -19,8 +20,9 @@ type Lookup = Result<Vec<IpAddr>, String>;
 
 pub struct Resolver {
     upstream: Option<TokioAsyncResolver>,
-    /// `GATEKEEPER_HOSTS`: hosts-format overrides consulted first.
-    hosts: HashMap<String, Vec<IpAddr>>,
+    /// `GATEKEEPER_HOSTS`: hosts-format overrides consulted first, re-read
+    /// when the file changes.
+    hosts: Mutex<Hosts>,
     cache: Mutex<HashMap<String, (Lookup, Instant)>>,
 }
 
@@ -37,8 +39,28 @@ pub fn parse_hosts(text: &str) -> HashMap<String, Vec<IpAddr>> {
     out
 }
 
+#[derive(Default)]
+struct Hosts {
+    path: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    map: HashMap<String, Vec<IpAddr>>,
+}
+
+impl Hosts {
+    fn get(&mut self, h: &str) -> Option<Vec<IpAddr>> {
+        if let Some(p) = &self.path {
+            let m = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            if m != self.mtime {
+                self.mtime = m;
+                self.map = std::fs::read_to_string(p).map(|t| parse_hosts(&t)).unwrap_or_default();
+            }
+        }
+        self.map.get(h).cloned()
+    }
+}
+
 impl Resolver {
-    pub fn system(hosts: HashMap<String, Vec<IpAddr>>) -> Resolver {
+    pub fn system(hosts: Option<PathBuf>) -> Resolver {
         let upstream = match TokioAsyncResolver::tokio_from_system_conf() {
             Ok(r) => Some(r),
             Err(e) => {
@@ -46,11 +68,13 @@ impl Resolver {
                 None
             }
         };
+        let hosts = Mutex::new(Hosts { path: hosts, ..Hosts::default() });
         Resolver { upstream, hosts, cache: Mutex::new(HashMap::new()) }
     }
 
     #[cfg(test)]
-    pub fn fixed(hosts: HashMap<String, Vec<IpAddr>>) -> Resolver {
+    pub fn fixed(map: HashMap<String, Vec<IpAddr>>) -> Resolver {
+        let hosts = Mutex::new(Hosts { map, ..Hosts::default() });
         Resolver { upstream: None, hosts, cache: Mutex::new(HashMap::new()) }
     }
 
@@ -61,8 +85,8 @@ impl Resolver {
         if let Ok(ip) = h.parse::<IpAddr>() {
             return (Ok(vec![ip]), MAX_TTL);
         }
-        if let Some(a) = self.hosts.get(&h) {
-            return (Ok(a.clone()), MIN_TTL);
+        if let Some(a) = self.hosts.lock().unwrap().get(&h) {
+            return (Ok(a), MIN_TTL);
         }
         let now = Instant::now();
         if let Some((r, exp)) = self.cache.lock().unwrap().get(&h) {

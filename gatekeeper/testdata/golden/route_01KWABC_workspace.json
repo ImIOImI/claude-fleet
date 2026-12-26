@@ -15,7 +15,7 @@
                 "connect_matcher": {}
               },
               "route": {
-                "cluster": "dfp",
+                "cluster": "dfp_01KWABC_workspace",
                 "max_stream_duration": {
                   "grpc_timeout_header_max": "0s"
                 },
@@ -36,7 +36,7 @@
                 "grpc-timeout"
               ],
               "route": {
-                "cluster": "dfp",
+                "cluster": "dfp_01KWABC_workspace",
                 "max_stream_duration": {
                   "grpc_timeout_header_max": "0s"
                 },

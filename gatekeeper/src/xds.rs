@@ -18,7 +18,6 @@ pub struct Paths {
     pub xds_dir: PathBuf,
     pub tls_dir: PathBuf,
     pub authz: SocketAddr,
-    pub dns: SocketAddr,
     pub admin: SocketAddr,
 }
 
@@ -47,18 +46,25 @@ fn file_source(dir: &Path, file: &str) -> Value {
     })
 }
 
-/// Shared by the DFP filter and cluster; Envoy requires them identical.
-fn dns_cache(p: &Paths) -> Value {
+fn dfp_name(ws: &str, s: Subject) -> String {
+    format!("dfp_{ws}_{}", s.as_str())
+}
+
+/// One cache per listener, resolving through that listener's own filtering
+/// resolver (`dns::Pool`), so no answer or grant crosses listeners. Shared
+/// by the listener's DFP filter and cluster; Envoy requires them identical.
+fn dns_cache(ws: &str, s: Subject, resolver: SocketAddr) -> Value {
     json!({
-        "name": "dfp",
+        "name": dfp_name(ws, s),
         "dns_lookup_family": "V4_ONLY",
         "dns_refresh_rate": "10s",
         "host_ttl": "60s",
+        "max_hosts": MAX_HOSTS,
         "typed_dns_resolver_config": {
             "name": "envoy.network.dns_resolver.cares",
             "typed_config": {
                 "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
-                "resolvers": [sock(&p.dns.ip().to_string(), p.dns.port())],
+                "resolvers": [sock(&resolver.ip().to_string(), resolver.port())],
                 "dns_resolver_options": { "no_default_search_domain": true }
             }
         }
@@ -89,25 +95,33 @@ pub fn bootstrap(p: &Paths) -> Value {
                         "cluster_name": "gatekeeper_authz",
                         "endpoints": [{ "lb_endpoints": [{ "endpoint": { "address": sock(&p.authz.ip().to_string(), p.authz.port()) } }] }]
                     }
-                },
-                {
-                    "name": "dfp",
-                    "connect_timeout": "10s",
-                    "lb_policy": "CLUSTER_PROVIDED",
-                    "cluster_type": {
-                        "name": "envoy.clusters.dynamic_forward_proxy",
-                        "typed_config": {
-                            "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
-                            "dns_cache_config": dns_cache(p)
-                        }
-                    }
                 }
             ]
         }
     })
 }
 
-fn proxy_listener(p: &Paths, w: &Workspace, s: Subject, addr: IpAddr, generation: u64) -> Value {
+/// Distinct destinations one listener's cache holds; beyond it, new names fail
+/// with 503 until entries idle out (`host_ttl`).
+pub const MAX_HOSTS: u32 = 256;
+
+fn dfp_cluster(ws: &str, s: Subject, resolver: SocketAddr) -> Value {
+    json!({
+        "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+        "name": dfp_name(ws, s),
+        "connect_timeout": "10s",
+        "lb_policy": "CLUSTER_PROVIDED",
+        "cluster_type": {
+            "name": "envoy.clusters.dynamic_forward_proxy",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+                "dns_cache_config": dns_cache(ws, s, resolver)
+            }
+        }
+    })
+}
+
+fn proxy_listener(p: &Paths, w: &Workspace, s: Subject, addr: IpAddr, resolver: SocketAddr, generation: u64) -> Value {
     let name = listener_name(&w.id, s);
     json!({
         "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
@@ -142,7 +156,7 @@ fn proxy_listener(p: &Paths, w: &Workspace, s: Subject, addr: IpAddr, generation
                             "name": "envoy.filters.http.dynamic_forward_proxy",
                             "typed_config": {
                                 "@type": "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig",
-                                "dns_cache_config": dns_cache(p)
+                                "dns_cache_config": dns_cache(&w.id, s, resolver)
                             }
                         },
                         {
@@ -173,8 +187,7 @@ pub fn route_config(w: &Workspace, s: Subject) -> Value {
     // grpc_timeout_header_max 0: ext_authz sets grpc-timeout to a grant's
     // remaining lifetime and Envoy ends the stream (tunnel included) then.
     let route = |extra: Value| {
-        let mut r =
-            json!({ "cluster": "dfp", "timeout": "0s", "max_stream_duration": { "grpc_timeout_header_max": "0s" } });
+        let mut r = json!({ "cluster": dfp_name(&w.id, s), "timeout": "0s", "max_stream_duration": { "grpc_timeout_header_max": "0s" } });
         if let (Some(r), Some(e)) = (r.as_object_mut(), extra.as_object()) {
             r.extend(e.clone());
         }
@@ -292,15 +305,28 @@ fn broker_listener(p: &Paths, state: &State, port: u16) -> Option<Value> {
 }
 
 /// Every xDS file for `state`, by file name.
-pub fn render(p: &Paths, state: &State, generations: &HashMap<String, u64>) -> BTreeMap<String, String> {
+/// `resolvers`: each proxy listener's DNS address, by listener name; a
+/// listener without one is left out.
+pub fn render(
+    p: &Paths,
+    state: &State,
+    generations: &HashMap<String, u64>,
+    resolvers: &HashMap<String, SocketAddr>,
+) -> BTreeMap<String, String> {
     let mut listeners = Vec::new();
     let mut clusters = BTreeMap::new();
     let mut files = BTreeMap::new();
     for w in &state.workspaces {
         for s in [Subject::Workspace, Subject::Containers] {
             let Some(addr) = w.listener(s) else { continue };
-            let g = generations.get(&listener_name(&w.id, s)).copied().unwrap_or(0);
-            listeners.push(proxy_listener(p, w, s, addr, g));
+            let name = listener_name(&w.id, s);
+            let Some(resolver) = resolvers.get(&name).copied() else {
+                tracing::error!("{name}: no dns resolver; listener left out");
+                continue;
+            };
+            let g = generations.get(&name).copied().unwrap_or(0);
+            listeners.push(proxy_listener(p, w, s, addr, resolver, g));
+            clusters.insert(dfp_name(&w.id, s), dfp_cluster(&w.id, s, resolver));
             files.insert(format!("{}.json", route_name(&w.id, s)), pretty(&route_config(w, s)));
         }
         for (kind, list) in [("app", &w.app_endpoints), ("svc", &w.services)] {
@@ -343,11 +369,12 @@ pub struct Writer {
     pub paths: Paths,
     written: HashMap<String, String>,
     pub generations: HashMap<String, u64>,
+    pub resolvers: HashMap<String, SocketAddr>,
 }
 
 impl Writer {
     pub fn new(paths: Paths) -> Writer {
-        Writer { paths, written: HashMap::new(), generations: HashMap::new() }
+        Writer { paths, written: HashMap::new(), generations: HashMap::new(), resolvers: HashMap::new() }
     }
 
     pub fn bump(&mut self, ws: &str, s: Subject) {
@@ -359,7 +386,7 @@ impl Writer {
     /// only retries it when the file is replaced.
     pub fn sync(&mut self, state: &State, retry_lds: bool) -> std::io::Result<usize> {
         std::fs::create_dir_all(&self.paths.xds_dir)?;
-        let files = render(&self.paths, state, &self.generations);
+        let files = render(&self.paths, state, &self.generations, &self.resolvers);
         let mut names: Vec<&String> = files.keys().filter(|k| k.starts_with("route_")).collect();
         names.extend(files.keys().filter(|k| *k == "cds.json"));
         names.extend(files.keys().filter(|k| *k == "lds.json"));
@@ -392,9 +419,47 @@ pub(crate) mod tests {
             xds_dir: "/var/lib/gatekeeper/xds".into(),
             tls_dir: "/etc/gatekeeper/tls".into(),
             authz: "127.0.0.1:9191".parse().unwrap(),
-            dns: "127.0.0.1:5353".parse().unwrap(),
             admin: "127.0.0.1:9901".parse().unwrap(),
         }
+    }
+
+    fn resolvers() -> HashMap<String, SocketAddr> {
+        ["proxy_01KWABC_workspace", "proxy_01KWABC_containers", "proxy_01KWDEF_workspace"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_string(), SocketAddr::from(([127, 53, 0, 1 + i as u8], 5353))))
+            .collect()
+    }
+
+    #[test]
+    fn each_listener_has_its_own_cache() {
+        let files = render(&paths(), &sample(), &HashMap::new(), &resolvers());
+        let cds: Value = serde_json::from_str(&files["cds.json"]).unwrap();
+        let caches: Vec<(String, String)> = cds["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| {
+                let cache = &c["cluster_type"]["typed_config"]["dns_cache_config"];
+                let r = &cache["typed_dns_resolver_config"]["typed_config"]["resolvers"][0]["socket_address"];
+                Some((cache["name"].as_str()?.to_string(), r["address"].as_str()?.to_string()))
+            })
+            .collect();
+        assert_eq!(
+            caches,
+            vec![
+                ("dfp_01KWABC_containers".into(), "127.53.0.2".into()),
+                ("dfp_01KWABC_workspace".into(), "127.53.0.1".into()),
+                ("dfp_01KWDEF_workspace".into(), "127.53.0.3".into()),
+            ]
+        );
+        let route: Value = serde_json::from_str(&files["route_01KWDEF_workspace.json"]).unwrap();
+        assert_eq!(route["resources"][0]["virtual_hosts"][0]["routes"][0]["route"]["cluster"], "dfp_01KWDEF_workspace");
+        // A listener with no resolver is left out rather than sharing one.
+        let mut r = resolvers();
+        r.remove("proxy_01KWDEF_workspace");
+        let lds = &render(&paths(), &sample(), &HashMap::new(), &r)["lds.json"];
+        assert!(!lds.contains("proxy_01KWDEF_workspace"));
     }
 
     pub fn sample() -> State {
@@ -438,7 +503,7 @@ pub(crate) mod tests {
         let s = sample();
         s.validate().unwrap();
         golden("bootstrap.json", &pretty(&bootstrap(&paths())));
-        let files = render(&paths(), &s, &HashMap::new());
+        let files = render(&paths(), &s, &HashMap::new(), &resolvers());
         assert_eq!(
             files.keys().cloned().collect::<Vec<_>>(),
             vec![
@@ -461,7 +526,10 @@ pub(crate) mod tests {
         b.revision = 43;
         b.workspaces[0].policy.containers.internet = Mode::Deny;
         b.workspaces[0].policy.allow.clear();
-        assert_eq!(render(&paths(), &a, &HashMap::new()), render(&paths(), &b, &HashMap::new()));
+        assert_eq!(
+            render(&paths(), &a, &HashMap::new(), &resolvers()),
+            render(&paths(), &b, &HashMap::new(), &resolvers())
+        );
     }
 
     #[test]
@@ -469,8 +537,8 @@ pub(crate) mod tests {
         let s = sample();
         let g0 = HashMap::new();
         let g1 = HashMap::from([(listener_name("01KWABC", Subject::Containers), 1)]);
-        let l0: Value = serde_json::from_str(&render(&paths(), &s, &g0)["lds.json"]).unwrap();
-        let l1: Value = serde_json::from_str(&render(&paths(), &s, &g1)["lds.json"]).unwrap();
+        let l0: Value = serde_json::from_str(&render(&paths(), &s, &g0, &resolvers())["lds.json"]).unwrap();
+        let l1: Value = serde_json::from_str(&render(&paths(), &s, &g1, &resolvers())["lds.json"]).unwrap();
         let changed: Vec<&str> = l0["resources"]
             .as_array()
             .unwrap()
@@ -488,6 +556,7 @@ pub(crate) mod tests {
         let mut p = paths();
         p.xds_dir = dir.path().join("xds");
         let mut w = Writer::new(p.clone());
+        w.resolvers = resolvers();
         let s = sample();
         assert_eq!(w.sync(&s, false).unwrap(), 5);
         assert_eq!(w.sync(&s, false).unwrap(), 0, "unchanged state writes nothing");

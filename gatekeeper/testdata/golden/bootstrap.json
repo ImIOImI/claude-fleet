@@ -64,40 +64,6 @@
             }
           }
         }
-      },
-      {
-        "cluster_type": {
-          "name": "envoy.clusters.dynamic_forward_proxy",
-          "typed_config": {
-            "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
-            "dns_cache_config": {
-              "dns_lookup_family": "V4_ONLY",
-              "dns_refresh_rate": "10s",
-              "host_ttl": "60s",
-              "name": "dfp",
-              "typed_dns_resolver_config": {
-                "name": "envoy.network.dns_resolver.cares",
-                "typed_config": {
-                  "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
-                  "dns_resolver_options": {
-                    "no_default_search_domain": true
-                  },
-                  "resolvers": [
-                    {
-                      "socket_address": {
-                        "address": "127.0.0.1",
-                        "port_value": 5353
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-          }
-        },
-        "connect_timeout": "10s",
-        "lb_policy": "CLUSTER_PROVIDED",
-        "name": "dfp"
       }
     ]
   }

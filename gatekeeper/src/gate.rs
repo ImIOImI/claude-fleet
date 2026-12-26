@@ -384,9 +384,14 @@ impl Gate {
         });
     }
 
-    pub fn once_covers(&self, ip: IpAddr, now: u64) -> bool {
+    pub fn once_covers(&self, ws: &str, subject: Subject, ip: IpAddr, now: u64) -> bool {
         let ip = crate::classify::normalize(ip);
-        self.inner.lock().unwrap().once.iter().any(|o| o.until_ms > now && o.addrs.contains(&ip))
+        self.inner
+            .lock()
+            .unwrap()
+            .once
+            .iter()
+            .any(|o| o.until_ms > now && o.workspace == ws && o.subject == subject && o.addrs.contains(&ip))
     }
 
     /// Envoy restarted: every stream it carried is gone.

@@ -53,7 +53,6 @@ async fn run() -> Result<(), String> {
         xds_dir: state_dir.join("xds"),
         tls_dir: tls_dir.clone(),
         authz: addr("GATEKEEPER_AUTHZ", "127.0.0.1:9191")?,
-        dns: addr("GATEKEEPER_DNS", "127.0.0.1:5353")?,
         admin: addr("GATEKEEPER_ADMIN", "127.0.0.1:9901")?,
     };
     let mut timing = gate::Timing::default();
@@ -63,13 +62,12 @@ async fn run() -> Result<(), String> {
     if let Some(v) = ms("GATEKEEPER_EXPIRY_GRACE_MS") {
         timing.expiry_grace_ms = v;
     }
-    let hosts = match std::env::var("GATEKEEPER_HOSTS") {
-        Ok(p) => resolver::parse_hosts(&std::fs::read_to_string(&p).map_err(|e| format!("GATEKEEPER_HOSTS {p}: {e}"))?),
-        Err(_) => Default::default(),
-    };
+    let hosts = std::env::var_os("GATEKEEPER_HOSTS").map(PathBuf::from);
+    let dns_base = addr("GATEKEEPER_DNS", "127.53.0.1:5353")?;
 
     let gate = gate::Gate::new(timing);
     let resolver = Arc::new(resolver::Resolver::system(hosts));
+    let dns = dns::Pool::new(dns_base, gate.clone(), resolver.clone()).map_err(|e| format!("GATEKEEPER_DNS: {e}"))?;
     let probe = netenv::Probe { interfaces: var("GATEKEEPER_INTERFACES", "1") != "0" };
     gate.set_env(netenv::build(&probe, &state::State::default(), &resolver).await);
 
@@ -84,6 +82,7 @@ async fn run() -> Result<(), String> {
         gate: gate.clone(),
         resolver: resolver.clone(),
         writer: Mutex::new(writer),
+        dns,
         envoy: envoy_status.clone(),
         probe,
     });
@@ -96,10 +95,6 @@ async fn run() -> Result<(), String> {
             .serve(authz_addr)
             .await
             .map_err(|e| format!("authz {authz_addr}: {e}"))
-    });
-    let dns_task = tokio::spawn({
-        let (g, r, a) = (gate.clone(), resolver.clone(), paths.dns);
-        async move { dns::serve(a, g, r).await.map_err(|e| format!("dns {a}: {e}")) }
     });
     let control_task = tokio::spawn({
         let app = app.clone();
@@ -169,7 +164,6 @@ async fn run() -> Result<(), String> {
         _ = term.recv() => Ok(()),
         _ = int.recv() => Ok(()),
         r = authz_task => flatten(r).and(Err("authz server stopped".into())),
-        r = dns_task => flatten(r).and(Err("dns server stopped".into())),
         r = control_task => flatten(r).and(Err("control server stopped".into())),
         r = supervisor_task => {
             let r = flatten(r);

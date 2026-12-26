@@ -55,7 +55,8 @@
                         "dns_lookup_family": "V4_ONLY",
                         "dns_refresh_rate": "10s",
                         "host_ttl": "60s",
-                        "name": "dfp",
+                        "max_hosts": 256,
+                        "name": "dfp_01KWABC_workspace",
                         "typed_dns_resolver_config": {
                           "name": "envoy.network.dns_resolver.cares",
                           "typed_config": {
@@ -66,7 +67,7 @@
                             "resolvers": [
                               {
                                 "socket_address": {
-                                  "address": "127.0.0.1",
+                                  "address": "127.53.0.1",
                                   "port_value": 5353
                                 }
                               }
@@ -171,7 +172,8 @@
                         "dns_lookup_family": "V4_ONLY",
                         "dns_refresh_rate": "10s",
                         "host_ttl": "60s",
-                        "name": "dfp",
+                        "max_hosts": 256,
+                        "name": "dfp_01KWABC_containers",
                         "typed_dns_resolver_config": {
                           "name": "envoy.network.dns_resolver.cares",
                           "typed_config": {
@@ -182,7 +184,7 @@
                             "resolvers": [
                               {
                                 "socket_address": {
-                                  "address": "127.0.0.1",
+                                  "address": "127.53.0.2",
                                   "port_value": 5353
                                 }
                               }
@@ -335,7 +337,8 @@
                         "dns_lookup_family": "V4_ONLY",
                         "dns_refresh_rate": "10s",
                         "host_ttl": "60s",
-                        "name": "dfp",
+                        "max_hosts": 256,
+                        "name": "dfp_01KWDEF_workspace",
                         "typed_dns_resolver_config": {
                           "name": "envoy.network.dns_resolver.cares",
                           "typed_config": {
@@ -346,7 +349,7 @@
                             "resolvers": [
                               {
                                 "socket_address": {
-                                  "address": "127.0.0.1",
+                                  "address": "127.53.0.3",
                                   "port_value": 5353
                                 }
                               }

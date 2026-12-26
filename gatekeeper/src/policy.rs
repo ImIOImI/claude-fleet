@@ -31,9 +31,19 @@ pub struct NetEnv {
 }
 
 impl NetEnv {
+    /// Single addresses beat subnets: a listener address is never reachable,
+    /// and a host address (e.g. a network's gateway, which is the Docker host)
+    /// stays grantable even inside a subnet the gateway is attached to.
     pub fn class(&self, ip: IpAddr) -> Class {
         let ip = normalize(ip);
-        if ip.is_loopback() || ip.is_unspecified() || self.never.iter().any(|n| n.contains(&ip)) {
+        let single = |n: &&IpNet| n.prefix_len() == n.max_prefix_len();
+        if ip.is_loopback() || ip.is_unspecified() || self.never.iter().filter(single).any(|n| n.contains(&ip)) {
+            return Class::Never;
+        }
+        if self.host.iter().filter(single).any(|n| n.contains(&ip)) {
+            return Class::Local;
+        }
+        if self.never.iter().any(|n| n.contains(&ip)) {
             return Class::Never;
         }
         if self.host.iter().any(|n| n.contains(&ip)) {
@@ -119,12 +129,12 @@ impl Compiled {
         self.entries.iter().find(|(id, _)| id == ws).map(|(_, e)| e.as_slice()).unwrap_or(&[])
     }
 
-    /// Unexpired address patterns from any workspace: what DNS answers may
-    /// contain among local addresses.
-    pub fn any_address_grant(&self, ip: IpAddr, now_ms: u64) -> bool {
-        self.entries.iter().flat_map(|(_, e)| e.iter()).any(|(p, e)| {
+    /// An unexpired address pattern of this workspace and subject covers
+    /// `ip`: the local addresses its DNS answers may contain.
+    pub fn address_grant(&self, ws: &str, subject: Subject, ip: IpAddr, now_ms: u64) -> bool {
+        self.entries(ws).iter().any(|(p, e)| {
             live(e, now_ms)
-                && p.is_address()
+                && e.subject.is_none_or(|s| s == subject)
                 && matches!(&p.target, crate::pattern::Target::Net(n) if n.contains(&normalize(ip)))
         })
     }
@@ -363,8 +373,25 @@ mod tests {
     fn dns_grant_view() {
         let c =
             state(vec![entry("10.0.20.0/24", None, Some(10)), entry("corp.example", None, None)], ASK_DENY, ASK_DENY);
-        assert!(c.any_address_grant("10.0.20.10".parse().unwrap(), 5));
-        assert!(!c.any_address_grant("10.0.20.10".parse().unwrap(), 10));
-        assert!(!c.any_address_grant("10.0.21.1".parse().unwrap(), 0));
+        let g = |ws, s, ip: &str, now| c.address_grant(ws, s, ip.parse().unwrap(), now);
+        assert!(g("w1", Subject::Workspace, "10.0.20.10", 5));
+        assert!(!g("w1", Subject::Workspace, "10.0.20.10", 10), "expired");
+        assert!(!g("w1", Subject::Workspace, "10.0.21.1", 0));
+        assert!(!g("other", Subject::Workspace, "10.0.20.10", 5), "another workspace");
+        let c2 = state(vec![entry("10.0.20.10", Some(Subject::Containers), None)], ASK_DENY, ASK_DENY);
+        assert!(c2.address_grant("w1", Subject::Containers, "10.0.20.10".parse().unwrap(), 0));
+        assert!(!c2.address_grant("w1", Subject::Workspace, "10.0.20.10".parse().unwrap(), 0), "another subject");
+    }
+
+    #[test]
+    fn single_addresses_beat_subnets() {
+        let env = NetEnv {
+            never: vec!["172.29.9.0/24".parse().unwrap(), "172.29.9.2/32".parse().unwrap()],
+            host: vec!["172.29.9.1/32".parse().unwrap(), "172.29.0.0/16".parse().unwrap()],
+        };
+        assert_eq!(env.class("172.29.9.1".parse().unwrap()), Class::Local, "host address inside an attached subnet");
+        assert_eq!(env.class("172.29.9.2".parse().unwrap()), Class::Never, "listener address");
+        assert_eq!(env.class("172.29.9.7".parse().unwrap()), Class::Never, "peer on an attached subnet");
+        assert_eq!(env.class("172.29.8.7".parse().unwrap()), Class::Local);
     }
 }
