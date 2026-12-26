@@ -116,6 +116,11 @@ RUN chmod 0755 /usr/local/lib/claude-fleet/input-wait-report.sh \
  && chmod 0644 /usr/local/lib/claude-fleet/hooks.settings.json \
  && chmod 0755 /usr/local/bin/fleet-emit
 
+# git asks gh for github.com credentials (GITHUB_TOKEN/GH_TOKEN or gh's login);
+# silent when gh is absent. Per-workspace GitHub access resets this via GIT_CONFIG_*.
+RUN git config --system credential.https://github.com.helper \
+      '!f() { command -v gh >/dev/null 2>&1 || exit 0; exec gh auth git-credential "$@"; }; f'
+
 USER fleet
 WORKDIR /workspace
 

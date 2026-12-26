@@ -12,6 +12,7 @@ echo "== dev runner smoke ($IMG, user=fleet) =="
 # classic-renderer pin (no fullscreen). Guards against the ENV being renamed/dropped in a
 # Dockerfile refactor. See SPEC §4.
 run '[ "$CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN" = "1" ] && echo "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: ok"'
+run 'printf "protocol=https\nhost=github.com\n\n" | GH_TOKEN=smoke-tok git credential fill | grep -qx "password=smoke-tok" && echo "git credential helper (gh): ok"'
 run 'pi --version         | sed -n "1p"'
 run 'fdfind --version     | sed -n "1p"'
 run 'gh --version         | sed -n "1p"'
