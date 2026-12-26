@@ -30,6 +30,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Rec
   const pending: GithubAccessRequestView[][] = [];
   const fresh: GithubAccessRequestView[] = [];
   const changed = vi.fn();
+  const visCalls: string[] = [];
   const ws = (id: string): AccessRequestWorkspace | null => (id === 'GONE' ? null : { id, kind: kinds[id] ?? 'container', name: `name-${id}`, githubAccess: access[id] });
   const svc = new GithubAccessRequests({
     readWorkspace: async (id) => ws(id),
@@ -40,7 +41,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Rec
       access[id] = fn(cur);
       return ws(id);
     },
-    ...(o.vis ? { visibility: async (repo: string) => { const v = o.vis![repo]; if (!v) throw new Error('404'); return v; } } : {}),
+    ...(o.vis ? { visibility: async (repo: string) => { visCalls.push(repo); const v = o.vis![repo]; if (!v) throw new Error('404'); return v; } } : {}),
     login: async () => 'octocat',
     tabName: async (_id, session) => (session === 's1' ? 'vpc peering' : null),
     accessChanged: changed,
@@ -61,7 +62,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Rec
     await new Promise((r) => setTimeout(r, 0));
   };
   const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
-  return { svc, access, logs, pending, fresh, changed, advance, flush, now: () => now };
+  return { svc, access, logs, pending, fresh, changed, advance, flush, visCalls, now: () => now };
 }
 
 describe('GithubAccessRequests.ask', () => {
@@ -170,6 +171,37 @@ describe('GithubAccessRequests.ask', () => {
     expect(msgVisibility('o/r', 'public', { pattern: 'o/*', public: false, private: true })).toBe(
       "claude-fleet: o/r is public, and this workspace's o/* rule allows private and internal repos only."
     );
+  });
+
+  it('a toggle exclusion beats allow-read: refused with the visibility reason, never read, never a popup', async () => {
+    const r = rig({
+      access: { [A]: { rules: [rule('imioimi/*', { private: false })], requests: 'allow-read' }, [B]: { rules: [rule('imioimi/*', { private: false })] } },
+      vis: { 'imioimi/secret': 'private', 'imioimi/fleet': 'public', 'other/repo': 'private' }
+    });
+    const why = "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only.";
+    await expect(r.svc.ask(A, { repo: 'imioimi/secret', level: 'read' })).resolves.toEqual({ granted: false, message: why });
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'refused', code: 'visibility-excluded', visibility: 'private' });
+    await expect(r.svc.ask(A, { repo: 'other/repo', level: 'read' })).resolves.toEqual({ granted: true, level: 'read', expiresAt: null });
+    await expect(r.svc.ask(A, { repo: 'imioimi/fleet', level: 'write' })).resolves.toMatchObject({ granted: true, level: 'write' });
+    expect(r.svc.pending()).toEqual([]);
+    void r.svc.ask(B, { repo: 'imioimi/secret', level: 'read' });
+    await r.flush();
+    expect(r.svc.pending().map((x) => x.repo)).toEqual(['imioimi/secret']);
+  });
+
+  it('Deny and a recent denial refuse before any visibility lookup a rule does not need', async () => {
+    const r = rig({
+      access: { [A]: { rules: [rule('acme/api')], requests: 'deny' }, [B]: { rules: [rule('acme/api')] } },
+      vis: { 'x/one': 'public', 'x/two': 'public' }
+    });
+    for (let i = 0; i < 5; i++) await r.svc.ask(A, { repo: `x/n${i}` });
+    const p = r.svc.ask(B, { repo: 'x/one' });
+    await r.flush();
+    expect(r.visCalls).toEqual(['x/one']);
+    await r.svc.answer(r.svc.pending()[0].id, { allow: false });
+    await p;
+    for (let i = 0; i < 5; i++) await expect(r.svc.ask(B, { repo: 'x/one' })).resolves.toEqual({ granted: false, message: msgDenied('x/one') });
+    expect(r.visCalls).toEqual(['x/one']);
   });
 
   it('refuses non-container and malformed requests', async () => {

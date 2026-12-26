@@ -6,6 +6,7 @@ import {
   needsVisibility,
   parseGithubPattern,
   sanitizeGithubAccess,
+  toggleExcluded,
   validateGithubAccess,
   visibilityMismatch,
   type GithubAccess,
@@ -90,6 +91,21 @@ describe('matchRule: first match wins, per-rule level, visibility toggles', () =
     expect(effectiveLevel({ rules: [rule('z/z', { level: 'write' })], requests: 'allow-read' }, 'z/z', 0)).toBe('write');
     expect(effectiveLevel({ rules: [rule('a/b')], requests: 'deny' }, 'z/z', 0)).toBeNull();
     expect(effectiveLevel(undefined, 'z/z', 0)).toBeNull();
+  });
+
+  it('a toggle exclusion beats allow-read: a rule naming the repo with its visibility off gives nothing', () => {
+    const a: GithubAccess = { rules: [rule('imioimi/*', { private: false })], requests: 'allow-read' };
+    expect(effectiveLevel(a, 'imioimi/secret', 0, 'private')).toBeNull();
+    expect(effectiveLevel(a, 'imioimi/corp', 0, 'internal')).toBeNull();
+    expect(effectiveLevel(a, 'imioimi/secret', 0, null)).toBeNull();
+    expect(toggleExcluded(a, 'imioimi/secret', 0, 'private')).toBe(true);
+    expect(toggleExcluded(a, 'imioimi/secret', 0, null)).toBe(true);
+    expect(effectiveLevel(a, 'imioimi/fleet', 0, 'public')).toBe('write');
+    expect(toggleExcluded(a, 'imioimi/fleet', 0, 'public')).toBe(false);
+    expect(effectiveLevel(a, 'other/repo', 0, 'private')).toBe('read');
+    expect(toggleExcluded(a, 'other/repo', 0, 'private')).toBe(false);
+    const expired: GithubAccess = { rules: [rule('imioimi/*', { private: false, expiresAt: 5 })], requests: 'allow-read' };
+    expect(effectiveLevel(expired, 'imioimi/secret', 10, 'private')).toBe('read');
   });
 
   it('names the rule whose toggle left a repo out', () => {

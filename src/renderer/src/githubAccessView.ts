@@ -33,6 +33,8 @@ export const POLICIES: ReadonlyArray<{ value: GithubRequestPolicy; label: string
   { value: 'allow-read', label: 'Allow read' }
 ];
 
+export const ALLOW_READ_HINT = "Read for repos no rule names. Never for a repo a rule's Public or Private toggle leaves out.";
+
 export const DEFAULT_LEVEL: GithubAccessLevel = DEFAULT_GITHUB_ACCESS_LEVEL;
 
 export function levelLabel(level: GithubAccessLevel): string {

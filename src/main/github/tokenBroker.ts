@@ -18,6 +18,7 @@ import {
   githubLevelRank,
   needsVisibility,
   parseGithubRepo,
+  toggleExcluded,
   visibilityMismatch,
   type GithubAccess,
   type GithubAccessLevel,
@@ -293,7 +294,8 @@ export class GithubTokenBroker {
     if (have && (!want || githubLevelRank(have) >= githubLevelRank(want))) return { minter: src.minter, level: have, ...seen };
     const denied = this.deps.requests?.recentlyDenied(callerId, repo) ?? false;
     const policy = access?.requests ?? 'ask';
-    if (mayAsk && this.deps.requests && policy !== 'deny' && !denied) return 'ask';
+    const excluded = policy === 'allow-read' && toggleExcluded(access, repo, this.now(), vis);
+    if (mayAsk && this.deps.requests && policy !== 'deny' && !excluded && !denied) return 'ask';
     if (have) return { minter: src.minter, level: have, ...seen };
     const mismatch = visibilityMismatch(access, repo, this.now(), vis);
     const refuseSeen = (message: string, code: string): never => {

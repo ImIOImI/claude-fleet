@@ -6,6 +6,7 @@ import { Fragment, useEffect, useState } from 'react';
 import type { GithubAccessLevel, GithubReadiness, GithubRequestPolicy, GithubRule, GithubRuleCoverage } from '../../../preload';
 import { isWildcardPattern, togglesAllow } from '../../../preload/githubTokenTypes';
 import {
+  ALLOW_READ_HINT,
   EMPTY_DRAFT,
   LEVELS,
   POLICIES,
@@ -352,6 +353,7 @@ export function GithubAccessField({ workspaceId, rules, requests, onChange, disa
           </button>
         ))}
       </span>
+      {requests === 'allow-read' && <span className="form-hint">{ALLOW_READ_HINT}</span>}
     </div>
   );
 }

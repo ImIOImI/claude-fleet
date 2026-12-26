@@ -208,11 +208,25 @@ export function needsVisibility(access: GithubAccess | undefined | null, repo: s
   return matchRule(access, repo, now, null) === 'unknown';
 }
 
-/** The level the first matching rule gives, else read under allow-read, else null. `vis` null with a one-toggle rule first means no match. */
+/** Whether any live rule's pattern names `repo`, whatever its toggles. */
+export function patternNames(access: GithubAccess | undefined | null, repo: string, now: number): boolean {
+  return liveRules(access, now).some((r) => githubPatternMatches(r.pattern, repo));
+}
+
+/**
+ * A rule names `repo` but none allows it at `vis` (or `vis` is unknown and a one-toggle rule names it first):
+ * the user left it out on purpose, so Allow read never applies.
+ */
+export function toggleExcluded(access: GithubAccess | undefined | null, repo: string, now: number, vis: RepoVisibility | null): boolean {
+  const r = matchRule(access, repo, now, vis);
+  return (r === null || r === 'unknown') && patternNames(access, repo, now);
+}
+
+/** The level the first matching rule gives, else read under allow-read when no rule's pattern names `repo`, else null. */
 export function effectiveLevel(access: GithubAccess | undefined | null, repo: string, now: number, vis: RepoVisibility | null = null): GithubAccessLevel | null {
   const r = matchRule(access, repo, now, vis);
   if (r && r !== 'unknown') return r.level;
-  return access?.requests === 'allow-read' ? 'read' : null;
+  return access?.requests === 'allow-read' && !patternNames(access, repo, now) ? 'read' : null;
 }
 
 /** The first live rule whose name matches `repo` but whose toggles leave its visibility out, when no rule covers it. */

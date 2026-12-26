@@ -12,7 +12,9 @@ import {
   effectiveLevel,
   githubLevelRank,
   matchRule,
+  needsVisibility,
   parseGithubRepo,
+  toggleExcluded,
   visibilityMismatch,
   type GithubAccess,
   type GithubAccessAnswer,
@@ -174,37 +176,57 @@ export class GithubAccessRequests {
     const level: GithubAccessLevel = isLevel(params.level) ? params.level : 'read';
     const op = clip(params.op, MAX_OP_CHARS) ?? 'request';
     const reason = clip(params.reason, MAX_REASON_CHARS);
-    const vis = this.deps.visibility ? await this.deps.visibility(repo).catch(() => null) : null;
     const now = this.now();
     const access = ws.githubAccess;
-    const have = effectiveLevel(access, repo, now, vis);
-    if (have && githubLevelRank(have) >= githubLevelRank(level)) {
-      const r = matchRule(access, repo, now, vis);
+    const policy = access?.requests ?? 'ask';
+    const lookup = (): Promise<RepoVisibility | null> => (this.deps.visibility ? this.deps.visibility(repo).catch(() => null) : Promise.resolve(null));
+    const covered = (v: RepoVisibility | null): AskResult | null => {
+      const have = effectiveLevel(access, repo, now, v);
+      if (!have || githubLevelRank(have) < githubLevelRank(level)) return null;
+      const r = matchRule(access, repo, now, v);
       return { granted: true, level: have, expiresAt: r && r !== 'unknown' ? r.expiresAt : null };
-    }
-    const seen = vis ? { visibility: vis } : {};
-    const mismatch = visibilityMismatch(access, repo, now, vis);
-    if (access?.requests === 'deny') {
-      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'policy-deny', by: 'policy', ...seen });
-      return { granted: false, message: mismatch && vis ? msgVisibility(repo, vis, mismatch) : msgPolicyDeny(repo) };
+    };
+    // GitHub is read only when a one-toggle rule names the repo, or for a popup that will show: refusals come first.
+    const needVis = needsVisibility(access, repo, now);
+    if (!needVis) {
+      const g = covered(null);
+      if (g) return g;
     }
     if (this.recentlyDenied(callerId, repo)) {
-      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'recently-denied', ...seen });
+      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'recently-denied' });
       return { granted: false, message: msgDenied(repo) };
+    }
+    let vis = needVis ? await lookup() : null;
+    if (needVis) {
+      const g = covered(vis);
+      if (g) return g;
+    }
+    const mismatch = visibilityMismatch(access, repo, now, vis);
+    const refusal = mismatch && vis ? msgVisibility(repo, vis, mismatch) : msgPolicyDeny(repo);
+    if (policy === 'deny') {
+      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'policy-deny', by: 'policy', ...(vis ? { visibility: vis } : {}) });
+      return { granted: false, message: refusal };
+    }
+    if (policy === 'allow-read' && toggleExcluded(access, repo, now, vis)) {
+      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'visibility-excluded', by: 'policy', ...(vis ? { visibility: vis } : {}) });
+      return { granted: false, message: refusal };
     }
     const key = keyOf(callerId, repo);
     const joined = this.waiting.get(key);
     if (joined) return this.join(joined, { level, op, reason });
     const tooMany = (): AskResult | null => {
       if (this.pendingFor(callerId) < MAX_PENDING_PER_WORKSPACE) return null;
-      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'too-many-pending', ...seen });
+      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'too-many-pending', ...(vis ? { visibility: vis } : {}) });
       return { granted: false, message: msgTooManyPending(repo) };
     };
     const early = tooMany();
     if (early) return early;
+    // No rule names the repo, so its visibility changes nothing above; the popup shows it.
+    if (!needVis) vis = await lookup();
+    const seen = vis ? { visibility: vis } : {};
     const session = typeof params.session === 'string' && /^[\w-]{1,128}$/.test(params.session) ? params.session : null;
     const tabName = session && this.deps.tabName ? await this.deps.tabName(callerId, session).catch(() => null) : null;
-    // A request for the same key, or others for this workspace, may have opened while the tab name was read.
+    // A request for the same key, or others for this workspace, may have opened while visibility and the tab name were read.
     const raced = this.waiting.get(key);
     if (raced) return this.join(raced, { level, op, reason });
     const late = tooMany();

@@ -259,6 +259,24 @@ describe('GithubTokenBroker rules and requests', () => {
     await expect(r.broker.tokenOrAsk(A, { repo: 'any/repo', level: 'write' })).resolves.toEqual({ ask: true });
   });
 
+  it('allow-read never reaches a repo a rule’s toggles leave out: refused with the reason, not asked', async () => {
+    const r = rig({ access: { [A]: { rules: [rule('imioimi/*', { private: false })], requests: 'allow-read' } }, vis: { 'imioimi/secret': 'private', 'imioimi/fleet': 'public' }, denied: new Set() });
+    await expect(r.broker.tokenOrAsk(A, { repo: 'imioimi/secret', level: 'read' })).rejects.toThrow(
+      "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
+    );
+    await expect(r.broker.tokenOrAsk(A, { repo: 'imioimi/secret' })).rejects.toThrow(/is private/);
+    expect(r.mint).not.toHaveBeenCalled();
+    await r.broker.tokenOrAsk(A, { repo: 'other/repo', level: 'read' });
+    expect(r.mint).toHaveBeenLastCalledWith('other/repo', levelPermissions('read'));
+  });
+
+  it('allow-read: a repo that turns private under a public-only rule loses its read token', async () => {
+    const r = rig({ access: { [A]: { rules: [rule('imioimi/*', { private: false, level: 'read' })], requests: 'allow-read' } }, vis: { 'imioimi/x': 'public' } });
+    const t = await r.broker.token(A, { repo: 'imioimi/x' });
+    await r.broker.visibilityChanged('imioimi/x', 'private');
+    expect(r.revoke.mock.calls.map((c) => c[0])).toEqual([t.token]);
+  });
+
   it('a rule change revokes only tokens the new rules no longer reach', async () => {
     const tmp = rule('x/*', { level: 'write', expiresAt: 9e15, id: 'g' });
     const r = rig({ access: { [A]: { rules: [tmp, rule('acme/api')] } } });

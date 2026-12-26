@@ -8,6 +8,8 @@ import { githubPatternMatches, type GithubRuleCoverage, type RepoVisibility } fr
 import { GITHUB_API, GithubScopeError, type UserTokenHttp } from './userTokens.js';
 
 export const VISIBILITY_TTL_MS = 10 * 60_000;
+/** A failed lookup (403/404/5xx/rate limit/network) is replayed this long, so a looping agent can't spend the user's API quota. */
+export const VISIBILITY_FAILURE_TTL_MS = 60_000;
 export const MAX_OWNER_REPOS = 1000;
 const TIMEOUT_MS = 15_000;
 
@@ -84,9 +86,17 @@ export async function listOwnerRepos(baseToken: string, owner: string, login: st
   }
 }
 
+/** GitHub answered with an error or couldn't be reached; not a local "not signed in". */
+function isGithubFailure(err: unknown): boolean {
+  if (err instanceof GithubScopeError) return true;
+  const name = (err as { name?: unknown } | null)?.name;
+  return name === 'TypeError' || name === 'AbortError' || name === 'TimeoutError';
+}
+
 export class RepoVisibilityCache {
   private readonly cache = new Map<string, { vis: RepoVisibility; at: number }>();
   private readonly inFlight = new Map<string, Promise<RepoVisibility>>();
+  private readonly failed = new Map<string, { err: unknown; at: number }>();
   private readonly now: () => number;
 
   constructor(private readonly o: { now?: () => number; onChange?: (repo: string, prev: RepoVisibility, next: RepoVisibility) => void } = {}) {
@@ -108,16 +118,25 @@ export class RepoVisibilityCache {
     const key = repo.toLowerCase();
     const fresh = this.peek(key);
     if (fresh) return Promise.resolve(fresh);
+    const f = this.failed.get(key);
+    if (f && this.now() - f.at < VISIBILITY_FAILURE_TTL_MS) return Promise.reject(f.err);
     const running = this.inFlight.get(key);
     if (running) return running;
     const p = lookup()
-      .then((vis) => (this.record(key, vis), vis))
+      .then(
+        (vis) => (this.record(key, vis), vis),
+        (err: unknown) => {
+          if (isGithubFailure(err)) this.failed.set(key, { err, at: this.now() });
+          throw err;
+        }
+      )
       .finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, p);
     return p;
   }
 
   private record(key: string, vis: RepoVisibility): void {
+    this.failed.delete(key);
     const prev = this.cache.get(key)?.vis;
     this.cache.set(key, { vis, at: this.now() });
     if (!prev || prev === vis) return;

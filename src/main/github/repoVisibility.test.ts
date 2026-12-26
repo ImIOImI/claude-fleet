@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRuleCoverage, fetchRepoVisibility, listOwnerRepos, MAX_OWNER_REPOS, OwnerReposCache, RepoVisibilityCache, VISIBILITY_TTL_MS } from './repoVisibility.js';
+import { createRuleCoverage, fetchRepoVisibility, listOwnerRepos, MAX_OWNER_REPOS, OwnerReposCache, RepoVisibilityCache, VISIBILITY_FAILURE_TTL_MS, VISIBILITY_TTL_MS } from './repoVisibility.js';
 import { GithubScopeError } from './userTokens.js';
 
 const res = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -46,7 +46,26 @@ describe('RepoVisibilityCache', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('shares one in-flight lookup and never caches a failure', async () => {
+  it('replays a GitHub failure for 60 s per repo, then asks again; local errors are not cached', async () => {
+    let now = 0;
+    const c = new RepoVisibilityCache({ now: () => now });
+    const failing = vi.fn(async () => { throw new GithubScopeError(404, 'x'); });
+    for (let i = 0; i < 5; i++) await expect(c.get('o/gone', failing)).rejects.toThrow(GithubScopeError);
+    expect(failing).toHaveBeenCalledTimes(1);
+    const network = vi.fn(async () => { throw new TypeError('fetch failed'); });
+    await expect(c.get('o/net', network)).rejects.toThrow(/fetch failed/);
+    await expect(c.get('o/net', network)).rejects.toThrow(/fetch failed/);
+    expect(network).toHaveBeenCalledTimes(1);
+    const signedOut = vi.fn(async () => { throw new Error('Sign in to GitHub'); });
+    await expect(c.get('o/x', signedOut)).rejects.toThrow();
+    await expect(c.get('o/x', signedOut)).rejects.toThrow();
+    expect(signedOut).toHaveBeenCalledTimes(2);
+    now += VISIBILITY_FAILURE_TTL_MS;
+    await expect(c.get('o/gone', async () => 'private')).resolves.toBe('private');
+    expect(failing).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one in-flight lookup', async () => {
     const c = new RepoVisibilityCache({ now: () => 0 });
     let release!: (v: 'private') => void;
     const fetch = vi.fn(() => new Promise<'private'>((r) => (release = r)));
@@ -55,10 +74,6 @@ describe('RepoVisibilityCache', () => {
     release('private');
     await expect(Promise.all([a, b])).resolves.toEqual(['private', 'private']);
     expect(fetch).toHaveBeenCalledTimes(1);
-    const failing = vi.fn(async () => { throw new GithubScopeError(404, 'x'); });
-    await expect(c.get('o/gone', failing)).rejects.toThrow(GithubScopeError);
-    await expect(c.get('o/gone', failing)).rejects.toThrow(GithubScopeError);
-    expect(failing).toHaveBeenCalledTimes(2);
   });
 
   it('reports a changed visibility on refresh', async () => {
