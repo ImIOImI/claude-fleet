@@ -7,6 +7,7 @@ import {
   gatewayNetworkSpec,
   isBehindGateway,
   removeWorkspaceGatewayNetworks,
+  reconnectGatewayWithAliases,
   setDirectEgress
 } from './networks';
 
@@ -72,12 +73,36 @@ describe('gateway attachment', () => {
     expect(d.calls.filter((c) => c.startsWith('connect'))).toHaveLength(1);
   });
 
-  it('attaches back-<id> without an alias', async () => {
+  it('attaches back-<id> with the cf-gateway alias', async () => {
     const d = new FakeDocker();
     const gw = d.addContainer('cf-gateway');
     const r = await ensureBackNetwork(d, ID, { id: gw, name: 'cf-gateway' });
     expect(r.network).toBe(`back-${ID}`);
-    expect(d.calls).toContain(`connect back-${ID} ${gw}`);
+    expect((await d.inspectNetwork(r.network)).Internal).toBe(true);
+    expect(d.calls).toContain(`connect back-${ID} ${gw} cf-gateway`);
+  });
+
+  it('reconnects with a new alias set and keeps the same IP', async () => {
+    const d = new FakeDocker();
+    const gw = d.addContainer('cf-gateway');
+    const { gatewayIp } = await ensureWorkspaceGatewayNetwork(d, ID, { id: gw, name: 'cf-gateway' });
+    const ip = await reconnectGatewayWithAliases(d, `ws-${ID}`, gw, 'cf-gateway', ['cf-gateway', 'app', 'db']);
+    expect(ip).toBe(gatewayIp);
+    expect(d.calls.slice(-2)).toEqual([`disconnect ws-${ID} ${gw}`, `connect ws-${ID} ${gw} cf-gateway,app,db @${gatewayIp}`]);
+  });
+
+  it('falls back to any address when the old one is taken', async () => {
+    const d = new FakeDocker();
+    const gw = d.addContainer('cf-gateway');
+    const { gatewayIp } = await ensureWorkspaceGatewayNetwork(d, ID, { id: gw, name: 'cf-gateway' });
+    const orig = d.disconnectNetwork.bind(d);
+    d.disconnectNetwork = async (name, id) => {
+      await orig(name, id);
+      await d.connectNetwork(name, d.addContainer('squatter'), { ipv4: gatewayIp! });
+    };
+    const ip = await reconnectGatewayWithAliases(d, `ws-${ID}`, gw, 'cf-gateway', ['cf-gateway', 'app']);
+    expect(ip).not.toBe(gatewayIp);
+    expect(ip).toMatch(/^172\.29\./);
   });
 
   it('removal detaches the gateway before removing both networks', async () => {

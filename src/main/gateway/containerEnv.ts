@@ -34,3 +34,20 @@ export function gatewayProxyEnv(peers: readonly string[] = []): Record<string, s
 export function appEndpointHost(behindGateway: boolean): string {
   return behindGateway ? GATEWAY_ALIAS : 'host.docker.internal';
 }
+
+const PROXY_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY'];
+
+/**
+ * A launched container's `Env` with the gateway proxy added (D256). A variable
+ * the create body already sets, in either case, is left alone for both cases.
+ */
+export function withLaunchedProxyEnv(env: readonly string[] | null | undefined, peers: readonly string[]): string[] {
+  const out = [...(env ?? [])];
+  const set = new Set(out.map((e) => e.split('=')[0].toUpperCase()));
+  const add = gatewayProxyEnv(peers);
+  for (const v of PROXY_VARS) {
+    if (set.has(v)) continue;
+    out.push(`${v}=${add[v]}`, `${v.toLowerCase()}=${add[v.toLowerCase()]}`);
+  }
+  return out;
+}

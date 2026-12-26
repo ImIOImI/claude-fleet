@@ -38,7 +38,31 @@ const images: Record<string, unknown> = {
   'ghcr.io/imioimi/claude-fleet/runner:latest': { Id: IMG_RUNNER, RepoTags: ['ghcr.io/imioimi/claude-fleet/runner:latest'] },
   [IMG_RUNNER]: { Id: IMG_RUNNER, RepoTags: ['ghcr.io/imioimi/claude-fleet/runner:latest'] }
 };
-const execs: Record<string, string> = { 'e-mine': 'mine1-id', 'e-theirs': 'theirs1' };
+const execs: Record<string, string> = { 'e-mine': 'mine1-id', 'e-theirs': 'theirs1', 'e-gw': 'gw-id' };
+
+// A second workspace, its container on ws-<id> behind the gateway.
+const WS2 = '01JGATEWAYWSAAAAAAAAAAAAAA';
+const OWN2 = { 'claude-fleet.owner': WS2 };
+const GW_LABELS = { 'claude-fleet.role': 'gateway' };
+Object.assign(containers, {
+  [`cf-${WS2}`]: { Id: 'ws2-id', Name: `/cf-${WS2}`, Config: { Labels: {} }, NetworkSettings: { Networks: { [`ws-${WS2}`]: {} } } },
+  'ws2-id': { Id: 'ws2-id', Name: `/cf-${WS2}`, Config: { Labels: {} }, NetworkSettings: { Networks: { [`ws-${WS2}`]: {} } } },
+  'cf-gateway': { Id: 'gw-id', Name: '/cf-gateway', Config: { Labels: GW_LABELS } },
+  'gw-id': { Id: 'gw-id', Name: '/cf-gateway', Config: { Labels: GW_LABELS } },
+  mine2: { Id: 'mine2-id', Name: '/mine2', Config: { Labels: OWN2 } },
+  'mine2-id': { Id: 'mine2-id', Name: '/mine2', Config: { Labels: OWN2 } }
+});
+Object.assign(networks, {
+  [`back-${WS2}`]: { Id: 'back2-id', Name: `back-${WS2}`, Internal: true, Labels: { 'claude-fleet.role': 'back', 'claude-fleet.network-of': WS2 } },
+  'back2-id': { Id: 'back2-id', Name: `back-${WS2}`, Internal: true, Labels: { 'claude-fleet.role': 'back', 'claude-fleet.network-of': WS2 } },
+  [`ws-${WS2}`]: { Id: 'ws2net-id', Name: `ws-${WS2}`, Internal: true, Labels: { 'claude-fleet.role': 'ws', 'claude-fleet.network-of': WS2 } },
+  'ws2net-id': { Id: 'ws2net-id', Name: `ws-${WS2}`, Internal: true, Labels: { 'claude-fleet.role': 'ws', 'claude-fleet.network-of': WS2 } },
+  'fleet-egress': { Id: 'egress-id', Name: 'fleet-egress', Labels: { 'claude-fleet.role': 'egress' } },
+  'egress-id': { Id: 'egress-id', Name: 'fleet-egress', Labels: { 'claude-fleet.role': 'egress' } },
+  'int-net': { Id: 'int-net-id', Name: 'int-net', Internal: true, Labels: OWN2 },
+  'int-net-id': { Id: 'int-net-id', Name: 'int-net', Internal: true, Labels: OWN2 },
+  'open-net': { Id: 'open-net-id', Name: 'open-net', Labels: OWN2 }
+});
 
 type Seen = { method: string; url: string; body: string };
 let seen: Seen[] = [];
@@ -121,11 +145,11 @@ let upstream: http.Server;
 let proxy: DockerProxy;
 let store: ImageStore;
 
-function call(method: string, path: string, body?: unknown): Promise<{ status: number; json: any; text: string }> {
+function call(method: string, path: string, body?: unknown, sock = proxySock): Promise<{ status: number; json: any; text: string }> {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const req = http.request(
-      { socketPath: proxySock, method, path, headers: payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {} },
+      { socketPath: sock, method, path, headers: payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {} },
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c) => chunks.push(c));
@@ -146,9 +170,9 @@ function call(method: string, path: string, body?: unknown): Promise<{ status: n
   });
 }
 
-function hijack(path: string): Promise<string> {
+function hijack(path: string, sock = proxySock): Promise<string> {
   return new Promise((resolve, reject) => {
-    const s = net.connect(proxySock, () => {
+    const s = net.connect(sock, () => {
       s.write(`POST ${path} HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n`);
     });
     let buf = '';
@@ -438,3 +462,146 @@ describe('DockerProxy over the mTLS transport', () => {
     expect(out).toContain('ping');
   });
 });
+
+describe('DockerProxy behind the network gateway', () => {
+  let sock2: string;
+  let proxy2: DockerProxy;
+  let backCalls = 0;
+  let changes = 0;
+  let gatewayDown = false;
+
+  beforeAll(async () => {
+    sock2 = join(dir, 'p2.sock');
+    proxy2 = new DockerProxy({
+      workspaceId: WS2,
+      upstreamSocket: upstreamSock,
+      images: new ImageStore(join(dir, 'state2', 'images.json')),
+      workspaceContainer: `cf-${WS2}`,
+      gateway: {
+        backNetwork: async () => {
+          backCalls++;
+          if (gatewayDown) throw new Error('image pull failed');
+          return `back-${WS2}`;
+        },
+        containersChanged: () => {
+          changes++;
+        }
+      }
+    });
+    await proxy2.listen(sock2);
+  });
+
+  afterAll(() => proxy2.close());
+
+  beforeEach(() => {
+    backCalls = 0;
+    changes = 0;
+    gatewayDown = false;
+  });
+
+  const c2 = (method: string, path: string, body?: unknown) => call(method, path, body, sock2);
+  const createdBody = (): any => JSON.parse(seen.find((x) => x.url.includes('/containers/create'))!.body);
+
+  it('puts a default container on back-<id> with the gateway proxy env and never joins the workspace', async () => {
+    const r = await c2('POST', '/v1.47/containers/create', { Image: 'alpine', Env: ['A=1'], HostConfig: { NetworkMode: 'default' } });
+    expect(r.status).toBe(201);
+    const sent = createdBody();
+    expect(sent.HostConfig.NetworkMode).toBe(`back-${WS2}`);
+    expect(sent.Env).toContain('HTTPS_PROXY=http://cf-gateway:3128');
+    expect(sent.Env).toContain('http_proxy=http://cf-gateway:3128');
+    expect(sent.Env.find((e: string) => e.startsWith('NO_PROXY='))).toBe('NO_PROXY=localhost,127.0.0.1,cf-gateway');
+    expect(backCalls).toBe(1);
+    await new Promise((res) => setTimeout(res, 20));
+    expect(seen.some((x) => x.url.endsWith('/connect'))).toBe(false);
+  });
+
+  it('connects a container on an internal compose network to back-<id> before replying', async () => {
+    const r = await c2('POST', '/v1.47/containers/create?name=p-app-1', {
+      Image: 'alpine',
+      HostConfig: { NetworkMode: 'int-net' },
+      NetworkingConfig: { EndpointsConfig: { 'int-net': { Aliases: ['app'] } } }
+    });
+    expect(r.status).toBe(201);
+    const connects = seen.filter((x) => x.url.endsWith('/connect'));
+    expect(connects.map((x) => [x.url, JSON.parse(x.body)])).toEqual([[`/networks/back-${WS2}/connect`, { Container: 'new1' }]]);
+    expect(createdBody().Env.find((e: string) => e.startsWith('NO_PROXY='))).toBe('NO_PROXY=localhost,127.0.0.1,cf-gateway,p-app-1,app');
+  });
+
+  it('refuses a non-internal network and an unavailable gateway', async () => {
+    const open = await c2('POST', '/containers/create', { Image: 'alpine', HostConfig: { NetworkMode: 'open-net' } });
+    expect(open.status).toBe(400);
+    expect(open.json.message).toBe("claude-fleet: network open-net is not internal; remove it so it's created again behind the network gateway");
+    gatewayDown = true;
+    const down = await c2('POST', '/containers/create', { Image: 'alpine' });
+    expect(down.status).toBe(503);
+    expect(down.json.message).toBe('claude-fleet: the network gateway is not available: image pull failed');
+    expect(seen.some((x) => x.url.includes('/containers/create'))).toBe(false);
+  });
+
+  it('refuses every operation on cf-gateway, by name and by id', async () => {
+    const msg = "claude-fleet: cf-gateway is the network gateway; a workspace can't use it";
+    for (const [m, p, b] of [
+      ['GET', '/containers/cf-gateway/json'],
+      ['GET', '/containers/gw-id/json'],
+      ['POST', '/containers/cf-gateway/exec', { Cmd: ['sh'] }],
+      ['GET', '/containers/gw-id/archive?path=/'],
+      ['GET', '/containers/cf-gateway/logs'],
+      ['POST', '/containers/gw-id/stop'],
+      ['DELETE', '/containers/cf-gateway'],
+      ['GET', '/exec/e-gw/json']
+    ] as [string, string, unknown?][]) {
+      const r = await c2(m, p, b);
+      expect(r.status, `${m} ${p}`).toBe(403);
+      expect(r.json.message, `${m} ${p}`).toBe(msg);
+    }
+    expect(await hijack('/containers/cf-gateway/attach?stream=1', sock2)).toMatch(/^HTTP\/1\.1 403[\s\S]*network gateway/);
+    expect(seen.filter((x) => !x.url.includes('/json'))).toEqual([]);
+  });
+
+  it('refuses the workspace container by name and by id', async () => {
+    expect((await c2('GET', `/containers/cf-${WS2}/json`)).json.message).toMatch(/this workspace's own container/);
+    expect((await c2('POST', '/containers/ws2-id/exec', { Cmd: ['id'] })).json.message).toMatch(/this workspace's own container/);
+  });
+
+  it('refuses joining ws-<id>, fleet-egress and the workspace container to back-<id>', async () => {
+    for (const net of [`ws-${WS2}`, 'ws2net-id', 'fleet-egress', 'egress-id']) {
+      const r = await c2('POST', `/networks/${net}/connect`, { Container: 'mine2' });
+      expect(r.status, net).toBe(403);
+      expect(r.json.message, net).toMatch(/is a gateway network; nothing can join it from a workspace$/);
+    }
+    const self = await c2('POST', `/networks/back-${WS2}/connect`, { Container: `cf-${WS2}` });
+    expect(self.status).toBe(403);
+    expect(self.json.message).toMatch(/this workspace's own container/);
+    const gw = await c2('POST', '/networks/int-net/connect', { Container: 'cf-gateway' });
+    expect(gw.json.message).toMatch(/network gateway/);
+    expect(seen.some((x) => x.url.endsWith('/connect'))).toBe(false);
+  });
+
+  it('lets owned containers join back-<id> and internal networks, never removes back-<id>, and reports changes', async () => {
+    expect((await c2('POST', `/networks/back-${WS2}/connect`, { Container: 'mine2' })).status).toBe(200);
+    expect((await c2('POST', '/networks/int-net/connect', { Container: 'mine2', EndpointConfig: { Aliases: ['db'] } })).status).toBe(200);
+    expect((await c2('POST', '/networks/open-net/connect', { Container: 'mine2' })).status).toBe(400);
+    expect((await c2('POST', '/networks/int-net/connect', { Container: 'mine2', EndpointConfig: { Aliases: ['cf-gateway'] } })).status).toBe(400);
+    expect((await c2('DELETE', `/networks/back-${WS2}`)).status).toBe(403);
+    await new Promise((res) => setTimeout(res, 20));
+    expect(changes).toBe(2);
+    expect(seen.filter((x) => x.url === `/networks/ws2-id/connect`)).toEqual([]);
+  });
+
+  it('reports container start, stop and remove as service changes', async () => {
+    await c2('POST', '/containers/mine2/start');
+    await c2('POST', '/containers/mine2/stop');
+    await c2('DELETE', '/containers/mine2');
+    await c2('GET', '/containers/mine2/json');
+    await new Promise((res) => setTimeout(res, 20));
+    expect(changes).toBe(3);
+  });
+
+  it('creates compose networks internal and refuses gateway names', async () => {
+    expect((await c2('POST', '/networks/create', { Name: 'p_default' })).status).toBe(201);
+    expect(JSON.parse(seen.find((x) => x.url === '/networks/create')!.body).Internal).toBe(true);
+    expect((await c2('POST', '/networks/create', { Name: `back-${WS2}` })).status).toBe(400);
+    expect((await c2('POST', '/networks/create', { Name: 'p', Labels: { 'claude-fleet.role': 'back' } })).status).toBe(400);
+  });
+});
+
