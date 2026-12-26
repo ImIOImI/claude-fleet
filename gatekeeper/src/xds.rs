@@ -354,7 +354,10 @@ impl Writer {
         *self.generations.entry(listener_name(ws, s)).or_default() += 1;
     }
 
-    pub fn sync(&mut self, state: &State) -> std::io::Result<usize> {
+    /// Writes changed files. `retry_lds` rewrites lds.json even when unchanged:
+    /// Envoy rejects a listener whose address isn't on the gateway yet and
+    /// only retries it when the file is replaced.
+    pub fn sync(&mut self, state: &State, retry_lds: bool) -> std::io::Result<usize> {
         std::fs::create_dir_all(&self.paths.xds_dir)?;
         let files = render(&self.paths, state, &self.generations);
         let mut names: Vec<&String> = files.keys().filter(|k| k.starts_with("route_")).collect();
@@ -363,7 +366,7 @@ impl Writer {
         let mut n = 0;
         for name in names {
             let content = &files[name];
-            if self.written.get(name) == Some(content) {
+            if self.written.get(name) == Some(content) && !(retry_lds && name == "lds.json") {
                 continue;
             }
             write_atomic(&self.paths.xds_dir.join(name), content)?;
@@ -486,13 +489,14 @@ pub(crate) mod tests {
         p.xds_dir = dir.path().join("xds");
         let mut w = Writer::new(p.clone());
         let s = sample();
-        assert_eq!(w.sync(&s).unwrap(), 5);
-        assert_eq!(w.sync(&s).unwrap(), 0, "unchanged state writes nothing");
+        assert_eq!(w.sync(&s, false).unwrap(), 5);
+        assert_eq!(w.sync(&s, false).unwrap(), 0, "unchanged state writes nothing");
+        assert_eq!(w.sync(&s, true).unwrap(), 1, "retry rewrites lds.json");
         w.bump("01KWABC", Subject::Workspace);
-        assert_eq!(w.sync(&s).unwrap(), 1, "only lds.json");
+        assert_eq!(w.sync(&s, false).unwrap(), 1, "only lds.json");
         let mut s2 = s.clone();
         s2.workspaces.pop();
-        w.sync(&s2).unwrap();
+        w.sync(&s2, false).unwrap();
         assert!(!p.xds_dir.join("route_01KWDEF_workspace.json").exists());
         let leftovers: Vec<_> = std::fs::read_dir(&p.xds_dir)
             .unwrap()

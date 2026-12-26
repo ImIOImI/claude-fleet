@@ -74,7 +74,7 @@ async fn run() -> Result<(), String> {
     gate.set_env(netenv::build(&probe, &state::State::default(), &resolver).await);
 
     let mut writer = xds::Writer::new(paths.clone());
-    writer.sync(&state::State::default()).map_err(|e| format!("writing xds: {e}"))?;
+    writer.sync(&state::State::default(), false).map_err(|e| format!("writing xds: {e}"))?;
     let bootstrap = state_dir.join("envoy.json");
     xds::write_atomic(&bootstrap, &xds::pretty(&xds::bootstrap(&paths)))
         .map_err(|e| format!("writing bootstrap: {e}"))?;
@@ -123,6 +123,7 @@ async fn run() -> Result<(), String> {
                 if n % 30 == 0 {
                     let state = app.gate.compiled().state.clone();
                     app.gate.set_env(netenv::build(&app.probe, &state, &app.resolver).await);
+                    app.retry_listeners().await;
                 }
                 app.drain_revoked().await;
             }

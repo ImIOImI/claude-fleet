@@ -75,10 +75,18 @@ impl App {
         let env = netenv::build(&self.probe, &state, &self.resolver).await;
         self.gate.set_env(env);
         self.gate.apply(state.clone());
-        w.sync(&state).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("writing xds: {e}")))?;
+        w.sync(&state, true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("writing xds: {e}")))?;
         drop(w);
         self.drain_revoked().await;
         Ok(state.revision)
+    }
+
+    /// Re-offers listeners Envoy may have rejected (address not attached yet).
+    pub async fn retry_listeners(&self) {
+        let state = self.gate.compiled().state.clone();
+        if let Err(e) = self.writer.lock().await.sync(&state, true) {
+            tracing::error!("writing xds: {e}");
+        }
     }
 
     /// Drains listeners carrying streams the current state no longer allows.
@@ -93,7 +101,7 @@ impl App {
             w.bump(ws, *s);
         }
         let state = self.gate.compiled().state.clone();
-        if let Err(e) = w.sync(&state) {
+        if let Err(e) = w.sync(&state, false) {
             tracing::error!("writing xds: {e}");
         }
     }

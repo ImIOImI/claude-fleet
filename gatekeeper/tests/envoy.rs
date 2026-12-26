@@ -329,12 +329,18 @@ fn proxy_through_real_envoy() {
     let d = next_matching(&ev, "decision", |d| d["decision"] == "timeout");
     assert!(d["askId"].is_string());
 
-    // A policy change (local: ask -> deny) applies live without touching LDS.
+    // A policy change (local: ask -> deny) applies live without changing a listener.
+    let listener_stats = || {
+        ["listener_added", "listener_modified", "listener_removed", "listener_in_place_updated"]
+            .map(|n| admin_stat(gk.admin, &format!("listener_manager.{n}")))
+    };
+    let before = listener_stats();
     let lds = admin_stat(gk.admin, "listener_manager.lds.update_success");
     put(base.clone(), "deny");
     let (code, body) = proxy_get(ct, &format!("http://svc.test:{http_port}/"));
     assert_eq!((code, body), (403, format!("claude-fleet: svc.test:{http_port} isn't allowed for this workspace\n")));
-    assert_eq!(admin_stat(gk.admin, "listener_manager.lds.update_success"), lds, "policy change touched LDS");
+    wait_for("lds retry", || admin_stat(gk.admin, "listener_manager.lds.update_success") > lds);
+    assert_eq!(listener_stats(), before, "policy change touched a listener");
 
     // A grant that expires closes its tunnel at expiry (Envoy max_stream_duration).
     let exp = now_ms() + 2500;
