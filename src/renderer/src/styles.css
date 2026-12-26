@@ -4522,4 +4522,5 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
   justify-content: center;
   gap: 12px;
 }
-.session-row-window { color: var(--ink-1); font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; }
+.session-row-window { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-1); font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; }
+.popout-all-away .btn { display: inline-flex; align-items: center; gap: 6px; }

@@ -1633,7 +1633,7 @@ export function TerminalPane({
                 if (w) void window.api.windows.focus(w.windowId).catch(windowError);
               }}
             >
-              ⧉ Show window
+              <IconNewWindow /> Show window
             </button>
           </div>
         )}

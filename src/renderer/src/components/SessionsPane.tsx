@@ -54,7 +54,7 @@ import { useBlinkSync } from '../blinkSync';
 import type { OpenTabRef } from '../busySessions';
 import { usePortalMenu } from './portalMenu';
 import { unpublishConfirmText, unpublishNote } from './publishTargets';
-import { IconChapters, IconPencil, IconRefresh, IconTrash } from './menuIcons';
+import { IconChapters, IconNewWindow, IconPencil, IconRefresh, IconTrash } from './menuIcons';
 
 type Scope = 'workspace' | 'all';
 
@@ -492,7 +492,7 @@ export function SessionsPane({
             )}
             {inWindow && (
               <span className="session-row-window" title="Open in its own window">
-                ⧉ window
+                <IconNewWindow /> window
               </span>
             )}
             {s.lastActiveAt != null && (
