@@ -48,17 +48,19 @@ export class FakeDocker implements GatewayDocker {
     });
   }
 
-  async connectNetwork(name: string, containerId: string, opts?: { aliases?: string[] }) {
-    this.calls.push(`connect ${name} ${containerId}${opts?.aliases ? ` ${opts.aliases.join(',')}` : ''}`);
+  async connectNetwork(name: string, containerId: string, opts?: { aliases?: string[]; ipv4?: string }) {
+    this.calls.push(`connect ${name} ${containerId}${opts?.aliases ? ` ${opts.aliases.join(',')}` : ''}${opts?.ipv4 ? ` @${opts.ipv4}` : ''}`);
     const n = this.networks.get(name);
     if (!n) throw err(404, 'no network');
     const c = this.byId(containerId);
     if (n.Containers![containerId]) throw err(403, 'already attached');
     const base = (n.Subnet ?? '172.30.0.0/24').split('/')[0].split('.').slice(0, 3).join('.');
-    const ip = `${base}.${n.next++}`;
+    const taken = new Set(Object.values(n.Containers!).map((x) => x.IPv4Address?.split('/')[0]));
+    if (opts?.ipv4 && taken.has(opts.ipv4)) throw err(400, 'address in use');
+    const ip = opts?.ipv4 ?? `${base}.${n.next++}`;
     n.Containers![containerId] = { Name: c?.Name.slice(1), IPv4Address: `${ip}/24` };
     n.Aliases[containerId] = opts?.aliases ?? [];
-    if (c) c.NetworkSettings!.Networks![name] = { IPAddress: ip };
+    if (c) c.NetworkSettings!.Networks![name] = { IPAddress: ip, Aliases: opts?.aliases ?? [] };
   }
 
   async disconnectNetwork(name: string, containerId: string) {

@@ -3,18 +3,29 @@
 
 import { normalizeNetwork, type WorkspaceNetwork } from '../../preload/networkPolicy.js';
 import { AskRouter, denyingAskHandler, type AskHandler } from './asks.js';
-import { GATEWAY_CONTAINER, GATEWAY_IMAGE, backNetworkName, wsNetworkName } from './constants.js';
+import {
+  BROKER_SNI_PORT,
+  CONTROL_CONTAINER_PORT,
+  GATEWAY_CONTAINER,
+  GATEWAY_IMAGE,
+  PROXY_PORT,
+  backNetworkName,
+  wsNetworkName
+} from './constants.js';
 import { GatekeeperClient, subscribeEvents, type EventsSubscription, type GatekeeperEvent } from './control.js';
 import { gatewayProxyEnv } from './containerEnv.js';
 import { ensureGatewayContainer, ensureGatewayImage, type GatewayDocker } from './lifecycle.js';
 import {
   attachGateway,
   containerIpOn,
+  ensureBackNetwork,
   ensureWorkspaceGatewayNetwork,
+  reconnectGatewayWithAliases,
   removeWorkspaceGatewayNetworks,
   setDirectEgress,
   type InspectedNetwork
 } from './networks.js';
+import { Debouncer, aliasesDiffer, deriveServices, gatewayAliases, type OwnedContainerInfo, type Timers } from './services.js';
 import { StatePusher } from './pusher.js';
 import { buildGatewayState, dockerHostDenyCidrs, endpointPatterns, type GatewayState, type WorkspaceFacts } from './state.js';
 
@@ -40,6 +51,10 @@ export interface GatewayManagerDeps {
   /** Container workspaces on this Docker backend. */
   listWorkspaces(): Promise<GatewayWorkspaceRef[]>;
   workspaceContainer(id: string): Promise<{ id: string; name?: string; networks: Record<string, unknown> | null } | null>;
+  /** Inspects of the containers a workspace launched through its Docker proxy (D256). */
+  listOwnedContainers?(id: string): Promise<OwnedContainerInfo[]>;
+  servicesDebounceMs?: number;
+  timers?: Timers;
   /** Prepares certs (Windows) and returns a control client. */
   makeClient(): Promise<Pick<GatekeeperClient, 'health' | 'putState' | 'decideAsk' | 'openEvents'>>;
   daemonInfo(): Promise<{ operatingSystem?: string | null }>;
@@ -74,9 +89,12 @@ export class GatewayManager {
   private watchdog: unknown = null;
   private stopped = false;
   private lastRevision = 0;
+  private readonly lastDropped = new Map<string, string>();
+  private readonly services: Debouncer;
   readonly asks: AskRouter;
 
   constructor(private readonly deps: GatewayManagerDeps) {
+    this.services = new Debouncer((id) => this.reconcileServices(id), deps.servicesDebounceMs ?? 500, deps.timers);
     this.asks = new AskRouter(
       denyingAskHandler(({ ask, decision, reason }) =>
         deps.log('info', 'gateway-ask', `${decision} ${ask.subject} → ${ask.destination} (${ask.category}): ${reason}`, ask.workspaceId)
@@ -117,9 +135,44 @@ export class GatewayManager {
     return { network, env: gatewayProxyEnv() };
   }
 
-  /** After a workspace container is created or started: apply direct mode and push state. */
+  /** After a workspace container is created or started: apply direct mode, sync service aliases and push state. */
   async workspaceUp(id: string, network?: WorkspaceNetwork): Promise<void> {
     await this.applyMode(id, normalizeNetwork(network));
+    if (this.running) await this.syncAliases(this.running.gatewayId, id);
+    await this.push();
+  }
+
+  /** `back-<id>` with the gateway on it (D248), for a container the workspace launches. Starts the gateway if needed. */
+  async backNetwork(id: string): Promise<string> {
+    const r = await this.ensureRunning();
+    const name = backNetworkName(id);
+    const before = await this.inspectOrNull(name);
+    const known = !!before && !!containerIpOn(before, r.gatewayId, GATEWAY_CONTAINER);
+    const { network, gatewayIp } = await ensureBackNetwork(this.deps.docker, id, { id: r.gatewayId, name: GATEWAY_CONTAINER });
+    if (!gatewayIp) throw new Error(`the gateway has no address on ${network}`);
+    if (!known) await this.push();
+    return network;
+  }
+
+  /** A launched container started, stopped, was removed or changed networks: re-derive services, debounced. */
+  servicesChanged(id: string): void {
+    if (!this.stopped) this.services.schedule(id);
+  }
+
+  /** Settles once no service reconcile is pending or running for `id`. */
+  servicesIdle(id: string): Promise<void> {
+    return this.services.idle(id);
+  }
+
+  /** Recomputes the workspace's services, rejoins `ws-<id>` when the alias set changed, and pushes. */
+  async reconcileServices(id: string): Promise<void> {
+    const r = this.running;
+    if (!r) return;
+    try {
+      await this.syncAliases(r.gatewayId, id);
+    } catch (e) {
+      this.deps.log('warn', 'gateway-services', `updating service names failed: ${String(e)}`, id);
+    }
     await this.push();
   }
 
@@ -141,6 +194,7 @@ export class GatewayManager {
 
   stop(): void {
     this.stopped = true;
+    this.services.cancelAll();
     if (this.watchdog !== null) (this.deps.clearInterval ?? ((h) => clearInterval(h as NodeJS.Timeout)))(this.watchdog);
     this.watchdog = null;
     this.running?.events.close();
@@ -170,6 +224,9 @@ export class GatewayManager {
     );
     if (g.created) d.log('info', 'gateway-created', `created ${GATEWAY_CONTAINER} from ${this.image}`);
     await this.reattachAll(g.id);
+    for (const w of await d.listWorkspaces()) {
+      await this.syncAliases(g.id, w.id).catch((e) => d.log('warn', 'gateway-services', `updating service names failed: ${String(e)}`, w.id));
+    }
     await this.waitReady(client);
     const denyCidrs = await this.detectDenyCidrs(g.id);
     const dockerHostIp = denyCidrs.find((c) => c.endsWith('/32'))?.slice(0, -3) ?? (denyCidrs.length ? '192.168.65.254' : null);
@@ -243,6 +300,34 @@ export class GatewayManager {
     }
   }
 
+  /** Ports a service can't take: the proxy port on every listener, and on Windows the ports gatekeeper binds on all addresses. */
+  private reservedPorts(): number[] {
+    return [PROXY_PORT, ...(this.deps.windows ? [this.deps.mcpPort, this.deps.dockerPort, BROKER_SNI_PORT, CONTROL_CONTAINER_PORT] : [])];
+  }
+
+  private async derive(id: string) {
+    const owned = this.deps.listOwnedContainers ? await this.deps.listOwnedContainers(id) : [];
+    return deriveServices(owned, backNetworkName(id), this.reservedPorts());
+  }
+
+  /** Rejoins `ws-<id>` with the full alias list when it differs from the gateway's current one. */
+  private async syncAliases(gatewayId: string, id: string): Promise<void> {
+    const ws = wsNetworkName(id);
+    const gw = await this.deps.docker.inspectContainer(gatewayId);
+    const ep = gw?.NetworkSettings?.Networks?.[ws];
+    if (!ep) return;
+    const derived = await this.derive(id);
+    const dropped = derived.dropped.join('; ');
+    if (dropped !== (this.lastDropped.get(id) ?? '')) {
+      if (dropped) this.deps.log('warn', 'gateway-services', `not forwarded: ${dropped}`, id);
+      this.lastDropped.set(id, dropped);
+    }
+    const wanted = gatewayAliases(derived.aliases);
+    if (!aliasesDiffer(ep.Aliases, wanted, gatewayId)) return;
+    const ip = await reconnectGatewayWithAliases(this.deps.docker, ws, gatewayId, GATEWAY_CONTAINER, wanted);
+    if (ip !== (ep.IPAddress || null)) this.deps.log('warn', 'gateway-services', `gateway address on ${ws} changed ${ep.IPAddress ?? '-'} → ${ip ?? '-'}`, id);
+  }
+
   private async collect(gatewayId: string, denyCidrs: string[], dockerHostIp: string | null): Promise<Omit<GatewayState, 'revision'>> {
     const facts: WorkspaceFacts[] = [];
     for (const w of await this.deps.listWorkspaces()) {
@@ -250,13 +335,24 @@ export class GatewayManager {
       if (!ws) continue;
       const back = await this.inspectOrNull(backNetworkName(w.id));
       const container = await this.deps.workspaceContainer(w.id).catch(() => null);
+      const backGatewayIp = back ? containerIpOn(back, gatewayId, GATEWAY_CONTAINER) : null;
+      const services = backGatewayIp
+        ? await this.derive(w.id).then(
+            (x) => x.services,
+            (e) => {
+              this.deps.log('warn', 'gateway-services', `listing launched containers failed: ${String(e)}`, w.id);
+              return [];
+            }
+          )
+        : [];
       facts.push({
         id: w.id,
         network: normalizeNetwork(w.network),
         wsGatewayIp: containerIpOn(ws, gatewayId, GATEWAY_CONTAINER),
-        backGatewayIp: back ? containerIpOn(back, gatewayId, GATEWAY_CONTAINER) : null,
+        backGatewayIp,
         workspaceIp: container ? containerIpOn(ws, container.id, container.name) : null,
         dockerEnabled: w.dockerEnabled,
+        services,
         endpointPatterns: endpointPatterns(w.endpointBaseUrl, dockerHostIp)
       });
     }

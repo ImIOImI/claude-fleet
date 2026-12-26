@@ -36,7 +36,8 @@ export interface GatewayNetworkDocker {
   listNetworks(): Promise<NetworkSummary[]>;
   inspectNetwork(name: string): Promise<InspectedNetwork>;
   createNetwork(spec: GatewayNetworkSpec): Promise<unknown>;
-  connectNetwork(name: string, containerId: string, opts?: { aliases?: string[] }): Promise<unknown>;
+  /** `ipv4` pins the address (fleet-pool networks have a configured subnet). */
+  connectNetwork(name: string, containerId: string, opts?: { aliases?: string[]; ipv4?: string }): Promise<unknown>;
   disconnectNetwork(name: string, containerId: string): Promise<unknown>;
   removeNetwork(name: string): Promise<unknown>;
 }
@@ -103,14 +104,19 @@ export function containerIpOn(n: InspectedNetwork | null, containerId: string, c
   return null;
 }
 
-/** Attaches the gateway (alias `cf-gateway` on `ws-*`) and returns its IP there. Idempotent. */
-export async function attachGateway(d: GatewayNetworkDocker, network: string, gatewayId: string, gatewayName: string): Promise<string | null> {
+/** Attaches the gateway (alias `cf-gateway` on `ws-*` and `back-*`) and returns its IP there. Idempotent. */
+export async function attachGateway(
+  d: GatewayNetworkDocker,
+  network: string,
+  gatewayId: string,
+  gatewayName: string,
+  aliases: string[] = [GATEWAY_ALIAS]
+): Promise<string | null> {
   let n = await d.inspectNetwork(network);
   let ip = containerIpOn(n, gatewayId, gatewayName);
   if (ip) return ip;
-  const aliases = network.startsWith('ws-') ? [GATEWAY_ALIAS] : undefined;
   try {
-    await d.connectNetwork(network, gatewayId, aliases ? { aliases } : undefined);
+    await d.connectNetwork(network, gatewayId, { aliases });
   } catch (e) {
     // 403: already attached.
     if (status(e) !== 403) throw e;
@@ -118,6 +124,34 @@ export async function attachGateway(d: GatewayNetworkDocker, network: string, ga
   n = await d.inspectNetwork(network);
   ip = containerIpOn(n, gatewayId, gatewayName);
   return ip;
+}
+
+/**
+ * Aliases are fixed at connect time, so a new alias set means disconnect and
+ * connect again. The old IP is requested back so gatekeeper's listener
+ * address (and the workspace's cached `cf-gateway` answer) stay valid.
+ */
+export async function reconnectGatewayWithAliases(
+  d: GatewayNetworkDocker,
+  network: string,
+  gatewayId: string,
+  gatewayName: string,
+  aliases: string[]
+): Promise<string | null> {
+  const before = containerIpOn(await d.inspectNetwork(network), gatewayId, gatewayName);
+  if (before) {
+    await d.disconnectNetwork(network, gatewayId).catch((e) => {
+      if (status(e) !== 404) throw e;
+    });
+  }
+  try {
+    await d.connectNetwork(network, gatewayId, { aliases, ...(before ? { ipv4: before } : {}) });
+  } catch (e) {
+    if (!before || status(e) === 404) throw e;
+    // The address was taken meanwhile or the subnet isn't user-configured.
+    await d.connectNetwork(network, gatewayId, { aliases });
+  }
+  return containerIpOn(await d.inspectNetwork(network), gatewayId, gatewayName);
 }
 
 /** `ws-<id>` for the workspace, with the gateway attached. Returns the gateway's IP on it. */

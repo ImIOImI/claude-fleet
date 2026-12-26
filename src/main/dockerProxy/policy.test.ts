@@ -353,3 +353,90 @@ describe('locally written image names (tag poisoning)', () => {
     expect(isRunnerImageRef('docker.io/library/alpine')).toBe(false);
   });
 });
+
+describe('behind the network gateway (D248, D256)', () => {
+  const BACK = `back-${WS}`;
+  const gctx = { workspaceId: WS, gateway: { backNetwork: BACK } };
+  const gcreate = (body: Record<string, unknown>) => checkContainerCreate({ Image: 'alpine', ...body }, gctx, resolver);
+
+  it('defaults NetworkMode to back-<id> and moves the CLI default endpoint there', async () => {
+    const d = await gcreate({ HostConfig: { NetworkMode: 'default' }, NetworkingConfig: { EndpointsConfig: { default: { Aliases: ['x'] } } } });
+    if (!d.ok) throw new Error(d.message);
+    expect((d.body.HostConfig as { NetworkMode: string }).NetworkMode).toBe(BACK);
+    expect((d.body.NetworkingConfig as { EndpointsConfig: unknown }).EndpointsConfig).toEqual({ [BACK]: { Aliases: ['x'] } });
+    expect(d.networks).toEqual([BACK]);
+    expect(d.joinBack).toBe(false);
+  });
+
+  it('allows back-<id> by name and joins back-<id> after create from an owned network', async () => {
+    const own = await gcreate({ HostConfig: { NetworkMode: BACK } });
+    expect(own.ok && own.joinBack).toBe(false);
+    const compose = await gcreate({ HostConfig: { NetworkMode: 'mine-net' }, NetworkingConfig: { EndpointsConfig: { 'mine-net': { Aliases: ['app'] } } } });
+    if (!compose.ok) throw new Error(compose.message);
+    expect(compose.networks).toEqual(['mine-net']);
+    expect(compose.joinBack).toBe(true);
+    const none = await gcreate({ HostConfig: { NetworkMode: 'none' } });
+    expect(none.ok && none.joinBack).toBe(false);
+    const shared = await gcreate({ HostConfig: { NetworkMode: 'container:mine1' } });
+    expect(shared.ok && shared.joinBack).toBe(false);
+  });
+
+  it('keeps fleet-<id> as the default for a workspace not yet behind the gateway', async () => {
+    const d = await create({});
+    expect(d.ok && (d.body.HostConfig as { NetworkMode: string }).NetworkMode).toBe(OWN_NET);
+    expect(d.ok && d.joinBack).toBe(false);
+  });
+
+  it.each([
+    [`ws-${WS}`],
+    ['ws-01KOTHER'],
+    ['fleet-egress'],
+    ['back-01KOTHER']
+  ])('refuses joining gateway network %s', async (net) => {
+    for (const c of [gctx, ctx]) {
+      const mode = await checkContainerCreate({ Image: 'alpine', HostConfig: { NetworkMode: net } }, c, resolver);
+      expect(mode).toEqual({ ok: false, status: 403, message: `claude-fleet: ${net} is a gateway network; nothing can join it from a workspace` });
+      const ep = await checkContainerCreate({ Image: 'alpine', NetworkingConfig: { EndpointsConfig: { [net]: {} } } }, c, resolver);
+      expect(ep.ok).toBe(false);
+    }
+  });
+
+  it('refuses NetworkMode container:cf-gateway and container:<workspace container>', async () => {
+    const gw = await gcreate({ HostConfig: { NetworkMode: 'container:cf-gateway' } });
+    expect(gw).toEqual({
+      ok: false,
+      status: 400,
+      message: "claude-fleet: HostConfig.NetworkMode container:cf-gateway is not allowed: cf-gateway is the network gateway; a workspace can't use it"
+    });
+    const self = await gcreate({ HostConfig: { NetworkMode: `container:cf-${WS}` } });
+    expect(self.ok).toBe(false);
+    expect(!self.ok && self.message).toMatch(/this workspace's own container/);
+    const pid = await gcreate({ HostConfig: { PidMode: 'container:cf-gateway' } });
+    expect(!pid.ok && pid.message).toMatch(/network gateway/);
+  });
+
+  it('refuses reserved aliases and hostnames', async () => {
+    for (const alias of ['cf-gateway', `cf-${WS}`, 'CF-Gateway', 'localhost']) {
+      const d = await gcreate({ HostConfig: { NetworkMode: 'mine-net' }, NetworkingConfig: { EndpointsConfig: { 'mine-net': { Aliases: [alias] } } } });
+      expect(d).toEqual({ ok: false, status: 400, message: `claude-fleet: network alias ${alias} is reserved for claude-fleet` });
+    }
+    expect((await gcreate({ Hostname: 'cf-gateway' })).ok).toBe(false);
+    expect(connectTarget({ Container: 'mine1', EndpointConfig: { Aliases: ['cf-gateway'] } })).toEqual({
+      ok: false,
+      status: 400,
+      message: 'claude-fleet: network alias cf-gateway is reserved for claude-fleet'
+    });
+    expect(connectTarget({ Container: 'mine1', EndpointConfig: { Aliases: ['app'] } }).ok).toBe(true);
+  });
+
+  it('refuses gateway network names and role labels, and forces compose networks internal', () => {
+    for (const Name of [`ws-${WS}`, 'back-x', 'fleet-egress']) {
+      expect(checkNetworkCreate({ Name }, gctx)).toEqual({ ok: false, status: 400, message: `claude-fleet: network name ${Name} is reserved` });
+    }
+    expect(checkNetworkCreate({ Name: 'p_default', Labels: { 'claude-fleet.role': 'ws' } }, gctx).ok).toBe(false);
+    const d = checkNetworkCreate({ Name: 'p_default', Internal: false }, gctx);
+    expect(d.ok && d.body.Internal).toBe(true);
+    const old = checkNetworkCreate({ Name: 'p_default' }, ctx);
+    expect(old.ok && old.body.Internal).toBeUndefined();
+  });
+});
