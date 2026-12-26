@@ -43,25 +43,22 @@ pub async fn answer(gate: &Gate, resolver: &Resolver, query: &[u8]) -> Option<Ve
     };
     resp.add_query(q.clone());
     let name = q.name().to_ascii();
-    match q.query_type() {
-        RecordType::A => {
-            let (r, ttl) = resolver.lookup(&name).await;
-            match r {
-                Ok(addrs) => {
-                    let ttl = ttl.as_secs().max(1) as u32;
-                    for ip in filter(gate, &addrs) {
-                        if let IpAddr::V4(v4) = ip {
-                            resp.add_answer(Record::from_rdata(q.name().clone(), ttl, RData::A(A(v4))));
-                        }
+    // Envoy asks V4_ONLY; anything else gets an empty answer.
+    if q.query_type() == RecordType::A {
+        let (r, ttl) = resolver.lookup(&name).await;
+        match r {
+            Ok(addrs) => {
+                let ttl = ttl.as_secs().max(1) as u32;
+                for ip in filter(gate, &addrs) {
+                    if let IpAddr::V4(v4) = ip {
+                        resp.add_answer(Record::from_rdata(q.name().clone(), ttl, RData::A(A(v4))));
                     }
                 }
-                Err(_) => {
-                    resp.set_response_code(ResponseCode::NXDomain);
-                }
+            }
+            Err(_) => {
+                resp.set_response_code(ResponseCode::NXDomain);
             }
         }
-        // Envoy asks V4_ONLY; anything else gets an empty answer.
-        _ => {}
     }
     resp.to_vec().ok()
 }
@@ -108,7 +105,10 @@ mod tests {
             broker: None,
             workspaces: vec![Workspace {
                 id: "w1".into(),
-                listeners: Listeners { workspace: ListenerAddr { address: "172.29.3.2".parse().unwrap() }, containers: None },
+                listeners: Listeners {
+                    workspace: ListenerAddr { address: "172.29.3.2".parse().unwrap() },
+                    containers: None,
+                },
                 proxy_port: 3128,
                 app_endpoints: vec![],
                 services: vec![],
@@ -134,7 +134,11 @@ mod tests {
         let r = Resolver::fixed(parse_hosts(
             "93.184.216.34 pub.test\n10.0.20.10 corp.test\n93.184.216.34 mixed.test\n10.0.0.9 mixed.test\n172.29.4.5 fleet.test\n127.0.0.1 lo.test\n10.0.30.1 other.test",
         ));
-        let g = gate(vec![AllowEntry { pattern: "10.0.20.0/24".into(), subject: Some(Subject::Containers), expires_at: None }]);
+        let g = gate(vec![AllowEntry {
+            pattern: "10.0.20.0/24".into(),
+            subject: Some(Subject::Containers),
+            expires_at: None,
+        }]);
         let m = ask(&g, &r, "pub.test.", RecordType::A).await;
         assert_eq!(m.id(), 7);
         assert_eq!(ips(&m), vec!["93.184.216.34"]);

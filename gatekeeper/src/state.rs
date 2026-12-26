@@ -120,11 +120,7 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy {
-            workspace: Policy::workspace_default(),
-            containers: Policy::containers_default(),
-            allow: Vec::new(),
-        }
+        Policy { workspace: Policy::workspace_default(), containers: Policy::containers_default(), allow: Vec::new() }
     }
 }
 

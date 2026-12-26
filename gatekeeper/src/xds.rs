@@ -173,7 +173,8 @@ pub fn route_config(w: &Workspace, s: Subject) -> Value {
     // grpc_timeout_header_max 0: ext_authz sets grpc-timeout to a grant's
     // remaining lifetime and Envoy ends the stream (tunnel included) then.
     let route = |extra: Value| {
-        let mut r = json!({ "cluster": "dfp", "timeout": "0s", "max_stream_duration": { "grpc_timeout_header_max": "0s" } });
+        let mut r =
+            json!({ "cluster": "dfp", "timeout": "0s", "max_stream_duration": { "grpc_timeout_header_max": "0s" } });
         if let (Some(r), Some(e)) = (r.as_object_mut(), extra.as_object()) {
             r.extend(e.clone());
         }
@@ -209,7 +210,8 @@ pub fn route_config(w: &Workspace, s: Subject) -> Value {
 }
 
 fn cluster_name(target: &str) -> String {
-    let safe: String = target.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    let safe: String =
+        target.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     format!("t_{safe}")
 }
 
@@ -423,7 +425,8 @@ pub(crate) mod tests {
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
             std::fs::write(&path, actual).unwrap();
         }
-        let want = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {path:?}; run with UPDATE_GOLDEN=1"));
+        let want =
+            std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {path:?}; run with UPDATE_GOLDEN=1"));
         assert_eq!(actual, want, "{name} differs from golden; UPDATE_GOLDEN=1 to accept");
     }
 
@@ -435,7 +438,13 @@ pub(crate) mod tests {
         let files = render(&paths(), &s, &HashMap::new());
         assert_eq!(
             files.keys().cloned().collect::<Vec<_>>(),
-            vec!["cds.json", "lds.json", "route_01KWABC_containers.json", "route_01KWABC_workspace.json", "route_01KWDEF_workspace.json"]
+            vec![
+                "cds.json",
+                "lds.json",
+                "route_01KWABC_containers.json",
+                "route_01KWABC_workspace.json",
+                "route_01KWDEF_workspace.json"
+            ]
         );
         for (k, v) in &files {
             golden(k, v);
@@ -485,7 +494,11 @@ pub(crate) mod tests {
         s2.workspaces.pop();
         w.sync(&s2).unwrap();
         assert!(!p.xds_dir.join("route_01KWDEF_workspace.json").exists());
-        let leftovers: Vec<_> = std::fs::read_dir(&p.xds_dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "tmp")).collect();
+        let leftovers: Vec<_> = std::fs::read_dir(&p.xds_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+            .collect();
         assert!(leftovers.is_empty());
     }
 }

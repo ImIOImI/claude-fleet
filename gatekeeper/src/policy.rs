@@ -123,7 +123,9 @@ impl Compiled {
     /// contain among local addresses.
     pub fn any_address_grant(&self, ip: IpAddr, now_ms: u64) -> bool {
         self.entries.iter().flat_map(|(_, e)| e.iter()).any(|(p, e)| {
-            live(e, now_ms) && p.is_address() && matches!(&p.target, crate::pattern::Target::Net(n) if n.contains(&normalize(ip)))
+            live(e, now_ms)
+                && p.is_address()
+                && matches!(&p.target, crate::pattern::Target::Net(n) if n.contains(&normalize(ip)))
         })
     }
 }
@@ -181,10 +183,7 @@ pub fn decide(
     if category == Category::Internet && cats.internet == Mode::Allow {
         return Verdict::Allow { source: Source::Policy, expires_at: None };
     }
-    let entries = c
-        .entries(ws)
-        .iter()
-        .filter(|(_, e)| live(e, now_ms) && e.subject.is_none_or(|s| s == subject));
+    let entries = c.entries(ws).iter().filter(|(_, e)| live(e, now_ms) && e.subject.is_none_or(|s| s == subject));
     let mut grant: Option<GrantKey> = None;
     for (p, e) in entries {
         // A name pattern covers public addresses only (DNS rebinding).
@@ -293,15 +292,27 @@ mod tests {
             ASK_DENY,
         );
         let d = |s, h: &str, port, a: &[&str], now| decide(&c, &env(), &[], "w1", s, h, port, &ips(a), now);
-        let pypi = GrantKey { pattern: "pypi.org:443".into(), subject: Some(Subject::Containers), expires_at: Some(1000) };
+        let pypi =
+            GrantKey { pattern: "pypi.org:443".into(), subject: Some(Subject::Containers), expires_at: Some(1000) };
         assert_eq!(
             d(Subject::Containers, "pypi.org", 443, &["151.101.0.223"], 999),
             Verdict::Allow { source: Source::Grant(pypi), expires_at: Some(1000) }
         );
-        assert_eq!(d(Subject::Containers, "pypi.org", 443, &["151.101.0.223"], 1000), Verdict::Ask { category: Category::Internet }, "expired");
-        assert_eq!(d(Subject::Workspace, "pypi.org", 443, &["151.101.0.223"], 0), Verdict::Ask { category: Category::Internet }, "other subject");
+        assert_eq!(
+            d(Subject::Containers, "pypi.org", 443, &["151.101.0.223"], 1000),
+            Verdict::Ask { category: Category::Internet },
+            "expired"
+        );
+        assert_eq!(
+            d(Subject::Workspace, "pypi.org", 443, &["151.101.0.223"], 0),
+            Verdict::Ask { category: Category::Internet },
+            "other subject"
+        );
         assert!(matches!(d(Subject::Workspace, "10.0.20.10", 11434, &["10.0.20.10"], 0), Verdict::Allow { .. }));
-        assert!(matches!(d(Subject::Containers, "ollama.corp", 11434, &["10.0.20.10"], 0), Verdict::Allow { .. }), "address grant covers a name");
+        assert!(
+            matches!(d(Subject::Containers, "ollama.corp", 11434, &["10.0.20.10"], 0), Verdict::Allow { .. }),
+            "address grant covers a name"
+        );
         assert_eq!(d(Subject::Workspace, "10.0.20.10", 80, &["10.0.20.10"], 0), Verdict::Deny, "port");
         // Rebinding: an allowed name resolving to a local address isn't allowed by the name.
         assert_eq!(d(Subject::Workspace, "a.corp.example", 443, &["10.9.9.9"], 0), Verdict::Deny);
@@ -316,7 +327,13 @@ mod tests {
             ASK_DENY,
         );
         let v = decide(&c, &env(), &[], "w1", Subject::Workspace, "x.com", 443, &ips(&["8.8.8.8"]), 0);
-        assert_eq!(v, Verdict::Allow { source: Source::Grant(GrantKey { pattern: "x.com:443".into(), subject: None, expires_at: Some(50) }), expires_at: Some(50) });
+        assert_eq!(
+            v,
+            Verdict::Allow {
+                source: Source::Grant(GrantKey { pattern: "x.com:443".into(), subject: None, expires_at: Some(50) }),
+                expires_at: Some(50)
+            }
+        );
         let v = decide(&c, &env(), &[], "w1", Subject::Workspace, "a.x.com", 443, &ips(&["8.8.8.8"]), 0);
         assert!(matches!(v, Verdict::Allow { expires_at: None, .. }));
     }
@@ -335,12 +352,17 @@ mod tests {
         let d = |h: &str, a: &[&str], now| decide(&c, &env(), &once, "w1", Subject::Workspace, h, 443, &ips(a), now);
         assert_eq!(d("X.com", &["8.8.8.8"], 50), Verdict::Allow { source: Source::App, expires_at: None });
         assert_eq!(d("x.com", &["8.8.8.8"], 100), Verdict::Ask { category: Category::Internet });
-        assert_eq!(d("x.com", &["9.9.9.9"], 50), Verdict::Ask { category: Category::Internet }, "re-resolved elsewhere");
+        assert_eq!(
+            d("x.com", &["9.9.9.9"], 50),
+            Verdict::Ask { category: Category::Internet },
+            "re-resolved elsewhere"
+        );
     }
 
     #[test]
     fn dns_grant_view() {
-        let c = state(vec![entry("10.0.20.0/24", None, Some(10)), entry("corp.example", None, None)], ASK_DENY, ASK_DENY);
+        let c =
+            state(vec![entry("10.0.20.0/24", None, Some(10)), entry("corp.example", None, None)], ASK_DENY, ASK_DENY);
         assert!(c.any_address_grant("10.0.20.10".parse().unwrap(), 5));
         assert!(!c.any_address_grant("10.0.20.10".parse().unwrap(), 10));
         assert!(!c.any_address_grant("10.0.21.1".parse().unwrap(), 0));

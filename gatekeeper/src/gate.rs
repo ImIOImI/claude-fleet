@@ -146,7 +146,14 @@ impl Gate {
         let _ = self.events.send(e);
     }
 
-    fn emit_decision(&self, inner: &mut Inner, ask_id: Option<String>, key: &AskKey, decision: Decision, source: &'static str) {
+    fn emit_decision(
+        &self,
+        inner: &mut Inner,
+        ask_id: Option<String>,
+        key: &AskKey,
+        decision: Decision,
+        source: &'static str,
+    ) {
         let now = now_ms();
         if ask_id.is_none() {
             let k = (key.0.clone(), key.1, key.2.clone(), decision, source);
@@ -211,7 +218,10 @@ impl Gate {
             Verdict::Allow { source, expires_at } => {
                 let mut inner = self.inner.lock().unwrap();
                 self.emit_decision(&mut inner, None, &key, Decision::Allow, source.name());
-                Outcome::Allow { sid: self.track(&mut inner, ws, subject, host, port, addrs, source, expires_at), expires_at }
+                Outcome::Allow {
+                    sid: self.track(&mut inner, ws, subject, host, port, addrs, source, expires_at),
+                    expires_at,
+                }
             }
             Verdict::Deny => {
                 let mut inner = self.inner.lock().unwrap();
@@ -228,7 +238,10 @@ impl Gate {
                             Verdict::Allow { source, expires_at } => (source, expires_at),
                             _ => (Source::App, None),
                         };
-                    Outcome::Allow { sid: self.track(&mut inner, ws, subject, host, port, addrs, source, expires_at), expires_at }
+                    Outcome::Allow {
+                        sid: self.track(&mut inner, ws, subject, host, port, addrs, source, expires_at),
+                        expires_at,
+                    }
                 }
                 AskOutcome::Denied => Outcome::UserDenied,
                 AskOutcome::Timeout => Outcome::Timeout,
@@ -439,7 +452,10 @@ mod tests {
             broker: None,
             workspaces: vec![Workspace {
                 id: "w1".into(),
-                listeners: Listeners { workspace: ListenerAddr { address: "172.29.3.2".parse().unwrap() }, containers: None },
+                listeners: Listeners {
+                    workspace: ListenerAddr { address: "172.29.3.2".parse().unwrap() },
+                    containers: None,
+                },
                 proxy_port: 3128,
                 app_endpoints: vec![],
                 services: vec![],
@@ -560,7 +576,9 @@ mod tests {
         let g = Gate::new(fast());
         let grant = |exp| AllowEntry { pattern: "x.com".into(), subject: None, expires_at: exp };
         g.apply(st(1, Mode::Deny, vec![grant(None)]));
-        let Outcome::Allow { sid, .. } = g.check("w1", Subject::Workspace, "x.com", 443, &pub_ip()).await else { panic!() };
+        let Outcome::Allow { sid, .. } = g.check("w1", Subject::Workspace, "x.com", 443, &pub_ip()).await else {
+            panic!()
+        };
         assert!(g.revalidate().is_empty());
         g.apply(st(2, Mode::Deny, vec![]));
         assert_eq!(g.revalidate(), vec![("w1".to_string(), Subject::Workspace)]);
@@ -570,7 +588,9 @@ mod tests {
 
         let exp = now_ms() + 150;
         g.apply(st(3, Mode::Deny, vec![grant(Some(exp))]));
-        let Outcome::Allow { expires_at, .. } = g.check("w1", Subject::Workspace, "x.com", 443, &pub_ip()).await else { panic!() };
+        let Outcome::Allow { expires_at, .. } = g.check("w1", Subject::Workspace, "x.com", 443, &pub_ip()).await else {
+            panic!()
+        };
         assert_eq!(expires_at, Some(exp));
         assert!(g.revalidate().is_empty());
         tokio::time::sleep(Duration::from_millis(200)).await;

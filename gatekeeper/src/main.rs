@@ -76,7 +76,8 @@ async fn run() -> Result<(), String> {
     let mut writer = xds::Writer::new(paths.clone());
     writer.sync(&state::State::default()).map_err(|e| format!("writing xds: {e}"))?;
     let bootstrap = state_dir.join("envoy.json");
-    xds::write_atomic(&bootstrap, &xds::pretty(&xds::bootstrap(&paths))).map_err(|e| format!("writing bootstrap: {e}"))?;
+    xds::write_atomic(&bootstrap, &xds::pretty(&xds::bootstrap(&paths)))
+        .map_err(|e| format!("writing bootstrap: {e}"))?;
 
     let envoy_status = Arc::new(supervisor::EnvoyStatus::default());
     let app = Arc::new(control::App {
@@ -90,7 +91,11 @@ async fn run() -> Result<(), String> {
     let authz_addr = paths.authz;
     let authz = authz::server(authz::Authz { gate: gate.clone(), resolver: resolver.clone() });
     let authz_task = tokio::spawn(async move {
-        tonic::transport::Server::builder().add_service(authz).serve(authz_addr).await.map_err(|e| format!("authz {authz_addr}: {e}"))
+        tonic::transport::Server::builder()
+            .add_service(authz)
+            .serve(authz_addr)
+            .await
+            .map_err(|e| format!("authz {authz_addr}: {e}"))
     });
     let dns_task = tokio::spawn({
         let (g, r, a) = (gate.clone(), resolver.clone(), paths.dns);

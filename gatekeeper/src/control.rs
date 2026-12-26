@@ -54,7 +54,11 @@ impl App {
         json!({
             "ok": running,
             "version": env!("CARGO_PKG_VERSION"),
-            "envoy": { "running": running, "restarts": self.envoy.restarts.load(Ordering::Relaxed) },
+            "envoy": {
+                "running": running,
+                "restarts": self.envoy.restarts.load(Ordering::Relaxed),
+                "pid": self.envoy.pid.load(Ordering::Relaxed),
+            },
             "stateRevision": self.gate.revision(),
             "streams": self.gate.live_streams(),
         })
@@ -119,7 +123,11 @@ impl App {
                     Ok(b) => b.to_bytes(),
                     Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "body too large"),
                 };
-                let allow = match serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["decision"].as_str().map(str::to_owned)).as_deref() {
+                let allow = match serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v["decision"].as_str().map(str::to_owned))
+                    .as_deref()
+                {
                     Some("allow") => true,
                     Some("deny") => false,
                     _ => return error(StatusCode::BAD_REQUEST, "decision must be allow or deny"),

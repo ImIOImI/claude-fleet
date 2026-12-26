@@ -15,11 +15,13 @@ const MIN_TTL: Duration = Duration::from_secs(5);
 const MAX_TTL: Duration = Duration::from_secs(60);
 const NEGATIVE_TTL: Duration = Duration::from_secs(5);
 
+type Lookup = Result<Vec<IpAddr>, String>;
+
 pub struct Resolver {
     upstream: Option<TokioAsyncResolver>,
     /// `GATEKEEPER_HOSTS`: hosts-format overrides consulted first.
     hosts: HashMap<String, Vec<IpAddr>>,
-    cache: Mutex<HashMap<String, (Result<Vec<IpAddr>, String>, Instant)>>,
+    cache: Mutex<HashMap<String, (Lookup, Instant)>>,
 }
 
 pub fn parse_hosts(text: &str) -> HashMap<String, Vec<IpAddr>> {
@@ -54,7 +56,7 @@ impl Resolver {
 
     /// Addresses for `host` (an IP literal resolves to itself) and how long
     /// the answer stays valid.
-    pub async fn lookup(&self, host: &str) -> (Result<Vec<IpAddr>, String>, Duration) {
+    pub async fn lookup(&self, host: &str) -> (Lookup, Duration) {
         let h = normalize_host(host.trim_start_matches('[').trim_end_matches(']'));
         if let Ok(ip) = h.parse::<IpAddr>() {
             return (Ok(vec![ip]), MAX_TTL);

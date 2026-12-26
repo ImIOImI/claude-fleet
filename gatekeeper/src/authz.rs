@@ -94,9 +94,15 @@ fn deny(msg: String) -> CheckResponse {
     CheckResponse {
         status: Some(pb::google::rpc::Status { code: PERMISSION_DENIED, message: msg.clone(), details: vec![] }),
         http_response: Some(HttpResponse::DeniedResponse(DeniedHttpResponse {
-            status: Some(pb::envoy::r#type::v3::HttpStatus { code: pb::envoy::r#type::v3::StatusCode::Forbidden as i32 }),
+            status: Some(pb::envoy::r#type::v3::HttpStatus {
+                code: pb::envoy::r#type::v3::StatusCode::Forbidden as i32,
+            }),
             headers: vec![core::HeaderValueOption {
-                header: Some(core::HeaderValue { key: "content-type".into(), value: "text/plain; charset=utf-8".into(), raw_value: vec![] }),
+                header: Some(core::HeaderValue {
+                    key: "content-type".into(),
+                    value: "text/plain; charset=utf-8".into(),
+                    raw_value: vec![],
+                }),
                 append: None,
             }],
             body: format!("{msg}\n"),
@@ -109,7 +115,11 @@ fn allow(sid: String, expires_at: Option<u64>, now: u64) -> CheckResponse {
     let headers = expires_at
         .map(|t| {
             vec![core::HeaderValueOption {
-                header: Some(core::HeaderValue { key: "grpc-timeout".into(), value: grpc_timeout(t.saturating_sub(now)), raw_value: vec![] }),
+                header: Some(core::HeaderValue {
+                    key: "grpc-timeout".into(),
+                    value: grpc_timeout(t.saturating_sub(now)),
+                    raw_value: vec![],
+                }),
                 append: Some(false),
             }]
         })
@@ -134,7 +144,8 @@ impl Authz {
     pub async fn decide(&self, req: &CheckRequest) -> CheckResponse {
         let Some(attrs) = req.attributes.as_ref() else { return deny("claude-fleet: malformed request".into()) };
         let ext = &attrs.context_extensions;
-        let (Some(ws), Some(subject)) = (ext.get("workspace"), ext.get("subject").and_then(|s| Subject::parse(s))) else {
+        let (Some(ws), Some(subject)) = (ext.get("workspace"), ext.get("subject").and_then(|s| Subject::parse(s)))
+        else {
             return deny("claude-fleet: unknown listener".into());
         };
         let Some(http) = attrs.request.as_ref().and_then(|r| r.http.as_ref()) else {
@@ -149,7 +160,13 @@ impl Authz {
             }
         }
         let connect = http.method.eq_ignore_ascii_case("CONNECT");
-        let default_port = if connect { 0 } else if http.scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+        let default_port = if connect {
+            0
+        } else if http.scheme.eq_ignore_ascii_case("https") {
+            443
+        } else {
+            80
+        };
         let Some((host, port)) = split_authority(&http.host, default_port) else {
             return deny(format!("claude-fleet: bad destination {:?}", http.host));
         };
@@ -160,7 +177,9 @@ impl Authz {
             Outcome::Allow { sid, expires_at } => allow(sid, expires_at, crate::events::now_ms()),
             Outcome::NotAllowed => deny(format!("claude-fleet: {dest} isn't allowed for this workspace")),
             Outcome::UserDenied => deny(format!("claude-fleet: you denied access to {dest}")),
-            Outcome::Timeout => deny(format!("claude-fleet: no answer for {dest}; ask again or use request_network_access")),
+            Outcome::Timeout => {
+                deny(format!("claude-fleet: no answer for {dest}; ask again or use request_network_access"))
+            }
         }
     }
 }
@@ -226,7 +245,10 @@ mod tests {
                         ..Default::default()
                     }),
                 }),
-                context_extensions: HashMap::from([("workspace".into(), ws.into()), ("subject".into(), subject.into())]),
+                context_extensions: HashMap::from([
+                    ("workspace".into(), ws.into()),
+                    ("subject".into(), subject.into()),
+                ]),
                 metadata_context: None,
                 route_metadata_context: None,
             }),

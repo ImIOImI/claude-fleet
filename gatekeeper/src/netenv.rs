@@ -14,7 +14,8 @@ pub fn interface_subnets() -> Vec<IpNet> {
     let mut out = Vec::new();
     for a in addrs {
         let (Some(addr), Some(mask)) = (a.address, a.netmask) else { continue };
-        let pair = match (addr.as_sockaddr_in(), mask.as_sockaddr_in(), addr.as_sockaddr_in6(), mask.as_sockaddr_in6()) {
+        let pair = match (addr.as_sockaddr_in(), mask.as_sockaddr_in(), addr.as_sockaddr_in6(), mask.as_sockaddr_in6())
+        {
             (Some(a), Some(m), _, _) => Some((IpAddr::V4(a.ip()), IpAddr::V4(m.ip()))),
             (_, _, Some(a), Some(m)) => Some((IpAddr::V6(a.ip()), IpAddr::V6(m.ip()))),
             _ => None,
@@ -54,11 +55,15 @@ pub struct Probe {
 pub async fn build(probe: &Probe, state: &State, resolver: &Resolver) -> NetEnv {
     let mut never = if probe.interfaces { interface_subnets() } else { Vec::new() };
     for w in &state.workspaces {
-        for a in [Some(w.listeners.workspace.address), w.listeners.containers.as_ref().map(|c| c.address)].into_iter().flatten() {
+        for a in [Some(w.listeners.workspace.address), w.listeners.containers.as_ref().map(|c| c.address)]
+            .into_iter()
+            .flatten()
+        {
             never.push(IpNet::from(a));
         }
     }
-    let mut host: Vec<IpNet> = state.egress.deny_cidrs.iter().filter_map(|c| c.parse::<IpNet>().ok()).map(|n| n.trunc()).collect();
+    let mut host: Vec<IpNet> =
+        state.egress.deny_cidrs.iter().filter_map(|c| c.parse::<IpNet>().ok()).map(|n| n.trunc()).collect();
     if let Ok(r) = std::fs::read_to_string("/proc/net/route") {
         host.extend(parse_route_gateways(&r).into_iter().map(IpNet::from));
     }
