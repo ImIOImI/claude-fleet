@@ -102,6 +102,7 @@ import { createAwsEnvProbe } from './awsEnvMissing.js';
 import { registerGithubIpc } from './githubIpc.js';
 import { validateGithubAccess } from '../preload/githubTokenTypes.js';
 import { createGithubEnvProbe } from './githubEnvMissing.js';
+import { createBrokerTokenProbe } from './brokerToken.js';
 import { forgetGithubWorkspace, getGithubAccessService, getGithubAccountService, githubSignInChanged, installGithubTokens, refreshGithubFiles, setGithubSignIn } from './githubTokensInstance.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
@@ -754,6 +755,9 @@ const withAwsEnvMissing = createAwsEnvProbe((containerId) =>
 );
 
 const withGithubEnvMissing = createGithubEnvProbe((containerId, key) =>
+  MOCK_MODE ? Promise.resolve(null) : realDocker.containerEnvHas(containerId, key)
+);
+const withBrokerTokenMissing = createBrokerTokenProbe(isWindows, (containerId, key) =>
   MOCK_MODE ? Promise.resolve(null) : realDocker.containerEnvHas(containerId, key)
 );
 
@@ -1479,7 +1483,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       all.filter((w) => w.state === 'running' && w.kind === 'container').map((w) => w.id)
     );
     mockPorts?.reconcile(all.filter((w) => w.state === 'running').map((w) => w.id));
-    return withGithubEnvMissing(await withAwsEnvMissing(await withEnvStale(all, envStaleDeps)));
+    return withBrokerTokenMissing(await withGithubEnvMissing(await withAwsEnvMissing(await withEnvStale(all, envStaleDeps))));
   });
 
   ipcMain.handle(

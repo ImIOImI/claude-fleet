@@ -54,6 +54,10 @@ type Server struct {
 	ProcRoot string
 	// DialEnv resolves DIAL {host}; nil is the container's resolver and routes.
 	DialEnv dialpolicy.Env
+	// AuthToken, when set, must arrive in an AUTH first frame on every connection.
+	AuthToken string
+	// AuthTimeout bounds the wait for AUTH; 0 is DefaultAuthTimeout.
+	AuthTimeout time.Duration
 }
 
 // dialAddr is 127.0.0.1:<port> without host; with host, the one resolved
@@ -213,6 +217,12 @@ func (cw *connWriter) WriteChannelData(channel uint32, body []byte) error {
 
 func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 	defer c.Close()
+	if s.AuthToken != "" {
+		if err := s.authenticate(c); err != nil {
+			log.Printf("auth from %s refused: %v", c.RemoteAddr(), err)
+			return
+		}
+	}
 	cw := &connWriter{w: c}
 	cs := &connState{cw: cw, attached: map[uint32]string{}, dialed: map[uint32]net.Conn{}, notices: map[uint32]time.Time{}, done: make(chan struct{})}
 	defer close(cs.done)
@@ -512,6 +522,10 @@ func (s *Server) dispatch(ft proto.FrameType, payload []byte, c *connState) erro
 			c.watching = true
 			go s.streamState(cw, c.done, false)
 		}
+		return nil
+
+	case proto.FrameAuth:
+		// Sent by hosts that know a token; a broker without one ignores it.
 		return nil
 
 	// DRAIN falls through to default: only the control socket serves it (D142).

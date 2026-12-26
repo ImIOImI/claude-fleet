@@ -23,6 +23,7 @@ import {
   sharedRemoteSettingsPath,
   workspaceBrokerDir,
   workspaceBrokerSocket,
+  workspaceBrokerTokenPath,
   workspaceClaudeDir,
   workspaceClaudeJsonPath,
   workspaceStateDir
@@ -48,7 +49,8 @@ import { applyGithubEnv, githubShimDir, githubShimMount, pathFromImageEnv } from
 import { writeGithubShim } from './github/filesWriter.js';
 import type { GithubAccess } from '../preload/githubTokenTypes.js';
 import { CONTAINER_BRIDGE_FILENAME } from './mcpContainerBridge.js';
-import { BrokerClient, brokerPtyStream, BROWSER_TOO_OLD, FEATURE_DIAL_HOST, FEATURE_SHELL, SHELL_TOO_OLD } from './broker.js';
+import { BrokerClient, brokerPtyStream, BROWSER_TOO_OLD, FEATURE_DIAL_HOST, FEATURE_SHELL, SHELL_TOO_OLD, type BrokerTcpEndpoint } from './broker.js';
+import { BROKER_TOKEN_ENV, clearBrokerToken, newBrokerToken, resolveBrokerToken, writeBrokerToken } from './brokerToken.js';
 import type { AttachmentFact, NetworkFact } from './browser/dialScope.js';
 import { randomUUID } from 'node:crypto';
 import { recordBrokerSessionMapping, recordUsageEvent } from './db.js';
@@ -123,10 +125,10 @@ const BROKER_TCP_KEY = `${BROKER_TCP_PORT}/tcp`;
 
 /**
  * How the host reaches a workspace's broker: a unix-socket path string
- * (Linux/macOS) or a loopback TCP endpoint (Windows). Both forms are
- * accepted by `new BrokerClient()`.
+ * (Linux/macOS) or a loopback TCP endpoint plus its AUTH token (Windows).
+ * Both forms are accepted by `new BrokerClient()`.
  */
-export type BrokerEndpoint = string | { host: string; port: number };
+export type BrokerEndpoint = string | BrokerTcpEndpoint;
 
 function containerNameFor(id: string): string {
   return `cf-${id}`;
@@ -138,10 +140,10 @@ function containerNameFor(id: string): string {
  * platforms the transport is the bind-mounted unix socket and the inspect
  * info is unused.
  */
-function brokerEndpointFromInfo(
+async function brokerEndpointFromInfo(
   workspaceId: string,
   info: Docker.ContainerInspectInfo
-): BrokerEndpoint {
+): Promise<BrokerEndpoint> {
   if (!isWindows) return workspaceBrokerSocket(workspaceId);
   const binding = info.NetworkSettings?.Ports?.[BROKER_TCP_KEY]?.[0];
   if (!binding?.HostPort) {
@@ -150,7 +152,8 @@ function brokerEndpointFromInfo(
         `(was the container created by a build new enough to publish it?)`
     );
   }
-  return { host: '127.0.0.1', port: Number(binding.HostPort) };
+  const token = await resolveBrokerToken(workspaceBrokerTokenPath(workspaceId), info.Config?.Env);
+  return { host: '127.0.0.1', port: Number(binding.HostPort), ...(token ? { token } : {}) };
 }
 
 /**
@@ -662,9 +665,11 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     { access: hasGithubAccess, imagePath: hasGithubAccess ? await imagePathEnv(image) : null }
   );
   const envArr = ['HOME=/home/fleet', ...Object.entries(resolvedEnv).map(([k, v]) => `${k}=${v}`)];
-  // Windows: tell the broker to listen on loopback TCP instead of a unix
-  // socket. The host connects via the published 127.0.0.1:<hostPort>.
-  if (isWindows) envArr.push(`CLAUDE_FLEET_BROKER_TCP_PORT=${BROKER_TCP_PORT}`);
+  // Windows: tell the broker to listen on TCP instead of a unix socket. The
+  // host connects via the published 127.0.0.1:<hostPort>; other containers on
+  // the workspace's networks can reach 7070 too, so it requires the token.
+  const brokerToken = isWindows ? newBrokerToken() : null;
+  if (brokerToken) envArr.push(`CLAUDE_FLEET_BROKER_TCP_PORT=${BROKER_TCP_PORT}`, `${BROKER_TOKEN_ENV}=${brokerToken}`);
   envArr.push(...awsConfigEnv(resolvedEnv));
 
   // In-container cwd. Reused for the WorkingDir below and for seeding the
@@ -782,14 +787,16 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   }
   if (spec.resources?.cpus) hostCfg.NanoCpus = Math.round(spec.resources.cpus * 1e9);
   if (spec.resources?.memoryMb) hostCfg.Memory = spec.resources.memoryMb * 1024 * 1024;
-  // Windows: publish the broker's TCP port to the host loopback only — the
-  // broker has no auth, so it must never be reachable off-host. Empty
+  // Windows: publish the broker's TCP port to the host loopback only. Empty
   // HostPort lets Docker pick an ephemeral host port, avoiding collisions
   // across workspaces.
   if (isWindows) {
     hostCfg.PortBindings = { [BROKER_TCP_KEY]: [{ HostIp: '127.0.0.1', HostPort: '' }] };
   }
 
+  // Cleared first so a failed create never leaves a stale token beside an older container.
+  const tokenPath = workspaceBrokerTokenPath(spec.id);
+  await clearBrokerToken(tokenPath);
   const created = await docker.createContainer({
     name: containerNameFor(spec.id),
     Image: image,
@@ -810,6 +817,11 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     HostConfig: hostCfg,
     NetworkingConfig: { EndpointsConfig: { [network]: {} } }
   });
+  // A failed write falls back to reading the token from the container's env.
+  if (brokerToken) {
+    await writeBrokerToken(tokenPath, brokerToken).catch((e: unknown) =>
+      logError({ source: 'main', level: 'warn', type: 'broker-token', message: String(e), workspaceId: spec.id }));
+  }
   await recordEnvAppliedQuietly(spec.id, workspaceEnv);
   if (spec.docker?.enabled) await joinOwnedNetworksQuietly(spec.id, created.id, { [network]: {} });
 
@@ -1290,7 +1302,7 @@ async function attachPtyInner(
   }
   perfSetSpanContext({ workspaceId });
 
-  const endpoint = brokerEndpointFromInfo(workspaceId, info);
+  const endpoint = await brokerEndpointFromInfo(workspaceId, info);
   const client = new BrokerClient(endpoint);
   try {
     await client.ready();

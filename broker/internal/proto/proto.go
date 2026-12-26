@@ -16,6 +16,9 @@
 //
 // Frame type catalog (lowercase verb in flight, uppercase constant in code):
 //
+//	Auth (JSON):
+//	  AUTH       C→S  {"token":"<hex>"}                       first frame on a TCP listener with a token; no reply, a bad one closes the conn
+//
 //	Control (JSON):
 //	  CREATE     C→S  {"id":"<uuid>","cols":N,"rows":M,"args":[...]}  spawn a claude PTY (args optional, e.g. ["--resume","<uuid>"])
 //	             C→S  {"id":"…","headless":true,"script":{run|exec,env,dir,timeoutMs}}  run a script with no PTY instead
@@ -100,6 +103,7 @@ const (
 	FrameNotice    FrameType = 0x1e
 	FrameResult    FrameType = 0x1f
 	FrameResulted  FrameType = 0x20
+	FrameAuth      FrameType = 0x21
 )
 
 // MaxFramePayload caps individual frame payloads so a malformed length
@@ -168,11 +172,17 @@ func (t FrameType) String() string {
 		return "RESULT"
 	case FrameResulted:
 		return "RESULTED"
+	case FrameAuth:
+		return "AUTH"
 	}
 	return fmt.Sprintf("UNKNOWN(0x%02x)", uint8(t))
 }
 
 // ── Control-frame JSON shapes ────────────────────────────────────────────
+
+type AuthRequest struct {
+	Token string `json:"token"`
+}
 
 type CreateRequest struct {
 	ID   string `json:"id"`
