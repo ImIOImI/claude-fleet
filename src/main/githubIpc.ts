@@ -30,7 +30,8 @@ export const GITHUB_CHANNELS = [
 ] as const;
 
 export interface GithubAccessIpcApi {
-  setWorkspaceAccess(workspaceId: string, access: GithubAccess | null): Promise<void>;
+  /** `opened`: what the edit form loaded (undefined from callers without one). */
+  setWorkspaceAccess(workspaceId: string, access: GithubAccess | null, opened?: GithubAccess | null): Promise<void>;
   workspaceAccess(workspaceId: string): Promise<GithubWorkspaceAccessView | null>;
   accessRequests(): GithubAccessRequestView[];
   /** The service validates the answer. */
@@ -48,9 +49,10 @@ export interface GithubAccountIpcApi {
 }
 
 export function registerGithubIpc(ipc: IpcHandleLike, access: GithubAccessIpcApi, account: GithubAccountIpcApi): void {
-  ipc.handle('github:setWorkspaceAccess', (_e, workspaceId: unknown, raw: unknown) => {
+  ipc.handle('github:setWorkspaceAccess', (_e, workspaceId: unknown, raw: unknown, rawOpened?: unknown) => {
     assertRendererWorkspaceId(workspaceId);
-    return access.setWorkspaceAccess(workspaceId, raw === null ? null : validateGithubAccess(raw));
+    const opened = rawOpened === undefined ? undefined : rawOpened === null ? null : validateGithubAccess(rawOpened);
+    return access.setWorkspaceAccess(workspaceId, raw === null ? null : validateGithubAccess(raw), opened);
   });
   ipc.handle('github:workspaceAccess', (_e, workspaceId: unknown) => {
     assertRendererWorkspaceId(workspaceId);

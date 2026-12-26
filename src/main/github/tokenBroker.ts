@@ -23,7 +23,7 @@ import {
   type GithubAccessLevel,
   type RepoVisibility
 } from '../../preload/githubTokenTypes.js';
-import { msgDenied, msgPolicyDeny, msgVisibility } from './accessRequests.js';
+import { maskGithubTokens, msgDenied, msgPolicyDeny, msgVisibility } from './accessRequests.js';
 import type { Permissions } from '../../host/appToken.js';
 import type { UserMinter, UserSourceResult } from './userSource.js';
 import type { JournalEntry, TokenJournal } from './tokenJournal.js';
@@ -198,7 +198,7 @@ export class GithubTokenBroker {
     const mayAsk = canAsk && p?.asked !== true;
     const repo = parseGithubRepo(raw);
     // Echoed into the refusal and the log: bounded, and anything token-shaped masked.
-    const shown = (repo ?? String(raw ?? '').replace(/[^\w./-]/g, '?').slice(0, 140)).replace(/\bgh[a-z]_\w+/gi, 'gh?_…');
+    const shown = maskGithubTokens(repo ?? String(raw ?? '').replace(/[^\w./-]/g, '?').slice(0, 140));
     const wsEpochAt = (): number => this.wsEpoch.get(callerId) ?? 0;
     let login: string | null = null;
     try {

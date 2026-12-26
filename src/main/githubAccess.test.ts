@@ -67,3 +67,34 @@ describe('mergeFormAccess', () => {
     expect(mergeFormAccess({ rules: [rule('t/x', { id: 'g', expiresAt: 5 })] }, null, 0)).toEqual({ rules: [rule('t/x', { id: 'g', expiresAt: 5 })] });
   });
 });
+
+describe('form save with the access it opened with', () => {
+  it('keeps a Forever approval made while the form was open, and applies the form’s own changes', async () => {
+    const opened: GithubAccess = { rules: [rule('acme/api'), rule('acme/old')] };
+    const approved = rule('octo/x', { level: 'read' });
+    const r = rig([{ id: 'c', kind: 'container', githubAccess: { rules: [approved, ...opened.rules] } }]);
+    await r.svc.setWorkspaceAccess('c', { rules: [rule('acme/api', { level: 'read' }), rule('acme/new')] }, opened);
+    expect(r.disk.get('c')!.githubAccess).toEqual({ rules: [approved, rule('acme/api', { level: 'read' }), rule('acme/new')] });
+  });
+
+  it('keeps a policy only the disk changed, takes one the form changed, and does not duplicate a rule both added', async () => {
+    const r = rig([{ id: 'c', kind: 'container', githubAccess: { rules: [rule('octo/x'), rule('acme/api')], requests: 'deny' } }]);
+    await r.svc.setWorkspaceAccess('c', { rules: [rule('octo/x'), rule('acme/api'), rule('acme/b')] }, { rules: [rule('acme/api')] });
+    expect(r.disk.get('c')!.githubAccess).toEqual({ rules: [rule('octo/x'), rule('acme/api'), rule('acme/b')], requests: 'deny' });
+    await r.svc.setWorkspaceAccess('c', { rules: [rule('acme/api')], requests: 'allow-read' }, { rules: [rule('octo/x'), rule('acme/api'), rule('acme/b')], requests: 'deny' });
+    expect(r.disk.get('c')!.githubAccess).toEqual({ rules: [rule('acme/api')], requests: 'allow-read' });
+  });
+
+  it('clearing the form keeps rules approved since it opened', async () => {
+    const approved = rule('octo/*', { private: false, level: 'read' });
+    const r = rig([{ id: 'c', kind: 'container', githubAccess: { rules: [approved, rule('acme/api')] } }]);
+    await r.svc.setWorkspaceAccess('c', null, { rules: [rule('acme/api')] });
+    expect(r.disk.get('c')!.githubAccess).toEqual({ rules: [approved] });
+  });
+
+  it('refuses a merge past the rule cap', () => {
+    const disk: GithubAccess = { rules: Array.from({ length: 60 }, (_, i) => rule(`d/r${i}`)) };
+    const form: GithubAccess = { rules: Array.from({ length: 60 }, (_, i) => rule(`f/r${i}`)) };
+    expect(() => mergeFormAccess(disk, form, 0, null)).toThrow(/At most 100/);
+  });
+});

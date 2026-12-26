@@ -3,6 +3,8 @@ import {
   ASK_TIMEOUT_MS,
   DENY_MEMORY_MS,
   GithubAccessRequests,
+  MAX_PENDING_PER_WORKSPACE,
+  msgTooManyPending,
   msgDenied,
   msgNoAnswer,
   msgPolicyDeny,
@@ -196,6 +198,55 @@ describe('GithubAccessRequests.ask', () => {
     expect(r.access[B]).toEqual({ rules: [rule('octo/*', { level: 'read' })] });
   });
 
+  it('caps distinct pending requests per workspace so an agent cannot flood the popup', async () => {
+    const r = rig();
+    const asks = Array.from({ length: MAX_PENDING_PER_WORKSPACE }, (_, i) => r.svc.ask(A, { repo: `spam/r${i}` }));
+    await r.flush();
+    await expect(r.svc.ask(A, { repo: 'spam/extra' })).resolves.toEqual({ granted: false, message: msgTooManyPending('spam/extra') });
+    expect(r.svc.pending()).toHaveLength(MAX_PENDING_PER_WORKSPACE);
+    expect(r.fresh).toHaveLength(MAX_PENDING_PER_WORKSPACE);
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'refused', code: 'too-many-pending', repo: 'spam/extra' });
+    const join = r.svc.ask(A, { repo: 'spam/r0', level: 'write' });
+    const other = r.svc.ask(B, { repo: 'spam/extra' });
+    await r.flush();
+    expect(r.svc.pending()).toHaveLength(MAX_PENDING_PER_WORKSPACE + 1);
+    await r.advance(ASK_TIMEOUT_MS);
+    await Promise.all([...asks, join, other]);
+  });
+
+  it('caps concurrent asks that all passed the first check while tab names were read', async () => {
+    const r = rig();
+    const asks = Array.from({ length: MAX_PENDING_PER_WORKSPACE + 2 }, (_, i) => r.svc.ask(A, { repo: `spam/r${i}`, session: 's1' }));
+    await r.flush();
+    expect(r.svc.pending()).toHaveLength(MAX_PENDING_PER_WORKSPACE);
+    await r.advance(ASK_TIMEOUT_MS);
+    const out = await Promise.all(asks);
+    expect(out.filter((x) => !x.granted && x.message.includes('already has'))).toHaveLength(2);
+  });
+
+  it('a second answer while the first is being written is refused, so a deny cannot race an allow', async () => {
+    const r = rig();
+    const p = r.svc.ask(A, { repo: 'acme/web' });
+    await r.flush();
+    const id = r.svc.pending()[0].id;
+    const allow = r.svc.answer(id, { allow: true, duration: '1h', level: 'read', scope: 'repo' });
+    await expect(r.svc.answer(id, { allow: false })).rejects.toThrow(/already being answered/);
+    await allow;
+    await expect(p).resolves.toMatchObject({ granted: true });
+    expect(r.logs.map((l) => l.outcome)).toEqual(['requested', 'approved']);
+  });
+
+  it('the timeout waits for an answer being written instead of reporting no answer alongside the grant', async () => {
+    const r = rig();
+    const p = r.svc.ask(A, { repo: 'acme/web' });
+    await r.flush();
+    const allow = r.svc.answer(r.svc.pending()[0].id, { allow: true, duration: '1h', level: 'read', scope: 'repo' });
+    await r.advance(ASK_TIMEOUT_MS);
+    await allow;
+    await expect(p).resolves.toMatchObject({ granted: true });
+    expect(r.logs.map((l) => l.outcome)).toEqual(['requested', 'approved']);
+  });
+
   it('rejects an answer for a request that is no longer waiting, or a malformed one', async () => {
     const r = rig();
     await expect(r.svc.answer('nope', { allow: false })).rejects.toThrow(/no longer waiting/);
@@ -275,5 +326,13 @@ describe('access audit', () => {
     expect(rows[1]).toMatchObject({ type: 'github-access', workspaceId: A, extra: { outcome: 'approved', duration: '8h', level: 'write', pattern: 'acme/*', login: 'octocat', visibility: 'internal' } });
     const all = JSON.stringify(rows) + JSON.stringify(r.logs) + JSON.stringify(r.pending) + JSON.stringify(r.fresh);
     expect(all).not.toMatch(/ghu_SECRET|ghp_abcdef/);
+  });
+
+  it('masks fine-grained PATs in agent-supplied text', async () => {
+    const r = rig();
+    void r.svc.ask(A, { repo: 'acme/web', op: 'git github_pat_11ABCDEF0123_xyz', reason: 'token github_pat_11ABCDEF0123_secretpart here' });
+    await r.flush();
+    const all = JSON.stringify(r.logs.map(accessAuditRow)) + JSON.stringify(r.svc.pending());
+    expect(all).not.toMatch(/github_pat_|secretpart/);
   });
 });

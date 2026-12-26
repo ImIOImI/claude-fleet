@@ -36,9 +36,9 @@ describe('registerGithubIpc', () => {
     const r = rig();
     const rule = (pattern: string, o: Record<string, unknown> = {}) => ({ pattern, public: true, private: true, level: 'write', expiresAt: null, ...o });
     await r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('Acme/*'), rule('acme/api', { private: false })] });
-    expect(r.access.setWorkspaceAccess).toHaveBeenCalledWith('ws1', { rules: [rule('acme/*'), rule('acme/api', { private: false })] });
+    expect(r.access.setWorkspaceAccess).toHaveBeenCalledWith('ws1', { rules: [rule('acme/*'), rule('acme/api', { private: false })] }, undefined);
     await r.call('github:setWorkspaceAccess', 'ws1', null);
-    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', null);
+    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', null, undefined);
     await expect(r.call('github:setWorkspaceAccess', 'identity:github-client', null)).rejects.toThrow(/workspace id/);
     await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('a*/x')] })).rejects.toThrow(/owner\/\*/);
     await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('o/*', { public: false, private: false })] })).rejects.toThrow('Turn on Public or Private for o/*');
@@ -46,6 +46,12 @@ describe('registerGithubIpc', () => {
     await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('acme/api', { level: 'admin' })] })).rejects.toThrow(/level/);
     await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: Array.from({ length: 101 }, (_, i) => rule(`a/r${i}`)) })).rejects.toThrow(/At most 100/);
     expect(r.access.setWorkspaceAccess).toHaveBeenCalledTimes(2);
+    await r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('acme/new')] }, { rules: [rule('Acme/API')] });
+    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', { rules: [rule('acme/new')] }, { rules: [rule('acme/api')] });
+    await r.call('github:setWorkspaceAccess', 'ws1', null, null);
+    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', null, null);
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', null, { rules: [rule('a*/x')] })).rejects.toThrow(/owner\/\*/);
+    expect(r.access.setWorkspaceAccess).toHaveBeenCalledTimes(4);
     await expect(r.call('github:workspaceAccess', '')).rejects.toThrow(/workspace id/);
   });
 

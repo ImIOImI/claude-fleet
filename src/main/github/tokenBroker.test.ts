@@ -131,6 +131,13 @@ describe('GithubTokenBroker.token', () => {
     expect(r.logs.every((l) => l.outcome === 'refused')).toBe(true);
   });
 
+  it('masks token-shaped text echoed from a malformed repo, fine-grained PATs included', async () => {
+    const r = rig();
+    await expect(r.broker.token(A, { repo: 'x github_pat_11ABCDEF0123_secretpart' })).rejects.toThrow(/gh\?_…/);
+    await expect(r.broker.token(A, { repo: 'ghp_classicSECRET' })).rejects.toThrow(/gh\?_…/);
+    expect(JSON.stringify(r.logs)).not.toMatch(/github_pat_|secretpart|classicSECRET/);
+  });
+
   it('refuses local, remote and unknown callers', async () => {
     const r = rig({ kinds: { L: 'local', R: 'remote' }, access: { L: acc('write', ['acme/api']), R: acc('write', ['acme/api']) } });
     for (const id of ['L', 'R', 'GONE']) await expect(r.broker.token(id, { repo: 'acme/api' })).rejects.toThrow(MSG_NOT_CONTAINER);

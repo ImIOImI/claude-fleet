@@ -5,7 +5,7 @@
 // access requests (accessRequests.ts) and survive a form save.
 
 import { withAwsRolesLock } from './awsRoles.js';
-import { liveRules, type GithubAccess, type GithubRule, type GithubWorkspaceAccessView } from '../preload/githubTokenTypes.js';
+import { MAX_GITHUB_RULES, liveRules, type GithubAccess, type GithubRule, type GithubWorkspaceAccessView } from '../preload/githubTokenTypes.js';
 
 export interface GithubAccessManifest {
   id: string;
@@ -31,12 +31,26 @@ export interface GithubAccessDeps<M extends GithubAccessManifest> {
 }
 
 const permanent = (r: GithubRule): GithubRule => ({ pattern: r.pattern, public: r.public, private: r.private, level: r.level, expiresAt: null });
+const ruleKey = (r: GithubRule): string => `${r.pattern}\n${r.public}\n${r.private}\n${r.level}`;
+const permanentOf = (a: GithubAccess | null | undefined): GithubRule[] => (a?.rules ?? []).filter((r) => r.expiresAt === null).map(permanent);
 
-/** Live temporary rows from disk, then the form's permanent rules; undefined when nothing is left. */
-export function mergeFormAccess(onDisk: GithubAccess | undefined, form: GithubAccess | null, now: number): GithubAccess | undefined {
+/**
+ * Live temporary rows from disk, then the form's permanent rules; undefined when nothing is left.
+ * With `opened` (what the edit form loaded), permanent rules written since then (Forever approvals)
+ * are kept unless the form has them, and the disk policy is kept unless the form changed it.
+ */
+export function mergeFormAccess(onDisk: GithubAccess | undefined, form: GithubAccess | null, now: number, opened?: GithubAccess | null): GithubAccess | undefined {
   const temporary = (onDisk?.rules ?? []).filter((r) => r.expiresAt !== null && r.expiresAt > now);
-  const rules = [...temporary, ...(form?.rules ?? []).filter((r) => r.expiresAt === null).map(permanent)];
-  const requests = form?.requests;
+  const formRules = permanentOf(form);
+  let since: GithubRule[] = [];
+  let requests = form?.requests;
+  if (opened !== undefined) {
+    const known = new Set([...permanentOf(opened), ...formRules].map(ruleKey));
+    since = permanentOf(onDisk).filter((r) => !known.has(ruleKey(r)));
+    if ((form?.requests ?? 'ask') === (opened?.requests ?? 'ask')) requests = onDisk?.requests;
+  }
+  const rules = [...temporary, ...since, ...formRules];
+  if (rules.length > MAX_GITHUB_RULES) throw new Error(`At most ${MAX_GITHUB_RULES} rules, counting approvals made while the form was open.`);
   if (rules.length === 0 && !requests) return undefined;
   return { rules, ...(requests ? { requests } : {}) };
 }
@@ -58,12 +72,13 @@ export function createGithubAccess<M extends GithubAccessManifest>(deps: GithubA
       });
     },
 
-    setWorkspaceAccess(id: string, access: GithubAccess | null): Promise<void> {
+    /** `opened`: the access the edit form loaded, so rules written since then survive the save. */
+    setWorkspaceAccess(id: string, access: GithubAccess | null, opened?: GithubAccess | null): Promise<void> {
       return withAwsRolesLock(async () => {
         const m = await deps.readManifest(id);
         if (!m) throw new Error('No such workspace');
         if (m.kind !== 'container') throw new Error('GitHub access is only available in container workspaces');
-        const next = mergeFormAccess(m.githubAccess, access, now());
+        const next = mergeFormAccess(m.githubAccess, access, now(), opened);
         await deps.writeManifest({ ...m, githubAccess: next });
         deps.accessChanged(id, next);
         deps.onChanged(id);

@@ -103,6 +103,8 @@ export interface WorkspaceFormSubmit {
   awsRoles?: string[];
   /** Container kind only: undefined leaves it as is, null clears. Saved via github:setWorkspaceAccess. */
   githubAccess?: GithubAccess | null;
+  /** Edit forms only: the permanent rules and policy the form loaded, so main keeps rules approved while it was open. */
+  githubAccessOpened?: GithubAccess | null;
   /** Container kind only: Docker API proxy access; undefined ⇒ off. */
   docker?: { enabled: boolean };
   /** Durable-transcript-mirror defaults for this workspace. */
@@ -533,6 +535,8 @@ export function WorkspaceForm({
       docker: kind === 'container' && !isRemote && dockerEnabled ? { enabled: true } : undefined,
       awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
       githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRules, githubPolicy)) : undefined,
+      githubAccessOpened:
+        kind === 'container' && !isRemote && mode === 'edit' ? accessFrom(githubOpened?.rules ?? [], githubOpened?.requests ?? 'ask') : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,

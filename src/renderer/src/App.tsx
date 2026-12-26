@@ -1344,7 +1344,7 @@ export function App() {
   /** workspace:writeManifest ignores githubAccess; github:setWorkspaceAccess owns it. */
   const applyGithubAccess = async (id: string, submit: WorkspaceFormSubmit, before: WorkspaceSummary['githubAccess']): Promise<void> => {
     if (submit.kind !== 'container' || submit.githubAccess === undefined || sameAccess(before, submit.githubAccess)) return;
-    await window.api.github.setWorkspaceAccess(id, submit.githubAccess);
+    await window.api.github.setWorkspaceAccess(id, submit.githubAccess, submit.githubAccessOpened);
   };
 
   /** Applies the form's vault edits against the minted id, then calls `workspace:create`. */

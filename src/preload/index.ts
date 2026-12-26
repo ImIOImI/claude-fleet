@@ -918,9 +918,12 @@ const api = {
     }
   },
   github: {
-    /** A container workspace's permanent rules and request policy; null clears them. Temporary rows are kept. Applies at once. */
-    setWorkspaceAccess: (workspaceId: string, access: GithubAccess | null): Promise<void> =>
-      ipcRenderer.invoke('github:setWorkspaceAccess', workspaceId, access),
+    /**
+     * A container workspace's permanent rules and request policy; null clears them. Temporary rows are kept. Applies at once.
+     * `opened`: what the edit form loaded, so rules approved while it was open survive the save.
+     */
+    setWorkspaceAccess: (workspaceId: string, access: GithubAccess | null, opened?: GithubAccess | null): Promise<void> =>
+      ipcRenderer.invoke('github:setWorkspaceAccess', workspaceId, access, opened),
     /** Live rules, policy and token counts; null when the workspace isn't a container. */
     workspaceAccess: (workspaceId: string): Promise<GithubWorkspaceAccessView | null> =>
       ipcRenderer.invoke('github:workspaceAccess', workspaceId),

@@ -216,7 +216,7 @@ export function getGithubAccessService(): GithubAccessService {
 export function getGithubAccessIpc(): GithubAccessIpcApi {
   const a = getGithubAccessService();
   return {
-    setWorkspaceAccess: (id, acc) => a.setWorkspaceAccess(id, acc),
+    setWorkspaceAccess: (id, acc, opened) => a.setWorkspaceAccess(id, acc, opened),
     workspaceAccess: (id) => a.workspaceAccess(id),
     accessRequests: () => getAccessRequests().pending(),
     answerAccessRequest: (id, answer) => getAccessRequests().answer(id, answer as never),

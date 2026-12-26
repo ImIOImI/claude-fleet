@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { GithubAccessLevel, GithubAccessRequestView, GithubGrantDuration } from '../../../preload';
 import { DEFAULT_GITHUB_GRANT_DURATION, GITHUB_GRANT_DURATIONS } from '../../../preload/githubTokenTypes';
-import { LEVELS, allowLabel, levelLabel, scopeLabel, timeoutLine } from '../githubAccessView';
+import { ANSWER_ARM_MS, LEVELS, allowLabel, levelLabel, scopeLabel, timeoutLine } from '../githubAccessView';
 import { ModalBackdrop } from './ModalBackdrop';
 
 interface Props {
@@ -19,6 +19,7 @@ export function GithubAccessRequestModal({ request, more }: Props) {
   const [level, setLevel] = useState<GithubAccessLevel>(request.level);
   const [scope, setScope] = useState<'repo' | 'owner'>('repo');
   const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -29,9 +30,12 @@ export function GithubAccessRequestModal({ request, more }: Props) {
     setError(null);
   }, [request.id]);
 
+  // The agent picks what shows next and can raise a pending level: a click already in flight must not answer it.
   useEffect(() => {
-    setLevel((l) => (LEVELS.findIndex((x) => x.value === request.level) > LEVELS.findIndex((x) => x.value === l) ? request.level : l));
-  }, [request.level]);
+    setArmed(false);
+    const t = setTimeout(() => setArmed(true), ANSWER_ARM_MS);
+    return () => clearTimeout(t);
+  }, [request.id, request.level]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -133,10 +137,10 @@ export function GithubAccessRequestModal({ request, more }: Props) {
           <div className="gh-req-foot">
             <span className="form-hint">{timeoutLine(request.timeoutAt, now)}</span>
             <div className="gh-req-acts">
-              <button type="button" className="btn danger" disabled={busy} onClick={() => void answer(false)}>
+              <button type="button" className="btn danger" disabled={busy || !armed} onClick={() => void answer(false)}>
                 Deny
               </button>
-              <button type="button" className="btn primary" disabled={busy} onClick={() => void answer(true)}>
+              <button type="button" className="btn primary" disabled={busy || !armed} onClick={() => void answer(true)}>
                 {allowLabel(duration)}
               </button>
             </div>

@@ -26,6 +26,8 @@ import {
 
 export const ASK_TIMEOUT_MS = 5 * 60_000;
 export const DENY_MEMORY_MS = 10 * 60_000;
+/** Distinct repos one workspace may have waiting at once; more are refused so an agent can't flood the popup. */
+export const MAX_PENDING_PER_WORKSPACE = 3;
 const MAX_REASON_CHARS = 300;
 const MAX_OP_CHARS = 80;
 /** setTimeout's ceiling; a longer grant is re-armed when it fires. */
@@ -36,6 +38,8 @@ export const msgDenied = (repo: string): string => `claude-fleet: you denied acc
 export const msgNoAnswer = (repo: string): string => `claude-fleet: no answer in the app for ${repo} within 5 min.`;
 export const msgPolicyDeny = (repo: string): string =>
   `claude-fleet: ${repo} isn't in this workspace's GitHub access, and this workspace doesn't ask for more. Add it under Edit workspace → GitHub access.`;
+export const msgTooManyPending = (repo: string): string =>
+  `claude-fleet: not asking for ${repo}: this workspace already has ${MAX_PENDING_PER_WORKSPACE} GitHub access requests waiting in the app.`;
 export const msgAsking = (repo: string): string => `claude-fleet: ${repo} isn't in this workspace's access. Asking you in the app… (waits up to 5 min)`;
 /** A rule matched the name but its toggles leave this visibility out. */
 export const msgVisibility = (repo: string, vis: RepoVisibility, rule: GithubToggles & { pattern: string }): string =>
@@ -104,12 +108,15 @@ interface Pending {
   view: GithubAccessRequestView;
   waiters: Array<(r: AskResult) => void>;
   cancelTimer: () => void;
+  /** An answer is being written; the timeout and a second answer wait for it. */
+  answering: boolean;
 }
 
-const mask = (s: string): string => s.replace(/\bgh[a-z]_\w+/gi, 'gh?_…');
+/** Masks anything shaped like a GitHub token (classic `gh?_…` and fine-grained `github_pat_…`). */
+export const maskGithubTokens = (s: string): string => s.replace(/\b(?:gh[a-z]_|github_pat_)\w+/gi, 'gh?_…');
 const clip = (v: unknown, n: number): string | null => {
   if (typeof v !== 'string') return null;
-  const s = mask(v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()).slice(0, n);
+  const s = maskGithubTokens(v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()).slice(0, n);
   return s || null;
 };
 const keyOf = (ws: string, repo: string): string => `${ws}\n${repo}`;
@@ -188,11 +195,20 @@ export class GithubAccessRequests {
     const key = keyOf(callerId, repo);
     const joined = this.waiting.get(key);
     if (joined) return this.join(joined, { level, op, reason });
+    const tooMany = (): AskResult | null => {
+      if (this.pendingFor(callerId) < MAX_PENDING_PER_WORKSPACE) return null;
+      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'too-many-pending', ...seen });
+      return { granted: false, message: msgTooManyPending(repo) };
+    };
+    const early = tooMany();
+    if (early) return early;
     const session = typeof params.session === 'string' && /^[\w-]{1,128}$/.test(params.session) ? params.session : null;
     const tabName = session && this.deps.tabName ? await this.deps.tabName(callerId, session).catch(() => null) : null;
-    // A request for the same key may have opened while the tab name was read.
+    // A request for the same key, or others for this workspace, may have opened while the tab name was read.
     const raced = this.waiting.get(key);
     if (raced) return this.join(raced, { level, op, reason });
+    const late = tooMany();
+    if (late) return late;
     const view: GithubAccessRequestView = {
       id: this.newId(),
       workspaceId: callerId,
@@ -208,12 +224,11 @@ export class GithubAccessRequests {
       ownerScope: mismatch && vis ? { public: vis === 'public', private: vis !== 'public' } : { public: true, private: true }
     };
     const result = new Promise<AskResult>((resolve) => {
-      const p: Pending = { view, waiters: [resolve], cancelTimer: () => undefined };
+      const p: Pending = { view, waiters: [resolve], cancelTimer: () => undefined, answering: false };
       this.waiting.set(key, p);
       p.cancelTimer = this.setTimer(() => {
-        if (this.waiting.get(key) !== p) return;
-        this.log({ workspaceId: callerId, repo, outcome: 'timed-out', level: p.view.level, op, ...seen });
-        this.settle(key, { granted: false, message: msgNoAnswer(repo) });
+        if (this.waiting.get(key) !== p || p.answering) return;
+        this.timeOut(key, p);
       }, ASK_TIMEOUT_MS);
     });
     this.log({ workspaceId: callerId, repo, outcome: 'requested', level, op, ...seen, ...(reason ? { reason } : {}) });
@@ -234,19 +249,42 @@ export class GithubAccessRequests {
     return new Promise((resolve) => p.waiters.push(resolve));
   }
 
+  private pendingFor(workspaceId: string): number {
+    let n = 0;
+    for (const p of this.waiting.values()) if (p.view.workspaceId === workspaceId) n++;
+    return n;
+  }
+
+  private timeOut(key: string, p: Pending): void {
+    const { workspaceId, repo, level, op, visibility } = p.view;
+    this.log({ workspaceId, repo, outcome: 'timed-out', level, op, ...(visibility ? { visibility } : {}) });
+    this.settle(key, { granted: false, message: msgNoAnswer(repo) }, p);
+  }
+
   /** The user's answer from the popup; throws when the request isn't waiting or the answer is malformed. */
   async answer(requestId: string, raw: GithubAccessAnswer): Promise<void> {
     const entry = [...this.waiting].find(([, p]) => p.view.id === requestId);
     if (!entry) throw new Error('This request is no longer waiting.');
     const [key, p] = entry;
-    const { workspaceId, repo } = p.view;
     const answer = validateAnswer(raw);
+    if (p.answering) throw new Error('This request is already being answered.');
+    p.answering = true;
+    try {
+      await this.apply(key, p, answer);
+    } finally {
+      p.answering = false;
+      if (this.waiting.get(key) === p && p.view.timeoutAt <= this.now()) this.timeOut(key, p);
+    }
+  }
+
+  private async apply(key: string, p: Pending, answer: GithubAccessAnswer): Promise<void> {
+    const { workspaceId, repo } = p.view;
     const login = (await this.deps.login().catch(() => null)) ?? undefined;
     const seen = p.view.visibility ? { visibility: p.view.visibility } : {};
     if (!answer.allow) {
       this.denied.set(key, this.now() + DENY_MEMORY_MS);
       this.log({ workspaceId, repo, outcome: 'denied', level: p.view.level, op: p.view.op, login, by: 'user', ...seen });
-      this.settle(key, { granted: false, message: msgDenied(repo) });
+      this.settle(key, { granted: false, message: msgDenied(repo) }, p);
       return;
     }
     const owner = answer.scope === 'owner';
@@ -265,7 +303,7 @@ export class GithubAccessRequests {
       return { ...(a ?? {}), rules };
     });
     if (!next) {
-      this.settle(key, { granted: false, message: MSG_NOT_CONTAINER });
+      this.settle(key, { granted: false, message: MSG_NOT_CONTAINER }, p);
       return;
     }
     if (rule.id) this.schedule(workspaceId, rule);
@@ -274,7 +312,7 @@ export class GithubAccessRequests {
       op: p.view.op, login, by: 'user', ...seen, ...(rule.expiresAt !== null ? { expiresAt: rule.expiresAt } : {})
     });
     this.deps.accessChanged(workspaceId);
-    this.settle(key, { granted: true, level: rule.level, expiresAt: rule.expiresAt });
+    this.settle(key, { granted: true, level: rule.level, expiresAt: rule.expiresAt }, p);
   }
 
   /** Schedule expiry for every stored temporary rule; overdue ones expire now. */
@@ -345,9 +383,10 @@ export class GithubAccessRequests {
     this.deps.accessChanged(workspaceId);
   }
 
-  private settle(key: string, r: AskResult): void {
+  /** `expect`: settle only that request, not a newer one that reused the key. */
+  private settle(key: string, r: AskResult, expect?: Pending): void {
     const p = this.waiting.get(key);
-    if (!p) return;
+    if (!p || (expect && p !== expect)) return;
     this.waiting.delete(key);
     p.cancelTimer();
     for (const w of p.waiters) w(r);

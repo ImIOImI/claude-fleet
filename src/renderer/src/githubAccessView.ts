@@ -161,6 +161,9 @@ export function checkedLine(checkedAt: number, now: number): string {
   return `Checked ${m < 1 ? 'just now' : `${m} min ago`} · refreshes every 10 min`;
 }
 
+/** How long the popup's Allow and Deny stay disabled after a request (or its level) appears. */
+export const ANSWER_ARM_MS = 800;
+
 /** The popup's footer countdown, m:ss. */
 export function timeoutLine(timeoutAt: number, now: number): string {
   const s = Math.max(0, Math.ceil((timeoutAt - now) / 1000));
