@@ -575,7 +575,7 @@ export async function managedMcpConfigJson(workspaceId: string): Promise<string>
  * Windows, where app endpoints go through the gateway. No container ⇒ true: the
  * next one is created behind it.
  */
-async function containerBehindGateway(id: string): Promise<boolean> {
+export async function containerBehindGateway(id: string): Promise<boolean> {
   if (!isWindows) return true;
   try {
     const info = await docker.getContainer(containerNameFor(id)).inspect();

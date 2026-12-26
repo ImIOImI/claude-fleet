@@ -98,6 +98,7 @@ import { registerAwsRolesIpc } from './awsRolesIpc.js';
 import { registerNetworkIpc } from './networkIpc.js';
 import { withAwsRolesLock } from './awsRoles.js';
 import { getGateway } from './gateway/index.js';
+import { appEndpointHost } from './gateway/containerEnv.js';
 import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
@@ -1943,7 +1944,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     const owned = MOCK_MODE || m?.kind !== 'container'
       ? { containers: 0, networks: 0, volumes: 0 }
       : await realDocker.ownedDockerCounts(workspaceId).catch(() => null);
-    return { enabled, endpoint: enabled && running ? dockerEndpoint() : null, owned };
+    const behind = enabled && running ? await realDocker.containerBehindGateway(workspaceId).catch(() => true) : true;
+    return { enabled, endpoint: enabled && running ? dockerEndpoint(undefined, undefined, appEndpointHost(behind)) : null, owned };
   });
 
   ipcMain.handle('workspace:stop', async (_e, containerId: string) => {

@@ -42,6 +42,11 @@ describe('docker proxy transport', () => {
     ]);
   });
 
+  it('points a container behind the gateway at cf-gateway', () => {
+    expect(containerDockerEnv('tcp', 7072, 'cf-gateway')[0]).toBe('DOCKER_HOST=tcp://cf-gateway:7072');
+    expect(containerDockerEnv('unix', 7072, 'cf-gateway')[0]).toBe('DOCKER_HOST=unix:///run/fleet-docker/docker.sock');
+  });
+
   it('keeps the per-workspace socket dir apart from the state dir', () => {
     expect(dockerSocketDir('/u', 'ID')).toBe('/u/docker/ID');
     expect(dockerSocketPath('/u', 'ID')).toBe('/u/docker/ID/docker.sock');
