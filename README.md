@@ -181,7 +181,7 @@ The smoke suite (`tests/smoke.spec.ts`) covers regressions we've hit before: pre
 
 ### Screenshot the UI from a workspace
 
-`npm run ui:shot` launches the built app in mock mode (temp `userData` and `CLAUDE_FLEET_ROOT`, so real state is never touched) and saves PNGs. With no `DISPLAY` it re-runs itself under `xvfb-run -a`. Needs a workspace on the `runner-dev` image that includes Xvfb + GTK (recreate older workspaces to pick it up).
+`npm run ui:shot` launches the built app in mock mode (temp `userData` and `CLAUDE_FLEET_ROOT`, so real state is never touched) and saves PNGs; each visible browser tab is also saved as `<name>.view-N.png`, since embedded views are not in the page screenshot. With no `DISPLAY` it re-runs itself under `xvfb-run -a`. Needs a workspace on the `runner-dev` image that includes Xvfb + GTK (recreate older workspaces to pick it up).
 
 ```bash
 npm ci                                  # if run with --ignore-scripts: node node_modules/electron/install.js

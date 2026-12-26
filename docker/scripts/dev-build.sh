@@ -26,9 +26,10 @@ apt-get install -y --no-install-recommends \
   libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
   libgbm1 libasound2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
   libxrandr2 libpango-1.0-0 libcairo2 fonts-liberation
-# Headless Electron: virtual X server + the GTK runtime Electron links against.
+# Headless Electron: virtual X server, the GTK runtime Electron links against,
+# and DejaVu for the UI's symbol glyphs (⋮ ▾ ◍) that Liberation lacks.
 apt-get install -y --no-install-recommends \
-  xvfb xauth libgtk-3-0 libxss1
+  xvfb xauth libgtk-3-0 libxss1 fonts-dejavu-core
 rm -rf /var/lib/apt/lists/*
 
 # Smoke — sed -n '1p', NOT head (QEMU SIGPIPE on the arm64 leg).
