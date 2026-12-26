@@ -118,7 +118,6 @@ export async function ensureGatewayContainer(
   if (info && info.Config?.Labels?.[ROLE_LABEL] !== 'gateway') {
     throw new Error(`a container named ${GATEWAY_CONTAINER} exists but isn't the claude-fleet gateway`);
   }
-  let created = false;
   if (info && needsRecreate(info, spec.image, imageId)) {
     await d.removeContainer(info.Id);
     info = null;
@@ -129,5 +128,5 @@ export async function ensureGatewayContainer(
     return { id: c.id, name: GATEWAY_CONTAINER, created: true };
   }
   if (!info.State?.Running) await d.startContainer(info.Id);
-  return { id: info.Id, name: GATEWAY_CONTAINER, created };
+  return { id: info.Id, name: GATEWAY_CONTAINER, created: false };
 }
