@@ -312,6 +312,16 @@ export function hardwareAccelDisabledAtStartup(): boolean {
   }
 }
 
+/** Pop-out windows to restore, read synchronously so the main window knows placement before its first render. */
+export function persistedWindowsSync(): PersistedWindow[] {
+  try {
+    const parsed = JSON.parse(readFileSync(configPath(), 'utf8')) as { uiPrefs?: { windows?: unknown } };
+    return parsePersistedWindows(parsed.uiPrefs?.windows) ?? [];
+  } catch {
+    return [];
+  }
+}
+
 /** The persisted hardware-acceleration setting (ignores the env override). */
 export async function getHardwareAccelDisabled(): Promise<boolean> {
   const cfg = await read();
@@ -592,11 +602,6 @@ export async function getUiPrefs(): Promise<UiPrefs> {
 export async function setUiPrefs(partial: Partial<UiPrefs>): Promise<void> {
   const cfg = await read();
   await write({ ...cfg, uiPrefs: { ...cfg.uiPrefs, ...parseUiPrefs(partial) } });
-}
-
-/** Pop-out windows restored at startup (D234). */
-export async function getPersistedWindows(): Promise<PersistedWindow[]> {
-  return (await read()).uiPrefs?.windows ?? [];
 }
 
 export async function setPersistedWindows(windows: PersistedWindow[]): Promise<void> {

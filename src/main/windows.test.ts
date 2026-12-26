@@ -54,7 +54,7 @@ function setup(persisted: unknown[] = [], inventory: Record<string, string[] | n
       created.push(w);
       return w as never;
     },
-    readPersisted: async () => persisted as never,
+    readPersisted: () => persisted as never,
     writePersisted: async (w) => void writes.push(w),
     inventoryTabs: async (id) => (inventory[id] ? new Set(inventory[id]) : null),
     moveBrowserTab: (tabId, win) => void moved.push([tabId, (win as unknown as FakeWin).id]),
@@ -93,7 +93,8 @@ describe('WindowManager', () => {
     expect(m.windowOf('t1')).toBeNull();
     expect(moved.at(-1)).toEqual(['browser-x', main.id]);
     await flush();
-    expect(writes.at(-1)).toEqual([]);
+    // Back to the persisted state at startup (none), so nothing is rewritten.
+    expect(writes).toEqual([]);
   });
 
   it('moving the last tab out closes the window', () => {
@@ -163,7 +164,12 @@ describe('WindowManager', () => {
       ],
       { [W]: ['t1'] }
     );
+    // Before restore, persisted tabs are already away from main.
+    expect(m.windowOf('t1')).toBeLessThan(0);
+    expect(m.state(null).windows.map((w) => w.tabs)).toEqual([['t1', 'gone'], ['x']]);
     await m.restore();
+    expect(m.windowOf('x')).toBeNull();
+    expect(m.windowOf('gone')).toBeNull();
     expect(created).toHaveLength(1);
     expect(created[0].bounds).toEqual({ x: 2200, y: 1400, width: 800, height: 600 });
     expect((await m.list(null)).windows).toEqual([{ windowId: created[0].id, workspaceId: W, tabs: ['t1'] }]);
@@ -177,7 +183,7 @@ describe('WindowManager', () => {
     m.markQuitting();
     created[0].close();
     await flush();
-    expect(writes.length).toBe(before + 1);
+    expect(writes.length).toBe(before);
     expect(writes.at(-1)).toEqual([{ workspaceId: W, bounds: created[0].bounds, tabs: [{ workspaceId: W, tabId: 't1' }] }]);
   });
 });

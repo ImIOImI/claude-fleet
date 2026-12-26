@@ -18,7 +18,7 @@ import {
 
 export interface WindowsDeps {
   createWindow(workspaceId: string, bounds: WindowRect): BrowserWindow;
-  readPersisted(): Promise<PersistedWindow[]>;
+  readPersisted(): PersistedWindow[];
   writePersisted(windows: PersistedWindow[]): Promise<void>;
   /** Tab ids in the workspace's sessions.json; null when the workspace no longer exists. */
   inventoryTabs(workspaceId: string): Promise<Set<string> | null>;
@@ -43,6 +43,9 @@ export class WindowManager {
   private quitting = false;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private restored: Promise<void> = Promise.resolve();
+  /** Persisted windows awaiting restore, as placeholder window ids (negative), so their tabs never mount in main first. */
+  private readonly pending = new Map<number, PersistedWindow>();
+  private lastWritten: string | null = null;
 
   configure(deps: WindowsDeps): void {
     this.deps = deps;
@@ -51,6 +54,7 @@ export class WindowManager {
   setMain(win: BrowserWindow): void {
     this.main = win;
     this.quitting = false;
+    this.seedPending();
     win.on('closed', () => {
       if (this.main !== win) return;
       this.main = null;
@@ -71,23 +75,43 @@ export class WindowManager {
     this.quitting = true;
   }
 
-  /** Reopen persisted windows; `windows:list` waits for this so the main window never mounts their tabs first. */
+  /** Placeholders for persisted windows: renderers see their tabs as away from the first `windows:initial`. */
+  private seedPending(): void {
+    if (this.pending.size > 0 || this.placement.snapshot().length > 0 || !this.deps) return;
+    let next = -1;
+    const saved = this.deps.readPersisted();
+    this.lastWritten = JSON.stringify(saved);
+    for (const s of saved) {
+      const id = next--;
+      this.pending.set(id, s);
+      this.placement.addWindow(id, s.workspaceId);
+      for (const t of s.tabs) if (this.placement.windowOf(t.tabId) === null) this.placement.place(t.tabId, id);
+    }
+  }
+
+  /** Reopen persisted windows in place of their placeholders; tabs no longer listed go back to main. */
   restore(): Promise<void> {
-    this.restored = this.doRestore().catch((e) => this.deps?.logError(`restore windows: ${String(e)}`));
+    this.restored = this.doRestore().catch((e) => {
+      this.deps?.logError(`restore windows: ${String(e)}`);
+      for (const id of [...this.pending.keys()]) this.placement.removeWindow(id);
+      this.pending.clear();
+      this.changed();
+    });
     return this.restored;
   }
 
   private async doRestore(): Promise<void> {
+    if (this.pending.size === 0) return;
     const deps = this.need();
-    const saved = await deps.readPersisted();
     const areas = screen.getAllDisplays().map((d) => d.workArea);
-    for (const s of saved) {
+    for (const [placeholder, s] of [...this.pending]) {
+      const tabs = this.placement.removeWindow(placeholder);
+      this.pending.delete(placeholder);
       const live = await deps.inventoryTabs(s.workspaceId);
-      if (!live) continue;
-      const tabs = s.tabs.map((t) => t.tabId).filter((t) => live.has(t) && this.placement.windowOf(t) === null);
-      if (tabs.length === 0) continue;
+      const keep = live ? tabs.filter((t) => live.has(t)) : [];
+      if (keep.length === 0) continue;
       const id = this.open(s.workspaceId, clampToDisplays(s.bounds, areas));
-      for (const t of tabs) this.place(t, id);
+      for (const t of keep) this.place(t, id);
     }
     this.changed();
   }
@@ -148,6 +172,7 @@ export class WindowManager {
   }
 
   focus(windowId: number): void {
+    if (this.pending.has(windowId)) return;
     const win = this.main && this.main.id === windowId ? this.main : this.wins.get(windowId);
     if (!win || win.isDestroyed()) throw new Error('no such window');
     if (win.isMinimized()) win.restore();
@@ -301,7 +326,7 @@ export class WindowManager {
   }
 
   private flushPersist(): void {
-    if (this.quitting || !this.deps) return;
+    if (this.quitting || !this.deps || this.pending.size > 0) return;
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = null;
     const out: PersistedWindow[] = [];
@@ -310,6 +335,9 @@ export class WindowManager {
       if (!win || win.isDestroyed() || w.tabs.length === 0) continue;
       out.push({ workspaceId: w.workspaceId, bounds: win.getNormalBounds(), tabs: w.tabs.map((tabId) => ({ workspaceId: w.workspaceId, tabId })) });
     }
+    const key = JSON.stringify(out);
+    if (key === this.lastWritten) return;
+    this.lastWritten = key;
     void this.deps.writePersisted(out).catch((e) => this.deps?.logError(`persist windows: ${String(e)}`));
   }
 }
@@ -333,6 +361,10 @@ export function registerWindowsIpc(m: WindowManager): void {
     m.focus(windowId);
   });
   ipcMain.handle('windows:list', (e) => m.list(sender(e)));
+  // Synchronous so a renderer's first render already knows which tabs are elsewhere.
+  ipcMain.on('windows:initial', (e) => {
+    e.returnValue = m.state(BrowserWindow.fromWebContents(e.sender)?.id ?? null);
+  });
   ipcMain.on('windows:reportStrip', (e, rect: unknown) => {
     const r = rect && typeof rect === 'object' ? (rect as Record<string, unknown>) : null;
     const ok = r && ['x', 'y', 'width', 'height'].every((k) => typeof r[k] === 'number' && Number.isFinite(r[k]));

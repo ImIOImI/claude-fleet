@@ -44,7 +44,7 @@ import {
   setUsageBudget,
   getUiPrefs,
   setUiPrefs,
-  getPersistedWindows,
+  persistedWindowsSync,
   setPersistedWindows,
   USAGE_BUDGET_WINDOW_HOURS,
   type UsageBudgetPreset,
@@ -1304,7 +1304,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     createWindow: opts.createPopoutWindow ?? (() => {
       throw new Error('pop-out windows are unavailable');
     }),
-    readPersisted: getPersistedWindows,
+    readPersisted: persistedWindowsSync,
     writePersisted: setPersistedWindows,
     inventoryTabs: async (workspaceId) => {
       if (!(await listAllWorkspaces()).some((w) => w.id === workspaceId)) return null;

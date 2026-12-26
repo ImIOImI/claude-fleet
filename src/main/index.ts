@@ -218,8 +218,10 @@ function createWindow(popout?: { workspaceId: string; bounds: WindowRect }): Bro
     const url = new URL(process.env.ELECTRON_RENDERER_URL);
     if (query) url.searchParams.set('popout', query.popout);
     win.loadURL(url.toString());
+  } else if (query) {
+    win.loadFile(join(__dirname, '../renderer/index.html'), { query });
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'), query ? { query } : undefined);
+    win.loadFile(join(__dirname, '../renderer/index.html'));
   }
 
   return win;
@@ -862,7 +864,8 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
   registerPresenceIpc(ipcMain, { get: getKeepRunningInTray, set: setKeepRunningInTray });
   mainWindow = createWindow();
   windowManager.setMain(mainWindow);
-  void windowManager.restore();
+  // Pop-outs open once the main window is up; their tabs are already marked away (placeholders).
+  mainWindow.once('ready-to-show', () => void windowManager.restore());
   startPresenceServices(mainWindow);
   void supervisor?.run();
   if (historyAfterVacuum && jsonlWatcher && embed) {

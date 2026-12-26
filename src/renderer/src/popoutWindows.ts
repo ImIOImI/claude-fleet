@@ -1,5 +1,14 @@
 import { windowOfTabs, type WindowsState } from '../../preload/windowTypes';
 
+/** Placement for the first render; without it every tab stays in the main window rather than none mounting. */
+export function initialWindowsState(): WindowsState {
+  try {
+    return window.api.windows.initial();
+  } catch {
+    return { mainWindowId: null, selfWindowId: null, windows: [] };
+  }
+}
+
 /** Ctrl+Shift+N opens the active tab in a new window (D234). */
 export function isPopOutShortcut(e: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey' | 'code'>): boolean {
   return e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyN';

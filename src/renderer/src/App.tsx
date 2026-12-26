@@ -69,7 +69,7 @@ import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
 import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
 import { windowOfTabs, type WindowsState } from '../../preload/windowTypes';
-import { poppedOutCounts } from './popoutWindows';
+import { initialWindowsState, poppedOutCounts } from './popoutWindows';
 
 /** Outcome of the stale-env start prompt; 'cancelled' = superseded by a newer prompt. */
 type StartOutcome = 'start' | 'recreated' | 'cancelled' | 'failed';
@@ -488,18 +488,14 @@ export function App() {
   const [openSessions, setOpenSessions] = useState<Map<string, OpenTabRef>>(new Map());
   const openSessionsRef = useRef(openSessions);
   useEffect(() => { openSessionsRef.current = openSessions; }, [openSessions]);
-  // Pop-out windows (D235): null until main answers, so no pane mounts a tab another window holds.
-  const [windowsState, setWindowsState] = useState<WindowsState | null>(null);
+  // Pop-out windows (D235): known before the first render, so no pane mounts a tab another window holds.
+  const [windowsState, setWindowsState] = useState<WindowsState | null>(() => initialWindowsState());
   const windowsStateRef = useRef(windowsState);
   windowsStateRef.current = windowsState;
   useEffect(() => {
     if (!window.api?.windows) return;
     let live = true;
-    void window.api.windows.list().then(
-      (s) => live && setWindowsState(s),
-      // Without placement every tab stays in this window rather than none mounting.
-      () => live && setWindowsState({ mainWindowId: null, selfWindowId: null, windows: [] })
-    );
+    void window.api.windows.list().then((s) => live && setWindowsState(s), () => undefined);
     const off = window.api.windows.onChanged(setWindowsState);
     return () => {
       live = false;

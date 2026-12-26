@@ -211,7 +211,7 @@ interface Props {
   /** This workspace's Serving ports, for the browser address dropdown. */
   servingPorts?: ServingPort[];
   workspaceName?: string;
-  /** Tab placement across windows (D235); null until main answers, when no tab mounts. Omitted: every tab is here. */
+  /** Tab placement across windows (D235); null mounts no tab. Omitted: every tab is here. */
   windows?: WindowsState | null;
   /** This pane is a pop-out window's: it shows only the tabs placed in that window. */
   popout?: boolean;

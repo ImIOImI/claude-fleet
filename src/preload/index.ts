@@ -1301,6 +1301,8 @@ const api = {
     moveTab: (tab: TabRef, windowId: number): Promise<void> => ipcRenderer.invoke('windows:moveTab', tab, windowId),
     focus: (windowId: number): Promise<void> => ipcRenderer.invoke('windows:focus', windowId),
     list: (): Promise<WindowsState> => ipcRenderer.invoke('windows:list'),
+    /** Synchronous placement snapshot for a renderer's first render. */
+    initial: (): WindowsState => ipcRenderer.sendSync('windows:initial'),
     /** Fire-and-forget: this window's tab-strip rect in CSS px, for drop hit-testing; null when none is showing. */
     reportStrip: (rect: WindowRect | null): void => ipcRenderer.send('windows:reportStrip', rect),
     onChanged: (cb: (state: WindowsState) => void): (() => void) => {

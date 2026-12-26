@@ -6,7 +6,7 @@ import type { ServingPort, WindowsState } from '../../preload';
 import { windowOfTabs } from '../../preload/windowTypes';
 import { colorFor, type WorkspaceSummary } from './App';
 import { TerminalPane } from './components/TerminalPane';
-import { popoutTitle } from './popoutWindows';
+import { initialWindowsState, popoutTitle } from './popoutWindows';
 
 const WORKSPACE_POLL_MS = 3000;
 const NO_SUMMARY = null;
@@ -14,7 +14,7 @@ const CREDS_COPY = { title: '', note: '' };
 
 export function PopoutApp({ workspaceId }: { workspaceId: string }) {
   const [ws, setWs] = useState<WorkspaceSummary | null | undefined>(undefined);
-  const [windows, setWindows] = useState<WindowsState | null>(null);
+  const [windows, setWindows] = useState<WindowsState | null>(() => initialWindowsState());
   const [notice, setNotice] = useState<string | null>(null);
   const [ports, setPorts] = useState<ServingPort[]>([]);
   const [browserRequest, setBrowserRequest] = useState<{ url: string; newTab: boolean; token: number } | null>(null);
