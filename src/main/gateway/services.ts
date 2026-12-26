@@ -173,7 +173,7 @@ export class Debouncer {
     this.running.set(key, p);
   }
 
-  /** Settles when nothing is scheduled or running for `key`. */
+  /** Settles when no run is in flight for `key`. */
   async idle(key: string): Promise<void> {
     while (this.running.has(key)) await this.running.get(key);
   }

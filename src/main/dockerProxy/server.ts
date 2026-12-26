@@ -67,7 +67,6 @@ export interface ProxyGateway {
 interface UpstreamReply {
   status: number;
   body: Buffer;
-  headers?: http.IncomingHttpHeaders;
 }
 
 interface Looked {
@@ -217,7 +216,7 @@ export class DockerProxy {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
-          res.on('end', () => resolve({ status: res.statusCode ?? 502, body: Buffer.concat(chunks), headers: res.headers }));
+          res.on('end', () => resolve({ status: res.statusCode ?? 502, body: Buffer.concat(chunks) }));
           res.on('error', reject);
         }
       );
