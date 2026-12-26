@@ -1,0 +1,174 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { WorkspaceNetwork } from '../../preload/networkPolicy';
+import { FakeDocker } from './__fixtures__/fakeDocker';
+import { GATEWAY_IMAGE } from './constants';
+import type { GatekeeperEvent } from './control';
+import { GatewayManager, type GatewayManagerDeps, type GatewayWorkspaceRef } from './manager';
+import type { GatewayState } from './state';
+
+const A = '01KWAAAAAAAAAAAAAAAAAAAAAA';
+
+function setup(over: Partial<GatewayManagerDeps> = {}) {
+  const d = new FakeDocker();
+  d.pullResult = 'sha256:gw';
+  const pushed: GatewayState[] = [];
+  const decisions: { askId: string; decision: string }[] = [];
+  let emit: (e: GatekeeperEvent) => void = () => {};
+  const workspaces: GatewayWorkspaceRef[] = [{ id: A, dockerEnabled: true }];
+  const logs: string[] = [];
+  const client = {
+    health: vi.fn(async () => ({ ok: true, stateRevision: pushed.at(-1)?.revision ?? 0 })),
+    putState: vi.fn(async (s: GatewayState) => {
+      pushed.push(s);
+      return { stateRevision: s.revision };
+    }),
+    decideAsk: vi.fn(async (askId: string, decision: string) => {
+      decisions.push({ askId, decision });
+    }),
+    openEvents: vi.fn(async (onEvent: (e: GatekeeperEvent) => void) => {
+      emit = onEvent;
+      return { close: () => {} };
+    })
+  };
+  const m = new GatewayManager({
+    docker: d,
+    windows: false,
+    linux: true,
+    uid: 1000,
+    gid: 1000,
+    runDir: '/ud/gateway/run',
+    tlsDir: '/ud/gateway/tls',
+    listWorkspaces: async () => workspaces,
+    workspaceContainer: async (id) => {
+      const c = await d.inspectContainer(`cf-${id}`);
+      return c ? { id: c.Id, name: `cf-${id}`, networks: c.NetworkSettings?.Networks ?? null } : null;
+    },
+    makeClient: async () => client,
+    daemonInfo: async () => ({ operatingSystem: 'Docker Desktop' }),
+    resolveHostIps: async () => ['192.168.65.254'],
+    mcpPort: 7071,
+    dockerPort: 7072,
+    log: (level, type, message) => logs.push(`${level} ${type} ${message}`),
+    sleep: async () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    ...over
+  });
+  return { d, m, pushed, decisions, emit: (e: GatekeeperEvent) => emit(e), workspaces, logs, client };
+}
+
+async function createWorkspace(t: ReturnType<typeof setup>, id: string) {
+  const prep = await t.m.prepareWorkspace(id);
+  const cid = t.d.addContainer(`cf-${id}`);
+  await t.d.connectNetwork(prep.network, cid);
+  return { prep, cid };
+}
+
+describe('GatewayManager', () => {
+  it('starts the gateway once, pulls the pinned image and pushes state', async () => {
+    const t = setup();
+    await Promise.all([t.m.ensureRunning(), t.m.ensureRunning()]);
+    expect(t.d.pulls).toEqual([GATEWAY_IMAGE]);
+    expect(t.d.calls.filter((c) => c.startsWith('createContainer'))).toHaveLength(1);
+    expect(t.pushed.length).toBeGreaterThanOrEqual(1);
+    expect(t.pushed[0].egress.denyCidrs).toEqual(['192.168.65.0/24', '192.168.65.254/32']);
+    expect(t.pushed[0].workspaces).toEqual([]);
+  });
+
+  it('prepares ws-<id> with the gateway attached and proxy env', async () => {
+    const t = setup();
+    const { prep } = await createWorkspace(t, A);
+    expect(prep.network).toBe(`ws-${A}`);
+    expect(prep.env.HTTPS_PROXY).toBe('http://cf-gateway:3128');
+    await t.m.workspaceUp(A);
+    const w = t.pushed.at(-1)!.workspaces[0];
+    expect(w.id).toBe(A);
+    expect(w.listeners.workspace.address).toMatch(/^172\.29\.\d+\.2$/);
+    expect(w.appEndpoints).toEqual([]);
+  });
+
+  it('applies direct mode live and pushes a policy change without touching the container', async () => {
+    const t = setup();
+    const { cid } = await createWorkspace(t, A);
+    const net: WorkspaceNetwork = { mode: 'direct', workspace: { internet: 'deny', local: 'ask' }, containers: { internet: 'ask', local: 'deny' }, allow: [{ pattern: 'pypi.org:443' }] };
+    t.workspaces[0].network = net;
+    await t.m.applyNetwork(A, net);
+    expect(t.d.calls).toContain(`connect fleet-egress ${cid}`);
+    expect(t.d.calls.some((c) => c.startsWith(`removeContainer ${cid}`) || c === `start ${cid}`)).toBe(false);
+    expect(t.pushed.at(-1)!.workspaces[0].policy).toMatchObject({ workspace: { internet: 'deny', local: 'ask' }, allow: [{ pattern: 'pypi.org:443' }] });
+    const filtered = { ...net, mode: 'filtered' as const };
+    t.workspaces[0].network = filtered;
+    await t.m.applyNetwork(A, filtered);
+    expect(t.d.calls).toContain(`disconnect fleet-egress ${cid}`);
+  });
+
+  it('never applies direct mode to a container that is not behind the gateway', async () => {
+    const t = setup();
+    await t.m.ensureRunning();
+    const cid = t.d.addContainer(`cf-${A}`);
+    await t.m.applyNetwork(A, { mode: 'direct', workspace: { internet: 'allow', local: 'deny' }, containers: { internet: 'ask', local: 'deny' }, allow: [] });
+    expect(t.d.calls).not.toContain(`connect fleet-egress ${cid}`);
+  });
+
+  it('recreates a removed gateway, re-attaches workspace networks and replays state', async () => {
+    const t = setup();
+    await createWorkspace(t, A);
+    await t.m.workspaceUp(A);
+    const before = t.pushed.length;
+    const gw = t.d.containers.get('cf-gateway')!.Id;
+    await t.d.removeContainer(gw);
+    await t.m.check();
+    const newGw = t.d.containers.get('cf-gateway')!.Id;
+    expect(newGw).not.toBe(gw);
+    expect(t.d.calls).toContain(`connect ws-${A} ${newGw} cf-gateway`);
+    expect(t.pushed.length).toBeGreaterThan(before);
+    expect(t.pushed.at(-1)!.workspaces[0].listeners.workspace.address).toBeTruthy();
+    expect(t.pushed.at(-1)!.revision).toBeGreaterThan(t.pushed[before - 1].revision);
+  });
+
+  it('denies asks by default with an audit log, and uses an injected handler', async () => {
+    const t = setup();
+    await t.m.ensureRunning();
+    const ask = { type: 'ask' as const, askId: 'k1', workspaceId: A, subject: 'containers' as const, destination: 'pypi.org:443', category: 'internet' as const, at: 1 };
+    t.emit(ask);
+    await vi.waitFor(() => expect(t.decisions).toEqual([{ askId: 'k1', decision: 'deny' }]));
+    expect(t.logs.some((l) => l.startsWith('info gateway-ask deny containers → pypi.org:443'))).toBe(true);
+    t.m.setAskHandler(async () => 'allow');
+    t.emit({ ...ask, askId: 'k2' });
+    await vi.waitFor(() => expect(t.decisions.at(-1)).toEqual({ askId: 'k2', decision: 'allow' }));
+  });
+
+  it('removes the workspace networks and pushes', async () => {
+    const t = setup();
+    await createWorkspace(t, A);
+    await t.d.removeContainer(t.d.containers.get(`cf-${A}`)!.Id);
+    await t.m.workspaceRemoved(A);
+    expect(t.d.networks.has(`ws-${A}`)).toBe(false);
+  });
+
+  it('a failed start is retried on the next call', async () => {
+    const t = setup();
+    t.d.pullResult = null;
+    t.d.pullError = new Error('denied');
+    await expect(t.m.ensureRunning()).rejects.toThrow('denied');
+    t.d.pullError = null;
+    t.d.pullResult = 'sha256:gw';
+    await expect(t.m.ensureRunning()).resolves.toBeTruthy();
+  });
+
+  it('reports a gatekeeper that never becomes healthy', async () => {
+    const t = setup({ readyAttempts: 3 });
+    t.client.health.mockRejectedValue(new Error('ENOENT'));
+    await expect(t.m.ensureRunning()).rejects.toThrow(/didn't become ready: Error: ENOENT/);
+  });
+
+  it('on Windows forwards MCP and the Docker proxy and targets the broker', async () => {
+    const t = setup({ windows: true, linux: false });
+    await createWorkspace(t, A);
+    await t.m.workspaceUp(A);
+    const s = t.pushed.at(-1)!;
+    expect(s.broker).toEqual({ port: 7073 });
+    expect(s.workspaces[0].appEndpoints.map((e) => e.port)).toEqual([7071, 7072]);
+    expect(s.workspaces[0].brokerSni?.target).toMatch(/:7070$/);
+  });
+});

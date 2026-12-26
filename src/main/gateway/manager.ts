@@ -73,6 +73,7 @@ export class GatewayManager {
   private starting: Promise<Running> | null = null;
   private watchdog: unknown = null;
   private stopped = false;
+  private lastRevision = 0;
   readonly asks: AskRouter;
 
   constructor(private readonly deps: GatewayManagerDeps) {
@@ -144,6 +145,7 @@ export class GatewayManager {
     this.watchdog = null;
     this.running?.events.close();
     this.running?.pusher.stop();
+    if (this.running) this.lastRevision = this.running.pusher.currentRevision;
     this.running = null;
   }
 
@@ -173,6 +175,7 @@ export class GatewayManager {
     const dockerHostIp = denyCidrs.find((c) => c.endsWith('/32'))?.slice(0, -3) ?? (denyCidrs.length ? '192.168.65.254' : null);
     const pusher = new StatePusher({
       client,
+      initialRevision: Math.max(Date.now(), this.lastRevision),
       collect: () => this.collect(g.id, denyCidrs, dockerHostIp),
       onError: (e) => d.log('warn', 'gateway-state', `state push failed: ${String(e)}`),
       onPushed: (s) => d.onStatePushed?.(s)
@@ -285,6 +288,7 @@ export class GatewayManager {
       this.deps.log('warn', 'gateway-restart', info ? `gateway ${info.State?.Status ?? 'not running'}; restarting` : 'gateway missing; recreating');
       r.events.close();
       r.pusher.stop();
+      this.lastRevision = r.pusher.currentRevision;
       this.running = null;
       await this.ensureRunning();
     } catch (e) {
