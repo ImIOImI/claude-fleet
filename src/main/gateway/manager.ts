@@ -159,7 +159,7 @@ export class GatewayManager {
     if (!this.stopped) this.services.schedule(id);
   }
 
-  /** Settles once no service reconcile is pending or running for `id`. */
+  /** Settles once no service reconcile is running for `id`. */
   servicesIdle(id: string): Promise<void> {
     return this.services.idle(id);
   }
