@@ -328,6 +328,7 @@ export function TerminalPane({
   const placed = useMemo(() => windowOfTabs(windows ?? null), [windows]);
   const localSessions = sessions.filter((s) => tabIsHere(s.id, windows, popout, placed));
   const effActiveId = localSessions.some((s) => s.id === activeId) ? activeId : localSessions[0]?.id ?? '';
+  const localKey = localSessions.map((s) => s.id).join(',');
   // Tab status: ids in this set have had their PTY exit (user `/exit`,
   // claude crash, attach failure). The session-ended overlay in
   // TerminalSession lets the user "Start new session" — when they do,
@@ -363,6 +364,12 @@ export function TerminalPane({
     onBusyIdsChange?.(workspaceId, [...set]);
     setBusyIds(new Set(set));
   };
+
+  // A tab that moved to another window stops reporting here; don't leave it busy.
+  useEffect(() => {
+    const here = new Set(localKey.split(','));
+    for (const id of [...busyIdsRef.current]) if (!here.has(id)) handleActivity(id, false);
+  }, [localKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleLifecycle = (sessionId: string, status: 'live' | 'ended') => {
     setEndedIds((prev) => {

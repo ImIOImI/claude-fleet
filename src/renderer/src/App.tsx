@@ -495,7 +495,11 @@ export function App() {
   useEffect(() => {
     if (!window.api?.windows) return;
     let live = true;
-    void window.api.windows.list().then((s) => live && setWindowsState(s));
+    void window.api.windows.list().then(
+      (s) => live && setWindowsState(s),
+      // Without placement every tab stays in this window rather than none mounting.
+      () => live && setWindowsState({ mainWindowId: null, selfWindowId: null, windows: [] })
+    );
     const off = window.api.windows.onChanged(setWindowsState);
     return () => {
       live = false;

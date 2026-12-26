@@ -60,6 +60,11 @@ export class WindowManager {
     });
   }
 
+  /** `getAllWindows()` order is not creation order, so callers wanting the main window ask here. */
+  mainWindow(): BrowserWindow | null {
+    return this.main && !this.main.isDestroyed() ? this.main : null;
+  }
+
   markQuitting(): void {
     if (this.quitting) return;
     this.flushPersist();
