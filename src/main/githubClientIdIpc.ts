@@ -26,13 +26,13 @@ export async function readGithubClientId(d: GithubClientIdDeps): Promise<GithubC
 export function registerGithubClientIdIpc(ipc: IpcHandleLike, d: GithubClientIdDeps): void {
   ipc.handle('config:getGithubClientId', () => readGithubClientId(d));
   ipc.handle('config:setGithubClientId', async (_e, raw: unknown) => {
-    if (raw !== null && typeof raw !== 'string') throw new Error('Invalid GitHub OAuth client ID');
+    if (raw !== null && typeof raw !== 'string') throw new Error('Invalid GitHub App client ID');
     const v = raw?.trim() || null;
     if (v !== null && !isValidGithubClientId(v)) {
-      throw new Error("Invalid GitHub OAuth client ID: use 1-100 letters, digits, '.', '_' or '-'");
+      throw new Error("Invalid GitHub App client ID: use 1-100 letters, digits, '.', '_' or '-'");
     }
     if ((await readGithubClientId(d)).source === 'env') {
-      throw new Error(`The GitHub OAuth client ID is set by ${GITHUB_CLIENT_ID_ENV}; the environment variable takes precedence`);
+      throw new Error(`The GitHub App client ID is set by ${GITHUB_CLIENT_ID_ENV}; the environment variable takes precedence`);
     }
     await d.setConfig(v);
     return readGithubClientId(d);

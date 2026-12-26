@@ -273,7 +273,7 @@ describe('clientIdField', () => {
 
   it('asks for the id when nothing is set, without naming env vars or config.json', () => {
     const f = clientIdField({ value: null, source: 'none' });
-    expect(f).toEqual({ readOnly: false, override: false, initial: '', placeholder: '', note: "Enter your organization's GitHub OAuth client ID below." });
+    expect(f).toEqual({ readOnly: false, override: false, initial: '', placeholder: '', note: "Enter your organization's GitHub App client ID below." });
     expect(f.note).not.toMatch(/CLAUDE_FLEET|config\.json|identity\.github|environment|json/i);
   });
 });

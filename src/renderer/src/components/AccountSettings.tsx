@@ -261,7 +261,7 @@ export function AccountSettings({
             <div className="setting-title">GitHub sign-in</div>
             {field.note && <p className="setting-desc">{field.note}</p>}
             <label className="setting-desc client-id-label" htmlFor="setting-github-client-id">
-              OAuth client ID
+              GitHub App client ID
             </label>
             <div className="input-with-button">
               <input

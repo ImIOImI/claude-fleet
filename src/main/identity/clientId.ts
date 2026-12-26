@@ -9,7 +9,7 @@ export { GITHUB_CLIENT_ID_ENV };
  *  Empty ⇒ sign-in reports "not configured" unless env/config supply one. */
 export const BUILTIN_GITHUB_CLIENT_ID = '';
 
-export const CLIENT_ID_MISSING = "GitHub sign-in isn't configured. Enter your organization's GitHub OAuth client ID in Settings → Account.";
+export const CLIENT_ID_MISSING = "GitHub sign-in isn't configured. Enter your organization's GitHub App client ID in Settings → Account.";
 
 export function pickGithubClientId(o: { env?: string | null; config?: string | null; builtin?: string }): string | null {
   return resolveGithubClientId({ env: o.env, config: o.config, builtin: o.builtin ?? BUILTIN_GITHUB_CLIENT_ID }).value;
