@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TOOLS, resolveAllowedWorkspaces, setInputWaitHandler, setSessionMappingHandler, setSummaryStatusHandler, setQueryEmbedder, setUsageRecorder, setConfigResolver, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, STANDING_RULE, _resetTelemetryForTests, type ToolCtx } from './mcpServer.js';
 import type { SearchHitEvent } from './claims/searchHits.js';
 import { CAPTURE_TOOL_NAMES, captureArgs } from './claims/captureCommand.js';
-import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD, setGithubTokenHandlers, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD } from './mcpServer.js';
+import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD, setGithubTokenHandlers, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD, GITHUB_ASK_METHOD } from './mcpServer.js';
 import { EMBED_DIM, EMBED_MODEL_ID } from './vectors.js';
 import { sqliteReadSource } from './sqliteReadSource.js';
 import { closeDb, openDb, stateKysely } from './db.js';
@@ -1269,14 +1269,14 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
   };
   afterEach(() => setGithubTokenHandlers(null));
 
-  it('neither is listed in tools/list nor reachable as a tool call', async () => {
+  it('none is listed in tools/list nor reachable as a tool call; request_github_access is the only GitHub tool', async () => {
     const token = vi.fn(async () => ({ token: 'ghs_x' }));
     const revoke = vi.fn(async () => ({ revoked: true }));
     setGithubTokenHandlers({ token, revoke, undelivered: vi.fn(async () => undefined) });
     const list = (await handleMcpRequestForTests('tools/list')) as { tools: Array<{ name: string }> };
-    expect(list.tools.map((t) => t.name).some((n) => /github|token/i.test(n))).toBe(false);
-    expect(TOOLS.some((t) => /github/i.test(t.name))).toBe(false);
-    for (const name of [GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]) {
+    expect(list.tools.map((t) => t.name).filter((n) => /github|token/i.test(n))).toEqual(['request_github_access']);
+    expect(TOOLS.filter((t) => /github/i.test(t.name)).map((t) => t.name)).toEqual(['request_github_access']);
+    for (const name of [GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD, GITHUB_ASK_METHOD]) {
       await expect(callTool({ name, arguments: { repo: 'acme/api' } }, WS_A)).rejects.toThrow(/Unknown tool/);
     }
     expect(token).not.toHaveBeenCalled();
@@ -1297,7 +1297,7 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
     const { GithubTokenBroker, MSG_NOT_CONTAINER } = await import('./github/tokenBroker.js');
     const mint = vi.fn();
     const broker = new GithubTokenBroker({
-      readWorkspace: async (id) => ({ id, kind: id === WS_A ? 'local' : 'remote', githubAccess: { repositories: ['acme/api'], level: 'write' } }),
+      readWorkspace: async (id) => ({ id, kind: id === WS_A ? 'local' : 'remote', githubAccess: { rules: [{ pattern: 'acme/api', public: true, private: true, level: 'write', expiresAt: null }] } }),
       source: async () => ({ ok: true, minter: { login: 'octocat', mint } }),
       journal: { available: async () => true, add: async () => undefined, remove: async () => undefined, list: async () => [] },
     });
@@ -1322,9 +1322,19 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
     expect(out).toEqual([]);
   });
 
+  it('fleet/githubAsk reaches the ask handler with the listener caller id', async () => {
+    const ask = vi.fn(async () => ({ granted: true, expiresAt: '2026-12-26T18:00:00.000Z' }));
+    setGithubTokenHandlers({ token: vi.fn(), revoke: vi.fn(), undelivered: vi.fn(async () => undefined), ask });
+    expect((await call(GITHUB_ASK_METHOD, WS_A, { repo: 'acme/web', level: 'write' })).result).toEqual({ granted: true, expiresAt: '2026-12-26T18:00:00.000Z' });
+    expect(ask).toHaveBeenCalledWith(WS_A, { repo: 'acme/web', level: 'write' });
+    setGithubTokenHandlers({ token: vi.fn(), revoke: vi.fn(), undelivered: vi.fn(async () => undefined) });
+    expect((await call(GITHUB_ASK_METHOD, WS_A, { repo: 'acme/web' })).error?.message).toMatch(/only available in container workspaces/);
+  });
+
   it('uses the helper and broker method names', async () => {
     const helper = await import('./github/credHelperScript.js');
     const broker = await import('./github/tokenBroker.js');
+    expect(GITHUB_ASK_METHOD).toBe(helper.GITHUB_ASK_METHOD);
     expect([GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]).toEqual([helper.GITHUB_TOKEN_METHOD, helper.GITHUB_REVOKE_METHOD]);
     expect([GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]).toEqual([broker.GITHUB_TOKEN_METHOD, broker.GITHUB_REVOKE_METHOD]);
   });
@@ -1334,7 +1344,7 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
     const revoked: string[] = [];
     const logs: Array<{ outcome: string; cause?: string }> = [];
     const broker = new GithubTokenBroker({
-      readWorkspace: async (id) => ({ id, kind: 'container', githubAccess: { repositories: ['acme/api'], level: 'write' } }),
+      readWorkspace: async (id) => ({ id, kind: 'container', githubAccess: { rules: [{ pattern: 'acme/api', public: true, private: true, level: 'write', expiresAt: null }] } }),
       source: async () => ({
         ok: true,
         minter: { login: 'octocat', mint: async () => ({ token: 'ghu_late', clientId: 'Iv1', expiresAt: Date.now() + 3_600_000, revoke: async () => void revoked.push('ghu_late') }) }
@@ -1355,5 +1365,39 @@ describe('fleet/githubToken and fleet/githubRevoke', () => {
   it('is refused when no handler is installed', async () => {
     const { MSG_NOT_CONTAINER } = await import('./github/tokenBroker.js');
     expect((await call(GITHUB_TOKEN_METHOD, WS_A, { repo: 'acme/api' })).error?.message).toBe(MSG_NOT_CONTAINER);
+  });
+});
+
+describe('request_github_access', () => {
+  afterEach(() => setGithubTokenHandlers(null));
+  const tool = () => TOOLS.find((t) => t.name === 'request_github_access')!;
+  const ctx = (callerId: string): ToolCtx => ({ callerId, allowedWorkspaces: new Set([callerId]) });
+
+  it('is listed after query', () => {
+    const names = TOOLS.map((t) => t.name);
+    expect(names.indexOf('request_github_access')).toBeGreaterThan(names.indexOf('query'));
+    expect(tool().inputSchema).toMatchObject({ required: ['repo'] });
+  });
+
+  it('asks for the caller with its repo, level and reason, and returns granted with the expiry', async () => {
+    const ask = vi.fn(async () => ({ granted: true, expiresAt: '2026-12-26T18:00:00.000Z' }));
+    setGithubTokenHandlers({ token: vi.fn(), revoke: vi.fn(), undelivered: vi.fn(async () => undefined), ask });
+    await expect(tool().run(null, { repo: 'acme/web', level: 'write', reason: 'route tables', workspaceId: 'other' }, ctx(WS_A))).resolves.toEqual({
+      granted: true,
+      expiresAt: '2026-12-26T18:00:00.000Z'
+    });
+    expect(ask).toHaveBeenCalledWith(WS_A, { repo: 'acme/web', level: 'write', reason: 'route tables', op: 'request_github_access' });
+  });
+
+  it('omits expiresAt for a permanent grant and passes a refusal message through', async () => {
+    const ask = vi.fn(async () => ({ granted: true, expiresAt: null }));
+    setGithubTokenHandlers({ token: vi.fn(), revoke: vi.fn(), undelivered: vi.fn(async () => undefined), ask });
+    await expect(tool().run(null, { repo: 'acme/web' }, ctx(WS_A))).resolves.toEqual({ granted: true });
+    ask.mockResolvedValueOnce({ granted: false, message: 'claude-fleet: you denied access to acme/web.' } as never);
+    await expect(tool().run(null, { repo: 'acme/web' }, ctx(WS_A))).resolves.toEqual({ granted: false, message: 'claude-fleet: you denied access to acme/web.' });
+  });
+
+  it('is refused without the desktop handler', async () => {
+    await expect(Promise.resolve().then(() => tool().run(null, { repo: 'acme/web' }, ctx(WS_A)))).rejects.toThrow(/only available in container workspaces/);
   });
 });

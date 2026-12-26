@@ -1,5 +1,6 @@
 // Answers `fleet/githubToken` and `fleet/githubRevoke` for a container
-// workspace: authorize the repo against the manifest at call time, scope the
+// workspace: authorize the repo against the manifest's rules at call time (or
+// tell the helper to ask the user first), scope the
 // signed-in user's token to that one repo at the workspace's level, and revoke
 // it when the operation ends, its access changes, the sign-in changes, or 15
 // minutes pass. Spec: 2026-12-23-workspace-github-tokens-design.md (D207–D218,
@@ -11,7 +12,19 @@
 // workspace it was minted for.
 
 import { createHash } from 'node:crypto';
-import { parseGithubRepo, type GithubAccess, type GithubAccessLevel } from '../../preload/githubTokenTypes.js';
+import {
+  GITHUB_ACCESS_LEVELS,
+  effectiveLevel,
+  githubLevelRank,
+  needsVisibility,
+  parseGithubRepo,
+  toggleExcluded,
+  visibilityMismatch,
+  type GithubAccess,
+  type GithubAccessLevel,
+  type RepoVisibility
+} from '../../preload/githubTokenTypes.js';
+import { maskGithubTokens, msgDenied, msgPolicyDeny, msgVisibility } from './accessRequests.js';
 import type { Permissions } from '../../host/appToken.js';
 import type { UserMinter, UserSourceResult } from './userSource.js';
 import type { JournalEntry, TokenJournal } from './tokenJournal.js';
@@ -33,6 +46,7 @@ export const MSG_NOT_JOURNALED = "claude-fleet: the GitHub token couldn't be sav
 export const MSG_ACCESS_CHANGED = "claude-fleet: this workspace's GitHub access changed during the request. Retry.";
 export const msgNotInList = (repo: string): string =>
   `claude-fleet: ${repo} isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.`;
+export { msgDenied, msgPolicyDeny, msgVisibility };
 export const msgNotReady = (message: string): string => `claude-fleet: ${message}`;
 export const msgNoAccess = (repo: string, login: string): string =>
   `claude-fleet: the GitHub App isn't installed on ${repo.slice(0, repo.indexOf('/'))}, or ${login} doesn't have access to ${repo}.`;
@@ -63,6 +77,8 @@ export interface TokenBrokerLogEntry {
   code?: string;
   /** The GitHub user the token acts as. */
   login?: string;
+  /** The repository's visibility, when a rule's toggles needed it. */
+  visibility?: RepoVisibility;
   level?: GithubAccessLevel;
   issuedAt?: number;
   revokedAt?: number;
@@ -84,6 +100,12 @@ export interface TokenBrokerDeps {
   log?: (e: TokenBrokerLogEntry) => void;
   /** Issued or outstanding counts changed for the workspace. */
   onTokensChanged?: (workspaceId: string) => void;
+  /** Present when uncovered repos can be asked for (accessRequests.ts). */
+  requests?: { recentlyDenied: (workspaceId: string, repo: string) => boolean };
+  /** The repository's visibility (cached, base token); throws GithubScopeError when GitHub won't say. */
+  visibility?: (repo: string) => Promise<RepoVisibility>;
+  /** The cached visibility, if fresh; no network. */
+  peekVisibility?: (repo: string) => RepoVisibility | null;
 }
 
 /** A refusal whose message is the one line the helper prints. */
@@ -97,6 +119,11 @@ export class GithubTokenError extends Error {
 export interface GithubTokenReply {
   token: string;
   expiresAt: string;
+}
+
+/** The helper should ask the user (`fleet/githubAsk`), then retry with `asked: true`. */
+export interface GithubAskReply {
+  ask: true;
 }
 
 interface Outstanding extends JournalEntry {
@@ -139,7 +166,7 @@ function refusal(err: unknown, repo: string, login: string | null): { message: s
   return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false };
 }
 
-export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered' | 'not-journaled' | 'restart';
+export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'visibility' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered' | 'not-journaled' | 'restart';
 
 export class GithubTokenBroker {
   private readonly outstanding = new Map<string, Outstanding>();
@@ -155,18 +182,33 @@ export class GithubTokenBroker {
     this.now = deps.now ?? Date.now;
   }
 
-  /** `callerId` is the listener's workspace; `params` is the untrusted request body. */
+  /** `callerId` is the listener's workspace; `params` is the untrusted request body. Never asks. */
   async token(callerId: string, params: unknown): Promise<GithubTokenReply> {
-    const raw = (params as { repo?: unknown } | null)?.repo;
+    return (await this.issue(callerId, params, false)) as GithubTokenReply;
+  }
+
+  /** `fleet/githubToken`: a token, or `{ ask: true }` when the user should be asked first. */
+  tokenOrAsk(callerId: string, params: unknown): Promise<GithubTokenReply | GithubAskReply> {
+    return this.issue(callerId, params, true);
+  }
+
+  private async issue(callerId: string, params: unknown, canAsk: boolean): Promise<GithubTokenReply | GithubAskReply> {
+    const p = params as { repo?: unknown; level?: unknown; asked?: unknown } | null;
+    const raw = p?.repo;
+    const want = typeof p?.level === 'string' && (GITHUB_ACCESS_LEVELS as readonly string[]).includes(p.level) ? (p.level as GithubAccessLevel) : null;
+    const mayAsk = canAsk && p?.asked !== true;
     const repo = parseGithubRepo(raw);
     // Echoed into the refusal and the log: bounded, and anything token-shaped masked.
-    const shown = (repo ?? String(raw ?? '').replace(/[^\w./-]/g, '?').slice(0, 140)).replace(/\bgh[a-z]_\w+/gi, 'gh?_…');
+    const shown = maskGithubTokens(repo ?? String(raw ?? '').replace(/[^\w./-]/g, '?').slice(0, 140));
     const wsEpochAt = (): number => this.wsEpoch.get(callerId) ?? 0;
     let login: string | null = null;
     try {
       const startGlobal = this.epoch;
       const startWs = wsEpochAt();
-      const { minter, level } = await this.authorize(callerId, repo, shown);
+      const auth = await this.authorize(callerId, repo, shown, want, mayAsk);
+      if (auth === 'ask') return { ask: true };
+      const { minter, level } = auth;
+      const seen = auth.visibility ? { visibility: auth.visibility } : {};
       login = minter.login;
       let t: { token: string; clientId: string; expiresAt: number; revoke: () => Promise<void> };
       try {
@@ -191,8 +233,8 @@ export class GithubTokenBroker {
         let still = false;
         if (this.epoch === startGlobal) {
           try {
-            const now = await this.authorize(callerId, repo, shown);
-            still = now.level === level && now.minter.login === login;
+            const now = await this.authorize(callerId, repo, shown, want, false);
+            still = now !== 'ask' && now.level === level && now.minter.login === login;
           } catch {
             /* refused now */
           }
@@ -206,7 +248,7 @@ export class GithubTokenBroker {
       list.push(issuedAt);
       this.issued.set(callerId, list);
       this.lastUsed.set(callerId, issuedAt);
-      this.log({ workspaceId: callerId, repo: repo!, outcome: 'issued', login, level, issuedAt, expiresAt: t.expiresAt });
+      this.log({ workspaceId: callerId, repo: repo!, outcome: 'issued', login, level, issuedAt, expiresAt: t.expiresAt, ...seen });
       this.changed(callerId);
       return { token: t.token, expiresAt: new Date(t.expiresAt).toISOString() };
     } catch (err) {
@@ -217,8 +259,17 @@ export class GithubTokenBroker {
     }
   }
 
-  /** Throws the refusal for a caller that may not have a token for `repo` now. */
-  private async authorize(callerId: string, repo: string | null, shown: string): Promise<{ minter: UserMinter; level: GithubAccessLevel }> {
+  /**
+   * The level to mint `repo` at, 'ask' when the user should be asked first, or
+   * a thrown refusal. `want` is the level the operation needs (null: any).
+   */
+  private async authorize(
+    callerId: string,
+    repo: string | null,
+    shown: string,
+    want: GithubAccessLevel | null,
+    mayAsk: boolean
+  ): Promise<{ minter: UserMinter; level: GithubAccessLevel; visibility?: RepoVisibility } | 'ask'> {
     const refuse = (message: string, code: string): never => {
       this.log({ workspaceId: callerId, repo: shown, outcome: 'refused', code });
       throw new GithubTokenError(message);
@@ -227,9 +278,34 @@ export class GithubTokenBroker {
     if (!ws || ws.kind !== 'container') return refuse(MSG_NOT_CONTAINER, 'not-container');
     const src = await this.deps.source();
     if (!src.ok) return refuse(msgNotReady(src.message), src.reason);
+    if (!repo) return refuse(msgNotInList(shown), 'not-in-list');
     const access = ws.githubAccess;
-    if (!repo || !access || !access.repositories.includes(repo)) return refuse(msgNotInList(shown), 'not-in-list');
-    return { minter: src.minter, level: access.level };
+    let vis: RepoVisibility | null = null;
+    if (needsVisibility(access, repo, this.now()) && this.deps.visibility) {
+      try {
+        vis = await this.deps.visibility(repo);
+      } catch (err) {
+        const r = refusal(err, shown, src.minter.login);
+        return refuse(r.message, `visibility-${r.code}`);
+      }
+    }
+    const seen = vis ? { visibility: vis } : {};
+    const have = effectiveLevel(access, repo, this.now(), vis);
+    if (have && (!want || githubLevelRank(have) >= githubLevelRank(want))) return { minter: src.minter, level: have, ...seen };
+    const denied = this.deps.requests?.recentlyDenied(callerId, repo) ?? false;
+    const policy = access?.requests ?? 'ask';
+    const excluded = policy === 'allow-read' && toggleExcluded(access, repo, this.now(), vis);
+    if (mayAsk && this.deps.requests && policy !== 'deny' && !excluded && !denied) return 'ask';
+    if (have) return { minter: src.minter, level: have, ...seen };
+    const mismatch = visibilityMismatch(access, repo, this.now(), vis);
+    const refuseSeen = (message: string, code: string): never => {
+      this.log({ workspaceId: callerId, repo: shown, outcome: 'refused', code, ...seen });
+      throw new GithubTokenError(message);
+    };
+    if (denied) return refuseSeen(msgDenied(shown), 'recently-denied');
+    if (mismatch && vis) return refuseSeen(msgVisibility(shown, vis, mismatch), 'visibility-excluded');
+    if (policy === 'deny') return refuseSeen(msgPolicyDeny(shown), 'policy-deny');
+    return refuseSeen(msgNotInList(shown), 'not-in-list');
   }
 
   /** Revoke `params.token` if this workspace was issued it and it's outstanding. */
@@ -296,11 +372,30 @@ export class GithubTokenBroker {
     await this.unjournal(done);
   }
 
-  /** The workspace's access changed: revoke tokens it no longer covers (all, if the level changed or access was removed). */
-  accessChanged(workspaceId: string, next: GithubAccess | undefined, prev: GithubAccess | undefined): Promise<void> {
+  /** The workspace's rules or policy changed: revoke tokens above what `next` now gives their repo. */
+  accessChanged(workspaceId: string, next: GithubAccess | undefined): Promise<void> {
     this.wsEpoch.set(workspaceId, (this.wsEpoch.get(workspaceId) ?? 0) + 1);
-    const keep = next && prev && next.level === prev.level ? new Set(next.repositories) : null;
-    return this.revokeEntries(this.keysWhere((e) => e.workspaceId === workspaceId && !keep?.has(e.repo)), 'revoked', 'access');
+    const now = this.now();
+    const beyond = (e: Outstanding): boolean => {
+      const level = effectiveLevel(next, e.repo, now, this.deps.peekVisibility?.(e.repo) ?? null);
+      return !level || githubLevelRank(level) < githubLevelRank(e.level);
+    };
+    return this.revokeEntries(this.keysWhere((e) => e.workspaceId === workspaceId && beyond(e)), 'revoked', 'access');
+  }
+
+  /** A refreshed lookup found `repo` changed visibility: revoke tokens for it that no rule now allows. */
+  async visibilityChanged(repo: string, vis: RepoVisibility): Promise<void> {
+    const r = repo.toLowerCase();
+    const workspaces = new Set([...this.outstanding.values()].filter((e) => e.repo === r).map((e) => e.workspaceId));
+    await Promise.all(
+      [...workspaces].map(async (id) => {
+        this.wsEpoch.set(id, (this.wsEpoch.get(id) ?? 0) + 1);
+        const ws = await this.deps.readWorkspace(id).catch(() => null);
+        const level = ws ? effectiveLevel(ws.githubAccess, r, this.now(), vis) : null;
+        const beyond = (e: Outstanding): boolean => e.workspaceId === id && e.repo === r && (!level || githubLevelRank(level) < githubLevelRank(e.level));
+        await this.revokeEntries(this.keysWhere(beyond), 'revoked', 'visibility');
+      })
+    );
   }
 
   /** The workspace was removed. */

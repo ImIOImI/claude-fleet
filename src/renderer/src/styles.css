@@ -4444,15 +4444,81 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
 /* GitHub client secret (Settings → Account), GitHub access (workspace form), rail GitHub section */
 .client-secret-block { margin-bottom: 14px; }
 .gh-acting-as { padding: 6px 10px 0; font-family: var(--font-mono); font-size: 11px; color: var(--ink-1); }
-.gh-access-box { gap: 8px; }
-.gh-repos { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.gh-repo-chip { cursor: default; }
-.gh-repo-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; border-top: 1px dashed var(--rule); padding-top: 8px; }
-.gh-repo-add input { flex: 1 1 160px; min-width: 0; padding: 5px 8px; font-size: 12px; }
-.gh-repo-add select { padding: 5px 8px; font-size: 12px; }
-.gh-level { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ok); border: 1px solid var(--c2-soft); border-radius: 3px; padding: 0 4px; line-height: 15px; }
 .gh-repo-list { list-style: none; margin: 0; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; }
-.gh-repo { font-family: var(--font-mono); font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-repo { font-family: var(--font-mono); font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; flex-direction: column; }
+.gh-repo-meta { font-size: 10px; color: var(--ink-2); }
 .gh-usage { display: flex; flex-direction: column; gap: 1px; padding: 6px 10px; border-top: 1px solid var(--rule); font-size: 10.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .gh-outstanding { color: var(--ink-1); }
 .gh-settings-link { align-self: flex-start; }
+
+/* ----- GitHub access rules table + access-request popup ------------------ */
+.gh-rules-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--r-md); }
+table.gh-rules { border-collapse: collapse; width: 100%; min-width: 600px; font-size: 12px; }
+.gh-rules th { font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); text-align: left; padding: 8px; border-bottom: 1px solid var(--rule); background: var(--bg-1); white-space: nowrap; }
+.gh-rules th.gh-col-pat { width: 32%; }
+.gh-rules th.c, .gh-rules td.c { text-align: center; }
+.gh-rules td { padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); vertical-align: middle; }
+.gh-rules tr:last-child td { border-bottom: 0; }
+.gh-rules tr.gh-sub td { background: var(--bg-canvas); padding: 0; }
+.gh-pat { font-family: var(--font-mono); color: var(--ink); display: flex; align-items: center; gap: 8px; word-break: break-all; }
+.gh-caret { background: none; border: 0; color: var(--ink-2); cursor: pointer; font: inherit; width: 16px; padding: 0; flex: none; }
+.gh-cover { font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gh-cover b { color: var(--ink-1); font-weight: 500; }
+.gh-cover .off { color: var(--ink-3); text-decoration: line-through; }
+.gh-tog { position: relative; display: inline-block; width: 30px; height: 17px; vertical-align: middle; }
+.gh-tog input { opacity: 0; width: 0; height: 0; position: absolute; }
+.gh-tog span { position: absolute; inset: 0; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--rule-strong); transition: background 0.15s; cursor: pointer; }
+.gh-tog span::after { content: ''; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--ink-2); transition: transform 0.15s, background 0.15s; }
+.gh-tog input:checked + span { background: var(--c2-tint); border-color: var(--c2-soft); }
+.gh-tog input:checked + span::after { transform: translateX(13px); background: var(--ok); }
+.gh-tog input:focus-visible + span { outline: 2px solid var(--ok); outline-offset: 1px; }
+.gh-tog input:disabled + span { opacity: 0.5; cursor: default; }
+.gh-tog.priv input:checked + span { background: color-mix(in oklch, var(--warn) 16%, var(--bg)); border-color: color-mix(in oklch, var(--warn) 45%, var(--rule)); }
+.gh-tog.priv input:checked + span::after { background: var(--warn); }
+.form-row select.gh-lv, select.gh-lv { background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); color: var(--ink); font: inherit; font-size: 11.5px; padding: 3px 4px; width: auto; }
+.gh-exp { font-family: var(--font-mono); font-size: 11px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gh-exp.tmp { color: var(--wait); }
+.gh-x { background: none; border: 0; color: var(--ink-3); cursor: pointer; font: inherit; font-size: 14px; }
+.gh-x:hover:not(:disabled) { color: var(--ink); }
+.gh-sub-repos { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); padding: 6px 10px 6px 36px; }
+.gh-sub-repo { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 11.5px; font-family: var(--font-mono); color: var(--ink-1); min-width: 0; }
+.gh-sub-repo.out { color: var(--ink-3); }
+.gh-sub-foot { padding: 0 10px 10px 36px; font-size: 11px; color: var(--ink-3); }
+.gh-vis { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; border-radius: 3px; padding: 0 5px; line-height: 15px; border: 1px solid var(--rule); flex: none; }
+.gh-vis.public { color: var(--info); border-color: color-mix(in oklch, var(--info) 40%, var(--rule)); }
+.gh-vis.private { color: var(--warn); border-color: color-mix(in oklch, var(--warn) 40%, var(--rule)); }
+.gh-vis.internal { color: var(--wait); border-color: color-mix(in oklch, var(--wait) 40%, var(--rule)); }
+.gh-addrow td { background: var(--bg-1); }
+.form-row .gh-addrow input { background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 5px 7px; color: var(--ink); font-family: var(--font-mono); font-size: 11.5px; width: 100%; box-sizing: border-box; }
+.gh-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--ink-2); align-items: center; margin-top: 6px; }
+.gh-policy-label { margin-top: 10px; }
+.gh-seg { display: inline-grid; grid-auto-flow: column; gap: 2px; padding: 2px; background: var(--bg); border: 1px solid var(--rule); border-radius: var(--r-md); justify-self: start; align-self: flex-start; }
+.gh-seg button { padding: 5px 10px; border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); font: inherit; font-size: 11.5px; cursor: pointer; }
+.gh-seg button.on { background: var(--bg-card); border-color: var(--rule); color: var(--ink); }
+.gh-seg button:focus-visible { outline: 2px solid var(--ok); outline-offset: 1px; }
+
+/* Above every other modal: the agent's command is waiting on it. */
+.gh-req-layer .modal-backdrop { z-index: 40; }
+.modal.gh-req { width: 460px; border-color: var(--rule-strong); display: flex; flex-direction: column; gap: 12px; padding: 18px 18px 14px; }
+.gh-req-badge { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--wait); border: 1px solid color-mix(in oklch, var(--wait) 45%, var(--rule)); border-radius: 3px; padding: 0 5px; line-height: 16px; font-weight: 400; }
+.gh-req-more { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--ink-2); }
+.gh-req-who { font-size: 12px; color: var(--ink-1); line-height: 1.5; }
+.gh-req-who b { color: var(--ink); font-weight: 600; }
+.gh-req-repo { font-family: var(--font-mono); font-size: 14px; color: var(--ink); padding: 9px 11px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--bg-canvas); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.gh-req-name { display: inline-flex; align-items: center; gap: 8px; word-break: break-all; }
+.gh-req-op { color: var(--ink-2); font-size: 11px; align-self: center; }
+.gh-req-reason { font-size: 12px; color: var(--ink-1); border-left: 2px solid var(--wait); padding: 2px 0 2px 10px; line-height: 1.5; }
+.gh-req-reason .k { display: block; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 2px; }
+.gh-req-lbl { font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 5px; }
+.gh-req-dur { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+.gh-req-dur button { padding: 7px 4px; border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--bg); color: var(--ink-1); font: inherit; font-size: 12px; cursor: pointer; }
+.gh-req-dur button.on { background: var(--c2-tint); border-color: var(--c2-soft); color: var(--ok); }
+.gh-req-dur button.forever.on { background: color-mix(in oklch, var(--warn) 14%, var(--bg)); border-color: color-mix(in oklch, var(--warn) 45%, var(--rule)); color: var(--warn); }
+.gh-req-row { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-start; }
+.gh-req-scope { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--ink-1); }
+.gh-req-scope .gh-req-lbl { margin: 0; }
+.gh-req-scope label { display: flex; gap: 8px; align-items: center; cursor: pointer; flex-wrap: wrap; }
+.gh-req-scope .mono { font-family: var(--font-mono); color: var(--ink); }
+.gh-req-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); flex-wrap: wrap; }
+.gh-req-acts { display: flex; gap: 8px; }
+@media (max-width: 520px) { .gh-req-dur { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

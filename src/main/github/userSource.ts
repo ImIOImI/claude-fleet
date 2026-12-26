@@ -78,6 +78,13 @@ export function createUserSource(deps: UserSourceDeps) {
       return { ok: true, reason: 'ready', login, message: null };
     },
 
+    /** GitHub reads that need no scoping (repo visibility, owner listings). The token never leaves main. */
+    async withBaseToken<T>(fn: (baseToken: string, login: string) => Promise<T>): Promise<T> {
+      const w = await deps.workspaceToken();
+      if (!w.ok) throw new Error(READINESS_MESSAGES[w.reason === 'not-github-app' ? 'not-expiring' : w.reason]);
+      return fn(w.token, w.login);
+    },
+
     async source(): Promise<UserSourceResult> {
       const c = await credentials();
       if (typeof c === 'string') return { ok: false, reason: c, message: READINESS_MESSAGES[c] };

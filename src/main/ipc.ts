@@ -103,7 +103,19 @@ import { registerGithubIpc } from './githubIpc.js';
 import { validateGithubAccess } from '../preload/githubTokenTypes.js';
 import { createGithubEnvProbe } from './githubEnvMissing.js';
 import { createBrokerTokenProbe } from './brokerToken.js';
-import { forgetGithubWorkspace, getGithubAccessService, getGithubAccountService, githubSignInChanged, installGithubTokens, refreshGithubFiles, setGithubSignIn } from './githubTokensInstance.js';
+import {
+  forgetGithubWorkspace,
+  getAccessRequests,
+  getGithubAccessIpc,
+  getGithubAccessService,
+  getGithubAccountService,
+  githubAppSignInConfigured,
+  githubSignInChanged,
+  installGithubTokens,
+  refreshGithubFiles,
+  setGithubAccessWrittenHook,
+  setGithubSignIn
+} from './githubTokensInstance.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
 import { BUILTIN_GITHUB_CLIENT_ID, GITHUB_CLIENT_ID_ENV } from './identity/clientId.js';
@@ -219,7 +231,7 @@ import { MockServingPorts } from './mockPorts.js';
 import { PortExposureService, type PortPopup } from './portExposure.js';
 import { PortExposureStore, gatedSink, type OpenVia } from './portExposureStore.js';
 import { probeLocalHttp } from './localPortProbe.js';
-import { brokerEndpoint } from './docker.js';
+import { brokerEndpoint, setGithubPatStripCheck } from './docker.js';
 import { BROWSER_CONTAINER_ONLY, BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
 import { BrowserService } from './browser/service.js';
 import { BrokerDialer } from './browser/brokerDial.js';
@@ -3024,13 +3036,10 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     setWorkspaceRoles: thenInvalidate(awsRoles.setWorkspaceRoles)
   });
   installAwsCredentials();
-  const githubAccess = getGithubAccessService();
-  // Access writes change workspace:list rows (githubAccess, githubEnvMissing).
-  registerGithubIpc(
-    ipcMain,
-    { ...githubAccess, setWorkspaceAccess: thenInvalidate(githubAccess.setWorkspaceAccess) },
-    getGithubAccountService()
-  );
+  // Access writes (form, approvals, expiry, revoke) change workspace:list rows.
+  setGithubAccessWrittenHook(invalidateWorkspaceList);
+  setGithubPatStripCheck(githubAppSignInConfigured);
+  registerGithubIpc(ipcMain, getGithubAccessIpc(), getGithubAccountService());
   installGithubTokens();
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
@@ -3181,6 +3190,9 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     ipcMain.handle('__test:setServingPorts', (_e, workspaceId: string, ports: ServingPort[]) => {
       broadcastPortsChanged(workspaceId, ports);
     });
+    ipcMain.handle('__test:githubAsk', (_e, workspaceId: string, params: Record<string, unknown>) =>
+      getAccessRequests().ask(workspaceId, params)
+    );
     ipcMain.handle('__test:setDockerDown', (_e, downFlag: boolean) => {
       e2eDockerDown = downFlag === true;
       invalidateWorkspaceList();

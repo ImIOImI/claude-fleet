@@ -2,10 +2,11 @@
 // workspace, repo and level, and when it was issued and revoked. Never a token.
 
 import type { TokenBrokerLogEntry } from './tokenBroker.js';
+import type { AccessAuditEntry } from './accessRequests.js';
 
 export interface GithubAuditRow {
   source: 'main';
-  type: 'github-token';
+  type: 'github-token' | 'github-access';
   level: 'warn' | 'info';
   message: string;
   workspaceId: string;
@@ -34,6 +35,33 @@ export function auditRow(e: TokenBrokerLogEntry): GithubAuditRow {
     type: 'github-token',
     level: warn ? 'warn' : 'info',
     message: `github token for ${e.repo}${e.login ? ` as ${e.login}` : ''}: ${e.outcome}${e.code ? ` (${e.code})` : ''}${e.cause ? ` [${e.cause}]` : ''}`,
+    workspaceId: e.workspaceId,
+    extra: Object.fromEntries(Object.entries(fields).filter((x): x is [string, string] => x[1] !== undefined))
+  };
+}
+
+/** The errors-table row for one access request, approval, denial, timeout, grant expiry or revoke. */
+export function accessAuditRow(e: AccessAuditEntry): GithubAuditRow {
+  const fields: Record<string, string | undefined> = {
+    repo: e.repo,
+    outcome: e.outcome,
+    level: e.level,
+    duration: e.duration,
+    pattern: e.pattern,
+    toggles: e.toggles,
+    visibility: e.visibility,
+    op: e.op,
+    reason: e.reason,
+    login: e.login,
+    expiresAt: iso(e.expiresAt),
+    by: e.by,
+    code: e.code
+  };
+  return {
+    source: 'main',
+    type: 'github-access',
+    level: e.outcome === 'refused' || e.outcome === 'denied' ? 'warn' : 'info',
+    message: `github access ${e.outcome} for ${e.repo}${e.pattern && e.pattern !== e.repo ? ` (${e.pattern})` : ''}${e.duration ? ` for ${e.duration}` : ''}${e.login ? ` by ${e.login}` : ''}`,
     workspaceId: e.workspaceId,
     extra: Object.fromEntries(Object.entries(fields).filter((x): x is [string, string] => x[1] !== undefined))
   };

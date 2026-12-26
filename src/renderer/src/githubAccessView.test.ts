@@ -1,71 +1,126 @@
 import { describe, expect, it } from 'vitest';
 import {
   accessFrom,
-  addRepo,
+  addRule,
   actingAsLine,
+  allowLabel,
+  checkedLine,
   clientIdKindNotice,
   clientSecretDraftError,
   clientSecretLine,
+  coverCounts,
+  coverParts,
+  coverTotal,
+  EMPTY_DRAFT,
+  expiresLabel,
   formGithubAccess,
   hasGithubAccess,
   lastUsedLine,
   levelLabel,
-  normalizeRepo,
+  normalizePattern,
   outstandingLine,
+  patternError,
   railAccess,
   readinessBlock,
-  removeRepo,
-  repoError,
+  removeRule,
+  rulesError,
   sameAccess,
-  tokensLine
+  scopeLabel,
+  timeoutLine,
+  tokensLine,
+  updateRule
 } from './githubAccessView';
+import type { GithubRule } from '../../preload/githubTokenTypes';
 
 const M = 60_000;
+const rule = (pattern: string, o: Partial<GithubRule> = {}): GithubRule => ({ pattern, public: true, private: true, level: 'write', expiresAt: null, ...o });
 
-describe('repository list', () => {
-  it('normalizes typed text, URLs and .git paths to lowercase owner/repo', () => {
-    expect(normalizeRepo(' Octo-Org/API ')).toBe('octo-org/api');
-    expect(normalizeRepo('https://github.com/octo/api.git')).toBe('octo/api');
-    expect(normalizeRepo('github.com/octo/api/')).toBe('octo/api');
-    expect(normalizeRepo('git@github.com:octo/api.git')).toBe('octo/api');
-    expect(normalizeRepo('octo')).toBeNull();
-    expect(normalizeRepo('octo/api/extra')).toBeNull();
+describe('rules table', () => {
+  it('normalizes typed text, URLs and wildcards to lowercase patterns', () => {
+    expect(normalizePattern(' Octo-Org/API ')).toBe('octo-org/api');
+    expect(normalizePattern('https://github.com/octo/api.git')).toBe('octo/api');
+    expect(normalizePattern('github.com/octo/api/')).toBe('octo/api');
+    expect(normalizePattern('git@github.com:octo/api.git')).toBe('octo/api');
+    expect(normalizePattern('SumerSports/*')).toBe('sumersports/*');
+    expect(normalizePattern('octo/infra-*')).toBe('octo/infra-*');
+    expect(normalizePattern('octo')).toBeNull();
+    expect(normalizePattern('*/api')).toBeNull();
   });
 
-  it('refuses empty, wildcards, bad names, duplicates and the 101st repo', () => {
-    expect(repoError('', [])).toMatch(/owner\/repo/);
-    expect(repoError('octo/*', [])).toMatch(/Wildcards/);
-    expect(repoError('-octo/api', [])).toMatch(/owner\/repo/);
-    expect(repoError('octo/..', [])).toMatch(/owner\/repo/);
-    expect(repoError('Octo/API', ['octo/api'])).toBe('octo/api is already in the list.');
-    const full = Array.from({ length: 100 }, (_, i) => `o/r${i}`);
-    expect(repoError('o/new', full)).toMatch(/At most 100/);
-    expect(repoError('o/new', full.slice(1))).toBeNull();
+  it('refuses empty, bad patterns, a duplicate permanent pattern and the 101st rule', () => {
+    expect(patternError('', [])).toMatch(/owner\/repo/);
+    expect(patternError('oc*/api', [])).toMatch(/never in the owner/);
+    expect(patternError('octo/a*b', [])).toMatch(/only at the end/);
+    expect(patternError('Octo/API', [rule('octo/api')])).toBe('octo/api already has a rule.');
+    expect(patternError('octo/api', [rule('octo/api', { expiresAt: 5, id: 'g' })])).toBeNull();
+    const full = Array.from({ length: 100 }, (_, i) => rule(`o/r${i}`));
+    expect(patternError('o/new', full)).toMatch(/At most 100/);
   });
 
-  it('adds normalized, keeps the list on error, and removes', () => {
-    expect(addRepo(['a/b'], 'C/D.git')).toEqual({ list: ['a/b', 'c/d'], error: null });
-    const bad = addRepo(['a/b'], 'nope');
-    expect(bad.list).toEqual(['a/b']);
-    expect(bad.error).not.toBeNull();
-    expect(removeRepo(['a/b', 'c/d'], 'a/b')).toEqual(['c/d']);
+  it('adds with toggles and level, refuses both toggles off, updates and removes', () => {
+    expect(addRule([rule('a/b')], { pattern: 'C/*', public: true, private: false, level: 'read' })).toEqual({
+      rules: [rule('a/b'), rule('c/*', { private: false, level: 'read' })],
+      error: null
+    });
+    expect(addRule([], { ...EMPTY_DRAFT, pattern: 'c/d', public: false, private: false }).error).toBe('Turn on Public or Private.');
+    expect(updateRule([rule('a/b'), rule('c/d')], 1, { private: false, level: 'read' })).toEqual([rule('a/b'), rule('c/d', { private: false, level: 'read' })]);
+    expect(removeRule([rule('a/b'), rule('c/d')], 0)).toEqual([rule('c/d')]);
+  });
+
+  it('blocks Save on a rule with both toggles off', () => {
+    expect(rulesError([rule('a/*')])).toBeNull();
+    expect(rulesError([rule('a/*'), rule('b/*', { public: false, private: false })])).toBe('Turn on Public or Private for b/*, or remove the rule.');
+  });
+
+  it('labels expiry and coverage', () => {
+    const now = 1_000_000;
+    expect(expiresLabel(rule('a/b'), now)).toBe('always');
+    expect(expiresLabel(rule('a/b', { expiresAt: now + 41 * M - 1 }), now)).toBe('41m left');
+    expect(expiresLabel(rule('a/b', { expiresAt: now + 125 * M }), now)).toBe('2h 5m left');
+    expect(expiresLabel(rule('a/b', { expiresAt: now + 26 * 60 * M }), now)).toBe('1d 2h left');
+    const c = coverCounts([{ visibility: 'public' }, { visibility: 'private' }, { visibility: 'private' }, { visibility: 'internal' }]);
+    expect(c).toEqual({ total: 4, public: 1, private: 2, internal: 1 });
+    expect(coverParts(c, { public: true, private: false })).toEqual([
+      { label: '1 public', off: false },
+      { label: '2 private', off: true },
+      { label: '1 internal', off: true }
+    ]);
+    expect(coverParts(coverCounts([{ visibility: 'public' }]), { public: true, private: true })).toEqual([{ label: '1 public', off: false }]);
+    expect(coverTotal(c, false)).toBe('4');
+    expect(coverTotal({ ...c, total: 1000 }, true)).toBe('1000+');
+    expect(checkedLine(now - 2 * M, now)).toBe('Checked 2 min ago · refreshes every 10 min');
+    expect(checkedLine(now, now)).toBe('Checked just now · refreshes every 10 min');
+  });
+});
+
+describe('access request popup', () => {
+  it('labels the countdown, the Allow button and the owner scope', () => {
+    expect(timeoutLine(271_000, 0)).toBe('The command times out in 4:31');
+    expect(timeoutLine(0, 5)).toBe('The command times out in 0:00');
+    expect(allowLabel('1h')).toBe('Allow for 1 hour');
+    expect(allowLabel('forever')).toBe('Allow forever');
+    expect(scopeLabel({ public: true, private: true }, 'SumerSports')).toBe('every SumerSports repo you can access');
+    expect(scopeLabel({ public: false, private: true }, 'ImIOImI')).toBe('private and internal ImIOImI repos only');
   });
 });
 
 describe('form diffing', () => {
-  const a = { repositories: ['o/a'], level: 'write' as const };
+  const a = { rules: [rule('o/a')] };
 
-  it('no repositories means no access', () => {
-    expect(accessFrom([], 'read')).toBeNull();
-    expect(accessFrom(['o/a'], 'write')).toEqual(a);
+  it('saves permanent rules and the policy only; none with Ask me means no access', () => {
+    expect(accessFrom([], 'ask')).toBeNull();
+    expect(accessFrom([], 'deny')).toEqual({ rules: [], requests: 'deny' });
+    expect(accessFrom([rule('t/x', { expiresAt: 5, id: 'g' }), rule('o/a', { login: 'x' } as Partial<GithubRule>)], 'ask')).toEqual(a);
   });
 
-  it('compares repositories in order and the level', () => {
+  it('compares permanent rules in order, toggles, levels and the policy', () => {
     expect(sameAccess(null, undefined)).toBe(true);
     expect(sameAccess(a, null)).toBe(false);
-    expect(sameAccess(a, { ...a })).toBe(true);
-    expect(sameAccess(a, { ...a, level: 'read' })).toBe(false);
-    expect(sameAccess(a, { ...a, repositories: ['o/a', 'o/b'] })).toBe(false);
+    expect(sameAccess(a, { rules: [rule('t/x', { expiresAt: 5 }), rule('o/a')] })).toBe(true);
+    expect(sameAccess(a, { rules: [rule('o/a', { level: 'read' })] })).toBe(false);
+    expect(sameAccess(a, { rules: [rule('o/a', { private: false })] })).toBe(false);
+    expect(sameAccess(a, { ...a, requests: 'deny' })).toBe(false);
+    expect(sameAccess(a, { ...a, requests: 'ask' })).toBe(true);
   });
 
   it('create sends only set access; edit sends only a change (null clears)', () => {
@@ -74,12 +129,11 @@ describe('form diffing', () => {
     expect(formGithubAccess('edit', a, { ...a })).toBeUndefined();
     expect(formGithubAccess('edit', a, null)).toBeNull();
     expect(formGithubAccess('edit', null, a)).toEqual(a);
-    expect(formGithubAccess('edit', a, { ...a, level: 'write-prs' })).toEqual({ ...a, level: 'write-prs' });
   });
 });
 
 describe('rail', () => {
-  const view = { repositories: ['o/a'], level: 'read' as const, issuedLastHour: 2, lastUsedAt: null, outstanding: 0 };
+  const view = { rules: [rule('o/a', { level: 'read' })], requests: 'ask' as const, issuedLastHour: 2, lastUsedAt: null, outstanding: 0 };
 
   it('shows rows only once loaded for this workspace', () => {
     expect(railAccess(null, 'w1')).toBeNull();
@@ -87,16 +141,17 @@ describe('rail', () => {
     expect(railAccess({ workspaceId: 'w1', view }, 'w1')).toBe(view);
   });
 
-  it('is visible for containers with ≥1 repository', () => {
-    expect(hasGithubAccess({ kind: 'container', githubAccess: { repositories: ['o/a'], level: 'read' } })).toBe(true);
-    expect(hasGithubAccess({ kind: 'container', githubAccess: { repositories: [], level: 'read' } })).toBe(false);
+  it('is visible for containers with ≥1 live rule', () => {
+    expect(hasGithubAccess({ kind: 'container', githubAccess: { rules: [rule('o/a')] } }, 0)).toBe(true);
+    expect(hasGithubAccess({ kind: 'container', githubAccess: { rules: [rule('o/a', { expiresAt: 5, id: 'g' })] } }, 5)).toBe(false);
+    expect(hasGithubAccess({ kind: 'container', githubAccess: { rules: [], requests: 'deny' } }, 0)).toBe(false);
     expect(hasGithubAccess({ kind: 'container' })).toBe(false);
-    expect(hasGithubAccess({ kind: 'local', githubAccess: { repositories: ['o/a'], level: 'read' } })).toBe(false);
+    expect(hasGithubAccess({ kind: 'local', githubAccess: { rules: [rule('o/a')] } })).toBe(false);
     expect(hasGithubAccess(null)).toBe(false);
   });
 
   it('labels', () => {
-    expect(levelLabel('write-prs')).toBe('Write + PRs & issues');
+    expect(levelLabel('write-prs')).toBe('Write + PRs');
     expect(tokensLine(1)).toBe('1 token in the last hour');
     expect(tokensLine(0)).toBe('0 tokens in the last hour');
     const now = 10 * 24 * 60 * M;
