@@ -2765,6 +2765,9 @@ claude-fleet/
 
 These are decided in spirit but not yet implemented. When you implement one, move it out of this section and into the relevant body section above.
 
+### Workspace network gateway (D245–D262)
+Design: `docs/superpowers/specs/2026-12-26-workspace-network-gateway-design.md`. Every container workspace and every container it launches sits on internal Docker networks only; one shared app-managed gateway (Envoy + the Rust `fleet-gatekeeper` sidecar) is the only way out. Identity is the network a connection arrives on. Policy per workspace, separately for the workspace and its launched containers: Internet Allow/Ask/Deny, your computer and local network Ask/Deny, claude-fleet endpoints always, other workspaces never; on-demand requests share the GitHub access-request popup, grants and audit. Policy and grant changes never restart a container. Launched containers can't reach the workspace (gateway forwards workspace → service only). Windows broker reaches the host through the gateway (TLS + SNI on one published port).
+
 ### Workspace Docker, shell and browser (D219–D236)
 Design: `docs/superpowers/specs/2026-12-24-workspace-docker-shell-browser-design.md`. Container workspaces only. No privileged container anywhere (D219); the host socket stays unmounted.
 - **BuildKit for workspaces:** builds are classic-only (`/grpc`, `/session` refused, `DOCKER_BUILDKIT=0`). Allowing BuildKit needs the proxy to parse the gRPC `Solve` stream: refuse `network.host` / `security.insecure` entitlements, check exporter image names against the same write-target rules, and record built ids. The classic builder is deprecated upstream, so this is needed before the daemon drops it.
