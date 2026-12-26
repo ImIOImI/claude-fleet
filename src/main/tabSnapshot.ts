@@ -49,6 +49,8 @@ export function getTabReport(): TabReportPayload {
 export interface TabLookups {
   workspaceName(id: string): Promise<string | undefined>;
   tabNames(id: string): Promise<Map<string, string>>;
+  /** The tab is popped out into its own window. */
+  inWindow(tabId: string): boolean;
   session(id: string): Promise<{
     userSetName: string | null;
     aiTitle: string | null;
@@ -66,6 +68,7 @@ export interface ListedTab {
   status: TabStatus;
   active: boolean;
   current: boolean;
+  inWindow: boolean;
   lastActiveAt: number | null;
   lastActiveAt_iso: string | null;
 }
@@ -94,6 +97,7 @@ export async function listTabs(
         reported.map(async (t, i): Promise<ListedTab> => {
           const s = t.claudeSessionId ? await look.session(t.claudeSessionId) : null;
           const tabName = names.get(t.tabId) ?? null;
+          const inWindow = look.inWindow(t.tabId);
           const lastActiveAt = s?.lastActiveAt ?? null;
           return {
             position: i + 1,
@@ -103,7 +107,8 @@ export async function listTabs(
             tabName,
             status: t.status,
             active: t.active,
-            current: selected && t.active,
+            current: selected && t.active && !inWindow,
+            inWindow,
             lastActiveAt,
             lastActiveAt_iso: lastActiveAt === null ? null : new Date(lastActiveAt).toISOString()
           };

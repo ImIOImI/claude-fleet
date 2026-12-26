@@ -27,6 +27,8 @@ export function registerBrowserIpc(service: BrowserService, deps: BrowserIpcDeps
   ipcMain.handle('browser:forward', (_e, tabId: string) => service.forward(tabId));
   ipcMain.handle('browser:reload', (_e, tabId: string) => service.reload(tabId));
   ipcMain.handle('browser:devtools', (_e, tabId: string) => service.devtools(tabId));
-  ipcMain.handle('browser:setBounds', (_e, tabId: string, rect: unknown) => service.setBounds(tabId, bounds(rect)));
-  ipcMain.handle('browser:close', (_e, tabId: string) => service.close(tabId));
+  ipcMain.handle('browser:setBounds', (e, tabId: string, rect: unknown) =>
+    service.setBounds(tabId, bounds(rect), BrowserWindow.fromWebContents(e.sender))
+  );
+  ipcMain.handle('browser:close', (e, tabId: string) => service.close(tabId, BrowserWindow.fromWebContents(e.sender)));
 }

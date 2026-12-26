@@ -1084,7 +1084,8 @@ export const TOOLS: Tool[] = [
     description:
       "Open terminal tabs per workspace, as the user sees them in the side rail's Open group: " +
       '{ workspaceId, workspaceName, selected, tabs: [{ position, tabId, claudeSessionId, title, tabName, ' +
-      'status (waiting|busy|idle), active, current, lastActiveAt, lastActiveAt_iso }] } in tab-strip order. ' +
+      'status (waiting|busy|idle), active, current, inWindow, lastActiveAt, lastActiveAt_iso }] } in tab-strip order; ' +
+      'inWindow is true for a tab popped out into its own window. ' +
       'Your own workspace plus any you hold read on; optional workspace_id narrows to one. ' +
       'When telling the user about a tab, call it by `title` (add "tab <position>" only if titles collide), ' +
       'never by id unless asked. Your own tab is the one whose tabId equals $CLAUDE_FLEET_BROKER_SESSION_ID.',

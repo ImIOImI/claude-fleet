@@ -21,6 +21,8 @@ interface Props {
   waitingSessionIds?: Set<string>;
   /** Claude session UUID → open tab address; used by SessionsPane to group/jump. */
   openSessions?: Map<string, OpenTabRef>;
+  /** Open sessions whose tab is in a pop-out window → that window's id. */
+  sessionWindows?: Map<string, number>;
   /** Workspace id → live broker ids in tab-strip order; orders the Open group. */
   /** Claude session UUID of the active tab in the selected workspace. */
   currentSessionId?: string | null;
@@ -71,6 +73,7 @@ export function LeftRail({
   busySessionIds,
   waitingSessionIds,
   openSessions,
+  sessionWindows,
   currentSessionId,
   showSessionCost,
   maxSessions,
@@ -148,6 +151,7 @@ export function LeftRail({
             busySessionIds={busySessionIds}
             waitingSessionIds={waitingSessionIds}
             openSessions={openSessions}
+            sessionWindows={sessionWindows}
             currentSessionId={currentSessionId}
             showSessionCost={showSessionCost}
             maxSessions={maxSessions}

@@ -18,6 +18,7 @@ const report = {
 const look: TabLookups = {
   workspaceName: async (id) => ({ w1: 'Fleet', w2: 'Other' } as Record<string, string>)[id],
   tabNames: async () => new Map([['b1', 'main'], ['b2', 'session 2'], ['b9', 'main']]),
+  inWindow: () => false,
   session: async (id) =>
     id === 'c1'
       ? { userSetName: null, aiTitle: 'Session check', firstUserMessage: 'hi', lastActiveAt: 0 }
@@ -38,10 +39,19 @@ describe('listTabs', () => {
       status: 'busy',
       active: false,
       current: false,
+      inWindow: false,
       lastActiveAt: 0,
       lastActiveAt_iso: '1970-01-01T00:00:00.000Z'
     });
     expect(w1.tabs[1]).toMatchObject({ position: 2, title: 'session 2', active: true, current: true, lastActiveAt_iso: null });
+  });
+
+  it('marks popped-out tabs, which are never current in the main window', async () => {
+    const [w1] = await listTabs(report, new Set(['w1']), undefined, { ...look, inWindow: (id) => id === 'b2' });
+    expect(w1.tabs.map((t) => [t.tabId, t.inWindow, t.current])).toEqual([
+      ['b1', false, false],
+      ['b2', true, false]
+    ]);
   });
 
   it('scopes to the allowed set', async () => {

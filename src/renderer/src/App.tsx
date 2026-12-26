@@ -69,6 +69,8 @@ import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
 import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
+import { windowOfTabs, type WindowsState } from '../../preload/windowTypes';
+import { initialWindowsState, poppedOutCounts } from './popoutWindows';
 
 /** Outcome of the stale-env start prompt; 'cancelled' = superseded by a newer prompt. */
 type StartOutcome = 'start' | 'recreated' | 'cancelled' | 'failed';
@@ -502,6 +504,31 @@ export function App() {
   const [openSessions, setOpenSessions] = useState<Map<string, OpenTabRef>>(new Map());
   const openSessionsRef = useRef(openSessions);
   useEffect(() => { openSessionsRef.current = openSessions; }, [openSessions]);
+  // Pop-out windows (D235): known before the first render, so no pane mounts a tab another window holds.
+  const [windowsState, setWindowsState] = useState<WindowsState | null>(() => initialWindowsState());
+  const windowsStateRef = useRef(windowsState);
+  windowsStateRef.current = windowsState;
+  useEffect(() => {
+    if (!window.api?.windows) return;
+    let live = true;
+    void window.api.windows.list().then((s) => live && setWindowsState(s), () => undefined);
+    const off = window.api.windows.onChanged(setWindowsState);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  const inWindowCounts = useMemo(() => poppedOutCounts(windowsState), [windowsState]);
+  const tabWindows = useMemo(() => windowOfTabs(windowsState), [windowsState]);
+  /** Claude session ids whose open tab is in a pop-out window → that window. */
+  const sessionWindows = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const [claudeId, ref] of openSessions) {
+      const id = tabWindows.get(ref.brokerSessionId);
+      if (id !== undefined) out.set(claudeId, id);
+    }
+    return out;
+  }, [openSessions, tabWindows]);
   const [busySessionIds, setBusySessionIds] = useState<Set<string>>(new Set());
   // Session summary drawer (#647). `drawerView` is what it shows now, which can
   // differ from the request after navigating from search into a session.
@@ -667,6 +694,11 @@ export function App() {
         // Already open as a live tab somewhere? Jump to it instead of
         // spawning a duplicate `claude --resume` tab.
         const openTab = openSessionsRef.current.get(item.id);
+        const popped = openTab ? windowOfTabs(windowsStateRef.current).get(openTab.brokerSessionId) : undefined;
+        if (popped !== undefined) {
+          await window.api.windows.focus(popped);
+          return;
+        }
         if (openTab) {
           setSelectedId(openTab.workspaceId);
           setActivateRequest({ ...openTab, token: ++activateTokenRef.current });
@@ -1764,6 +1796,7 @@ export function App() {
         workspaces={roleWsId ? workspaces.filter((w) => w.id !== roleWsId) : workspaces}
         summaries={summaries}
         busyByWorkspace={effectiveBusyByWorkspace}
+        inWindowCounts={inWindowCounts}
         selectedId={inboxOpen ? null : selectedId}
         backendReady={backendReady}
         mockMode={mockMode}
@@ -1829,6 +1862,7 @@ export function App() {
           busySessionIds={effectiveBusySessionIds}
           waitingSessionIds={waitingSessionIds}
           openSessions={openSessions}
+          sessionWindows={sessionWindows}
           currentSessionId={currentSessionId}
           collapsed={leftCollapsed}
           onToggleCollapse={toggleLeftCollapsed}
@@ -2002,6 +2036,8 @@ export function App() {
                   onRefreshUnresolved={handleRefreshUnresolved}
                   waitingSessionIds={waitingSessionIds}
                   busySessionIds={effectiveBusySessionIds}
+                  windows={windowsState}
+                  onWindowError={(m) => pushToast(m, 'Window', 10_000, 'error')}
                 />
               ))}
           </div>

@@ -2,6 +2,7 @@
 // overlay, the macOS/Linux badge, attention on new urgent items, and the
 // keep-running-in-tray window behaviour. The rules are in presenceCore.ts.
 import { app, BrowserWindow, Menu, nativeImage, Tray, type NativeImage } from 'electron';
+import { windowManager } from '../windows.js';
 import { join } from 'node:path';
 import type { InboxStore } from './inboxDb.js';
 import type { NotifyService } from './notifyService.js';
@@ -36,7 +37,7 @@ function trayImage(name16: string, name32: string): NativeImage {
 }
 
 function mainWindow(): BrowserWindow | null {
-  return BrowserWindow.getAllWindows()[0] ?? null;
+  return windowManager.mainWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
 }
 
 function showWindow(): BrowserWindow | null {

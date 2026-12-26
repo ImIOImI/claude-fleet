@@ -11,6 +11,8 @@ export type {
   Automation, AutomationDef, ParamDef, ParamType, ParamValue, RunRow, RunStatus, StepRunRow, TriggerDef, StepDef,
   Proposal, ProposalItem, ProposalKind, ProposalStatus, ItemDecision, LoadoutAutomationPreview, ScriptStepDef, PromptStepDef, HostShell, ScriptShell
 } from './inboxTypes';
+import type { ScreenPoint, TabRef, WindowRect, WindowsState } from './windowTypes';
+export type { PopoutWindowInfo, ScreenPoint, TabRef, WindowRect, WindowsState } from './windowTypes';
 import type { AccountStatus, IdentityChange, SignInStart, SignInPoll } from './identityTypes';
 import type { GithubClientIdSetting } from './githubClientId';
 import type {
@@ -582,6 +584,12 @@ const api = {
       ipcRenderer.invoke('sessions:read', workspaceId),
     write: (workspaceId: string, inventory: SessionInventory): Promise<void> =>
       ipcRenderer.invoke('sessions:write', workspaceId, inventory),
+    /** Another window wrote a workspace's inventory (pop-out windows share it). */
+    onChanged: (cb: (workspaceId: string, inventory: SessionInventory) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, workspaceId: string, inventory: SessionInventory): void => cb(workspaceId, inventory);
+      ipcRenderer.on('sessions:changed', handler);
+      return () => ipcRenderer.removeListener('sessions:changed', handler);
+    },
     /** A new shell tab id for a container workspace; rejects for other kinds or a runner image without shell support. */
     createShell: (workspaceId: string): Promise<{ id: string }> =>
       ipcRenderer.invoke('sessions:createShell', workspaceId),
@@ -1322,6 +1330,25 @@ const api = {
       ): void => cb(payload.statuses);
       ipcRenderer.on(channel, handler);
       return () => ipcRenderer.removeListener(channel, handler);
+    }
+  },
+  /** Pop-out windows (D234, D235): main owns which window shows each tab. */
+  windows: {
+    /** No `at`: open the tab in a new window. With `at` (a drag release): main hit-tests every window's tab strip. */
+    popOut: (tab: TabRef, at?: ScreenPoint): Promise<void> => ipcRenderer.invoke('windows:popOut', tab, at),
+    returnTab: (tab: TabRef): Promise<void> => ipcRenderer.invoke('windows:returnTab', tab),
+    /** `windowId`: a popout of the same workspace, its own included, or the main window. */
+    moveTab: (tab: TabRef, windowId: number): Promise<void> => ipcRenderer.invoke('windows:moveTab', tab, windowId),
+    focus: (windowId: number): Promise<void> => ipcRenderer.invoke('windows:focus', windowId),
+    list: (): Promise<WindowsState> => ipcRenderer.invoke('windows:list'),
+    /** Synchronous placement snapshot for a renderer's first render. */
+    initial: (): WindowsState => ipcRenderer.sendSync('windows:initial'),
+    /** Fire-and-forget: this window's tab-strip rect in CSS px, for drop hit-testing; null when none is showing. */
+    reportStrip: (rect: WindowRect | null): void => ipcRenderer.send('windows:reportStrip', rect),
+    onChanged: (cb: (state: WindowsState) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, state: WindowsState): void => cb(state);
+      ipcRenderer.on('windows:changed', handler);
+      return () => ipcRenderer.removeListener('windows:changed', handler);
     }
   },
   tabs: {

@@ -208,7 +208,7 @@ test('Session tab menu: Refresh is disabled for an ended session', async () => {
   }
 });
 
-test('Shell tabs: the + caret opens a mock shell tab with a $ glyph; ✕ closes it', async () => {
+test('Shell tabs: the + caret opens a mock shell tab with a $ glyph; ⋮ → Close shell closes it', async () => {
   const { app, window } = await launch({ CLAUDE_FLEET_MOCK: '1' });
   try {
     await window.locator('.ws-chip', { hasText: 'mock-alpha' }).click();
@@ -238,7 +238,9 @@ test('Shell tabs: the + caret opens a mock shell tab with a $ glyph; ✕ closes 
       )
       .toEqual([null, 'shell']);
 
-    await shellTab.getByRole('button', { name: /Close/ }).click();
+    await shellTab.getByRole('button', { name: /Actions for/ }).click();
+    await expect(window.getByRole('menuitem', { name: 'Open in new window' })).toBeVisible();
+    await window.getByRole('menuitem', { name: 'Close shell' }).click();
     await expect(tabs).toHaveCount(1);
     await expect(tabs.nth(0)).toHaveClass(/active/);
   } finally {
@@ -293,7 +295,8 @@ test('Browser tabs: the + caret opens a browser tab that loads the mock page and
         ['browser', 'http://localhost:3000/roster']
       ]);
 
-    await browserTab.getByRole('button', { name: /Close/ }).click();
+    await browserTab.getByRole('button', { name: /Actions for/ }).click();
+    await window.getByRole('menuitem', { name: 'Close browser tab' }).click();
     await expect(tabs).toHaveCount(1);
   } finally {
     await app.close();

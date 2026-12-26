@@ -4451,6 +4451,73 @@ button.vault-chip.on { color: var(--ok); border-color: var(--c2-soft); backgroun
 .gh-outstanding { color: var(--ink-1); }
 .gh-settings-link { align-self: flex-start; }
 
+/* ----- pop-out windows (D234) ------------------------------------------- */
+.popout-app {
+  display: grid;
+  grid-template-rows: 3px 1fr;
+  height: 100vh;
+  background: var(--bg);
+}
+.popout-band { background: var(--hue, var(--rule)); }
+.popout-main { min-height: 0; }
+.popout-stopped { display: grid; place-items: center; height: 100%; }
+.popout-notice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  max-width: 420px;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--rule);
+  background: var(--bg-2);
+  color: var(--ink-1);
+  font-size: 12px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.session-back-to-main {
+  align-self: center;
+  height: 24px;
+  margin: 0 8px;
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session-back-to-main:hover:not(:disabled) { color: var(--ink); border-color: var(--rule-strong); }
+.session-back-to-main:disabled { opacity: 0.4; cursor: default; }
+.popout-drop-hint {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  transform: translate(-50%, -50%);
+  padding: 28px 40px;
+  border: 1.5px dashed color-mix(in oklab, var(--hue, var(--ink-2)) 70%, transparent);
+  border-radius: var(--r-lg);
+  background: color-mix(in oklab, var(--hue, var(--ink-2)) 8%, var(--bg));
+  color: var(--ink-1);
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 5;
+}
+.popout-all-away {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.session-row-window { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-1); font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; }
+.popout-all-away .btn { display: inline-flex; align-items: center; gap: 6px; }
 /* ----- GitHub access rules table + access-request popup ------------------ */
 .gh-rules-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--r-md); }
 table.gh-rules { border-collapse: collapse; width: 100%; min-width: 600px; font-size: 12px; }

@@ -14,7 +14,7 @@
 // context is lost; PR2's in-container broker is what preserves that.
 
 import { EndpointServerControl } from './EndpointServerControl';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteBlockKind, RemoteDrain, RemoteLiveSession, RemoteTier } from '../../../preload';
 import { canEndSession, defaultTabOnTierChange, drainBanner, drainEnded, ipcErrorText, joinableSessions, joinLabel, mineIds, paneRules, refreshTriggerAllowed, raceTimeout, tierTitle } from '../remoteView';
@@ -35,7 +35,9 @@ import { isNewBrowserShortcut, newBrowserTabId, tabForUrl } from '../browserTabs
 import { browserTabLabel } from '../../../preload/browserTypes';
 import type { ServingPort } from '../../../preload';
 import { BrowserTab } from './BrowserTab';
-import { IconAuto, IconChapters, IconEject, IconPencil, IconRefresh, IconTrash } from './menuIcons';
+import { IconAuto, IconBackToMain, IconChapters, IconEject, IconNewWindow, IconPencil, IconRefresh, IconTrash } from './menuIcons';
+import { windowOfTabs, type WindowsState } from '../../../preload/windowTypes';
+import { isPopOutShortcut, tabDroppedOutside, tabIsHere } from '../popoutWindows';
 
 /** How long a remote tab menu waits for the host's session list. */
 const TAB_MENU_WAIT_MS = 1_000;
@@ -209,6 +211,11 @@ interface Props {
   /** This workspace's Serving ports, for the browser address dropdown. */
   servingPorts?: ServingPort[];
   workspaceName?: string;
+  /** Tab placement across windows (D235); null mounts no tab. Omitted: every tab is here. */
+  windows?: WindowsState | null;
+  /** This pane is a pop-out window's: it shows only the tabs placed in that window. */
+  popout?: boolean;
+  onWindowError?: (message: string) => void;
 }
 
 function contextBarPct(summary: WorkspaceObservabilitySummary | null): number {
@@ -297,7 +304,10 @@ export function TerminalPane({
   onBrowserRequestConsumed,
   onBrowserError,
   servingPorts = NO_PORTS,
-  workspaceName = ''
+  workspaceName = '',
+  windows,
+  popout = false,
+  onWindowError
 }: Props) {
   // Transient `[committee]` toast (#123): show the injected message briefly so a
   // human watching this expert knows why text just appeared, then auto-dismiss.
@@ -315,6 +325,10 @@ export function TerminalPane({
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string>('');
   const [nextNum, setNextNum] = useState(2);
+  const placed = useMemo(() => windowOfTabs(windows ?? null), [windows]);
+  const localSessions = sessions.filter((s) => tabIsHere(s.id, windows, popout, placed));
+  const effActiveId = localSessions.some((s) => s.id === activeId) ? activeId : localSessions[0]?.id ?? '';
+  const localKey = localSessions.map((s) => s.id).join(',');
   // Tab status: ids in this set have had their PTY exit (user `/exit`,
   // claude crash, attach failure). The session-ended overlay in
   // TerminalSession lets the user "Start new session" — when they do,
@@ -350,6 +364,12 @@ export function TerminalPane({
     onBusyIdsChange?.(workspaceId, [...set]);
     setBusyIds(new Set(set));
   };
+
+  // A tab that moved to another window stops reporting here; don't leave it busy.
+  useEffect(() => {
+    const here = new Set(localKey.split(','));
+    for (const id of [...busyIdsRef.current]) if (!here.has(id)) handleActivity(id, false);
+  }, [localKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleLifecycle = (sessionId: string, status: 'live' | 'ended') => {
     setEndedIds((prev) => {
@@ -401,6 +421,7 @@ export function TerminalPane({
           activeId: main.id
         });
       } else {
+        persistedActiveRef.current = inv.activeId;
         setSessions(inv.sessions);
         setActiveId(inv.activeId ?? inv.sessions[0].id);
         setNextNum(inv.nextNum);
@@ -417,37 +438,112 @@ export function TerminalPane({
   // user loses a tab list change on the next quit, which is recoverable
   // by recreating the tab.
   const skipFirstPersist = useRef(true);
+  // Windows showing the same workspace share sessions.json; each keeps its own
+  // active tab, and only the main window's is persisted.
+  const persistedActiveRef = useRef<string | undefined>(undefined);
+  const remoteInventoryRef = useRef<string | null>(null);
   useEffect(() => {
     if (!loaded) return;
     if (skipFirstPersist.current) {
       skipFirstPersist.current = false;
       return;
     }
+    if (!popout) persistedActiveRef.current = activeId || undefined;
+    const key = JSON.stringify([sessions, nextNum, persistedActiveRef.current ?? null]);
+    if (key === remoteInventoryRef.current) return;
+    remoteInventoryRef.current = null;
     void window.api.sessions
       .write(workspaceId, {
         version: 1,
         sessions,
         nextNum,
-        activeId: activeId || undefined
+        activeId: persistedActiveRef.current
       })
       .catch((err) => {
         // eslint-disable-next-line no-console
         console.warn('sessions.write failed:', err);
       });
-  }, [loaded, workspaceId, sessions, nextNum, activeId]);
+  }, [loaded, workspaceId, sessions, nextNum, activeId, popout]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    return window.api.sessions.onChanged((wid, inv) => {
+      if (wid !== workspaceId) return;
+      remoteInventoryRef.current = JSON.stringify([inv.sessions, inv.nextNum, inv.activeId ?? null]);
+      persistedActiveRef.current = inv.activeId;
+      setSessions(inv.sessions);
+      setNextNum(inv.nextNum);
+    });
+  }, [loaded, workspaceId]);
 
   // Bubble activeId up to App so the ObservabilityPane can target the
   // claude session this tab maps to. Fires on inventory-load
   // (initial activeId set), tab-click, addSession, and the close-last
   // auto-recreate path — every setActiveId call.
   useEffect(() => {
-    if (!activeId || !workspaceId) return;
+    if (!effActiveId || !workspaceId) return;
     // Shell and browser tabs never have a transcript: treat them as fresh so App shows no session numbers.
-    const noTranscript = sessionsRef.current.some((x) => x.id === activeId && !!x.kind);
-    onActiveTabChange?.(workspaceId, activeId, noTranscript || freshIdsRef.current.has(activeId));
-  }, [activeId, workspaceId, onActiveTabChange]);
+    const noTranscript = sessionsRef.current.some((x) => x.id === effActiveId && !!x.kind);
+    onActiveTabChange?.(workspaceId, effActiveId, noTranscript || freshIdsRef.current.has(effActiveId));
+  }, [effActiveId, workspaceId, onActiveTabChange]);
 
   const rules = paneRules(remoteTier, drain);
+  const selfWindowId = windows?.selfWindowId ?? null;
+  const canPopOut = windows !== undefined && !rules.remote;
+  const tabRef = (id: string): { workspaceId: string; tabId: string } => ({ workspaceId, tabId: id });
+  const windowError = (err: unknown): void => onWindowError?.(ipcErrorText(err));
+  /** A tab created in a pop-out window is placed there before it mounts anywhere. */
+  async function placeHere(id: string): Promise<void> {
+    if (popout && selfWindowId !== null) await window.api.windows.moveTab(tabRef(id), selfWindowId).catch(windowError);
+  }
+  function popOutTab(id: string, at?: { x: number; y: number }): void {
+    if (!canPopOut || !id) return;
+    void window.api.windows.popOut(tabRef(id), at).catch(windowError);
+  }
+  function returnTab(id: string): void {
+    if (!id) return;
+    void window.api.windows.returnTab(tabRef(id)).catch(windowError);
+  }
+  const effActiveIdRef = useRef(effActiveId);
+  effActiveIdRef.current = effActiveId;
+  const popOutRef = useRef(popOutTab);
+  popOutRef.current = popOutTab;
+  useEffect(() => {
+    if (!visible || !canPopOut) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (!isPopOutShortcut(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      popOutRef.current(effActiveIdRef.current);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [visible, canPopOut]);
+
+  // Main hit-tests drag releases against every window's strip (D235).
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!visible || !canPopOut || !el) return;
+    let last = '';
+    const report = (): void => {
+      const r = el.getBoundingClientRect();
+      const rect = { x: r.x, y: r.y, width: r.width, height: r.height };
+      const key = JSON.stringify(rect);
+      if (key === last) return;
+      last = key;
+      window.api.windows.reportStrip(rect);
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    window.addEventListener('resize', report);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', report);
+      window.api.windows.reportStrip(null);
+    };
+  }, [visible, canPopOut, loaded]);
   const [resumeToken, setResumeToken] = useState<number | null>(null);
   const prevDrainRef = useRef(drain);
   useEffect(() => {
@@ -527,11 +623,12 @@ export function TerminalPane({
     setNextNum((n) => n + 1);
   }
 
-  function addSession(): void {
+  async function addSession(): Promise<void> {
     if (!loaded || !rules.canNew) return;
     const id = uid();
     const name = `session ${nextNum}`;
     freshIdsRef.current.add(id);
+    await placeHere(id);
     setSessions((prev) => [...prev, { id, name, createdAt: Date.now() }]);
     setActiveId(id);
     setNextNum((n) => n + 1);
@@ -545,6 +642,7 @@ export function TerminalPane({
     try {
       const { id } = await window.api.sessions.createShell(workspaceId);
       freshIdsRef.current.add(id);
+      await placeHere(id);
       setSessions((prev) => [...prev, { id, name: SHELL_TAB_NAME, createdAt: Date.now(), kind: 'shell' }]);
       setActiveId(id);
     } catch (err) {
@@ -570,10 +668,11 @@ export function TerminalPane({
   const { menu: newMenu, toggle: toggleNewMenu, close: closeNewMenu } = usePortalMenu();
 
   const browseAllowed = canBrowse && rules.canNew && !rules.remote;
-  function addBrowser(url?: string): void {
+  async function addBrowser(url?: string): Promise<void> {
     if (!loaded || paused || !browseAllowed) return;
     const id = newBrowserTabId();
     freshIdsRef.current.add(id);
+    await placeHere(id);
     setSessions((prev) => [...prev, { id, name: url ? browserTabLabel(url) : 'new tab', createdAt: Date.now(), kind: 'browser', ...(url ? { url } : {}) }]);
     setActiveId(id);
   }
@@ -585,7 +684,7 @@ export function TerminalPane({
       if (!isNewBrowserShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      addBrowserRef.current();
+      void addBrowserRef.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -602,7 +701,7 @@ export function TerminalPane({
     }
     const existing = browserRequest.newTab ? undefined : tabForUrl(sessionsRef.current, browserRequest.url);
     if (existing) setActiveId(existing.id);
-    else addBrowserRef.current(browserRequest.url);
+    else void addBrowserRef.current(browserRequest.url);
   }, [loaded, browserRequest, onBrowserRequestConsumed, browseAllowed, onBrowserError]);
   const handleBrowserUrl = (id: string, url: string): void => {
     setSessions((prev) =>
@@ -726,6 +825,18 @@ export function TerminalPane({
     });
   }
 
+  // A release no strip accepted goes to main, which moves the tab or opens a window there.
+  function tabDragHandlers(id: string): Omit<ReturnType<typeof reorderDragHandlers>, 'onDragEnd'> & { onDragEnd: (e: ReactDragEvent) => void } {
+    const h = reorderDragHandlers({ id, dragId: dragSessionId, setDragId: setDragSessionId, onReorder: reorderSessions });
+    return {
+      ...h,
+      onDragEnd: (e: ReactDragEvent) => {
+        h.onDragEnd();
+        if (canPopOut && tabDroppedOutside(e)) popOutTab(id, { x: e.screenX, y: e.screenY });
+      }
+    };
+  }
+
   // Resume request from the Sessions list: open a new tab bound to the
   // claude session. The tab carries `resumeOf` so its first attach runs
   // `claude --resume <uuid>`. Marked fresh so the per-tab observability
@@ -780,13 +891,13 @@ export function TerminalPane({
     onReloadConsumed?.();
   }, [loaded, reloadRequest, onReloadConsumed, rules.remote]);
   useEffect(() => {
-    if (!pendingReload || !activeId) return;
-    if (sessions.find((s) => s.id === activeId)?.kind) return;
-    if (busyIds.has(activeId)) return; // claude is working — defer until idle
+    if (!pendingReload || !effActiveId) return;
+    if (sessions.find((s) => s.id === effActiveId)?.kind) return;
+    if (busyIds.has(effActiveId)) return; // claude is working — defer until idle
     setPendingReload(false);
-    setReloadTargets((prev) => ({ ...prev, [activeId]: ++reloadTokenRef.current }));
+    setReloadTargets((prev) => ({ ...prev, [effActiveId]: ++reloadTokenRef.current }));
     onReloadStarted?.();
-  }, [pendingReload, activeId, busyIds, onReloadStarted, sessions]);
+  }, [pendingReload, effActiveId, busyIds, onReloadStarted, sessions]);
 
   // Manual chip-menu Refresh: a per-session queue. requestRefresh enqueues a
   // session id and shows the toast at click time; this effect drains the queue
@@ -895,7 +1006,7 @@ export function TerminalPane({
 
   // The active tab's effective mirror setting (its override, else the
   // workspace default). Drives the tab-strip toggle.
-  const activeSession = sessions.find((s) => s.id === activeId);
+  const activeSession = sessions.find((s) => s.id === effActiveId);
   const activeMirror: MirrorSetting = activeSession?.mirror ?? mirrorDefault;
   const activeIsShell = !!activeSession?.kind;
 
@@ -994,8 +1105,8 @@ export function TerminalPane({
           </button>
         </div>
       )}
-      <div className="session-tab-strip" role="tablist" aria-label="Terminal sessions">
-        {sessions.map((s) => {
+      <div className="session-tab-strip" role="tablist" aria-label="Terminal sessions" ref={stripRef}>
+        {localSessions.map((s) => {
           const ended = endedIds.has(s.id);
           if (s.kind === 'browser') {
             const label = s.url ? browserTabLabel(s.url) : s.name;
@@ -1003,32 +1114,29 @@ export function TerminalPane({
               <div
                 key={s.id}
                 role="tab"
-                aria-selected={s.id === activeId}
-                className={`session-tab browser ${s.id === activeId ? 'active' : ''} ${dragSessionId === s.id ? 'dragging' : ''}`}
+                aria-selected={s.id === effActiveId}
+                className={`session-tab browser ${s.id === effActiveId ? 'active' : ''} ${dragSessionId === s.id ? 'dragging' : ''}`}
                 onClick={() => setActiveId(s.id)}
                 title={s.url ?? 'new tab'}
                 draggable
-                {...reorderDragHandlers({
-                  id: s.id,
-                  dragId: dragSessionId,
-                  setDragId: setDragSessionId,
-                  onReorder: reorderSessions
-                })}
+                {...tabDragHandlers(s.id)}
               >
                 <span className="session-tab-kind" aria-label="browser">
                   ◍
                 </span>
                 <span className="session-tab-name">{label}</span>
                 <button
-                  className="session-tab-close"
-                  aria-label={`Close ${label}`}
-                  title="Close browser tab"
+                  className="session-tab-menu-trigger"
+                  aria-label={`Actions for ${label}`}
+                  aria-haspopup="menu"
+                  aria-expanded={tabMenu?.id === s.id}
+                  title="Tab actions"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void closeSession(s.id);
+                    toggleTabMenu(e.currentTarget, s.id);
                   }}
                 >
-                  ✕
+                  ⋮
                 </button>
               </div>
             );
@@ -1039,33 +1147,30 @@ export function TerminalPane({
               <div
                 key={s.id}
                 role="tab"
-                aria-selected={s.id === activeId}
-                className={`session-tab shell ${s.id === activeId ? 'active' : ''} ${ended ? 'ended' : ''} ${
+                aria-selected={s.id === effActiveId}
+                className={`session-tab shell ${s.id === effActiveId ? 'active' : ''} ${ended ? 'ended' : ''} ${
                   dragSessionId === s.id ? 'dragging' : ''
                 }`}
                 onClick={() => setActiveId(s.id)}
                 draggable
-                {...reorderDragHandlers({
-                  id: s.id,
-                  dragId: dragSessionId,
-                  setDragId: setDragSessionId,
-                  onReorder: reorderSessions
-                })}
+                {...tabDragHandlers(s.id)}
               >
                 <span className="session-tab-kind" aria-label={ended ? 'shell exited' : 'shell'} title={ended ? 'shell exited' : 'shell'}>
                   $
                 </span>
                 <span className="session-tab-name">{label}</span>
                 <button
-                  className="session-tab-close"
-                  aria-label={`Close ${label}`}
-                  title="Close shell"
+                  className="session-tab-menu-trigger"
+                  aria-label={`Actions for ${label}`}
+                  aria-haspopup="menu"
+                  aria-expanded={tabMenu?.id === s.id}
+                  title="Tab actions"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void closeSession(s.id);
+                    toggleTabMenu(e.currentTarget, s.id);
                   }}
                 >
-                  ✕
+                  ⋮
                 </button>
               </div>
             );
@@ -1083,19 +1188,14 @@ export function TerminalPane({
             <div
               key={s.id}
               role="tab"
-              aria-selected={s.id === activeId}
-              className={`session-tab ${s.id === activeId ? 'active' : ''} ${
+              aria-selected={s.id === effActiveId}
+              className={`session-tab ${s.id === effActiveId ? 'active' : ''} ${
                 dragSessionId === s.id ? 'dragging' : ''
               }`}
               onClick={() => setActiveId(s.id)}
               // Don't drag while editing the name (the input owns the pointer).
               draggable={renamingId !== s.id}
-              {...reorderDragHandlers({
-                id: s.id,
-                dragId: dragSessionId,
-                setDragId: setDragSessionId,
-                onReorder: reorderSessions
-              })}
+              {...tabDragHandlers(s.id)}
             >
               <SessionTabDot ended={ended} busy={tabBusy} waiting={tabWaiting} />
               {renamingId === s.id ? (
@@ -1201,6 +1301,16 @@ export function TerminalPane({
           mirror {activeMirror}
         </button>
         )}
+        {popout && (
+          <button
+            className="session-back-to-main"
+            onClick={() => returnTab(effActiveId)}
+            disabled={!effActiveId}
+            title="Move the active tab back to the main window"
+          >
+            ⇲ Back to main
+          </button>
+        )}
       </div>
       {newMenu &&
         createPortal(
@@ -1285,6 +1395,60 @@ export function TerminalPane({
         (() => {
           const s = sessions.find((x) => x.id === tabMenu.id);
           if (!s) return null;
+          const windowItems = canPopOut && (
+            <>
+              <button
+                role="menuitem"
+                title="Move this tab into its own window"
+                onClick={() => {
+                  closeTabMenu();
+                  popOutTab(s.id);
+                }}
+              >
+                <IconNewWindow />
+                <span>Open in new window</span>
+                <span className="ws-chip-menu-hint">Ctrl+Shift+N</span>
+              </button>
+              {popout && (
+                <button
+                  role="menuitem"
+                  title="Move this tab back to the main window"
+                  onClick={() => {
+                    closeTabMenu();
+                    returnTab(s.id);
+                  }}
+                >
+                  <IconBackToMain />
+                  <span>Back to main window</span>
+                </button>
+              )}
+            </>
+          );
+          if (s.kind) {
+            return createPortal(
+              <div
+                className="ws-chip-menu"
+                role="menu"
+                style={{ position: 'fixed', top: tabMenu.top, left: tabMenu.left }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {windowItems}
+                {windowItems && <div className="ws-chip-menu-divider" />}
+                <button
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => {
+                    closeTabMenu();
+                    void closeSession(s.id);
+                  }}
+                >
+                  <IconEject />
+                  <span>{s.kind === 'shell' ? 'Close shell' : 'Close browser tab'}</span>
+                </button>
+              </div>,
+              document.body
+            );
+          }
           return createPortal(
             <div
               className="ws-chip-menu"
@@ -1356,6 +1520,8 @@ export function TerminalPane({
                   <span>Summary</span>
                 </button>
               )}
+              {windowItems && <div className="ws-chip-menu-divider" />}
+              {windowItems}
               <div className="ws-chip-menu-divider" />
               {canEndSession(remoteTier, mine, s.id) && (
                 <button
@@ -1406,15 +1572,15 @@ export function TerminalPane({
         </div>
       </div>
       <div className={`session-stack ${paused ? 'paused' : ''}`}>
-        {sessions.map((s) =>
+        {localSessions.map((s) =>
           s.kind === 'browser' ? (
-            <div key={s.id} className="browser-tab-host" style={{ visibility: visible && s.id === activeId ? 'visible' : 'hidden' }}>
+            <div key={s.id} className="browser-tab-host" style={{ visibility: visible && s.id === effActiveId ? 'visible' : 'hidden' }}>
               <BrowserTab
                 workspaceId={workspaceId}
                 workspaceName={workspaceName}
                 tabId={s.id}
                 initialUrl={s.url}
-                visible={visible && s.id === activeId && !paused}
+                visible={visible && s.id === effActiveId && !paused}
                 servingPorts={servingPorts}
                 onUrl={handleBrowserUrl}
                 onError={(m) => onBrowserError?.(m)}
@@ -1439,7 +1605,7 @@ export function TerminalPane({
             // showed gentle-crane's terminal, because every workspace's
             // active TerminalSession was actually painting and the one
             // later in DOM order won the stacking contest.
-            visible={visible && s.id === activeId}
+            visible={visible && s.id === effActiveId}
             paused={paused}
             readOnly={rules.readOnly}
             remote={rules.remote}
@@ -1458,6 +1624,25 @@ export function TerminalPane({
             onTitle={handleShellTitle}
           />
           )
+        )}
+        {canPopOut && dragSessionId && (
+          <div className="popout-drop-hint" aria-hidden="true">
+            Release outside the tab strip to open in a new window
+          </div>
+        )}
+        {!popout && loaded && windows && sessions.length > 0 && localSessions.length === 0 && (
+          <div className="empty popout-all-away">
+            <p>Every tab of {workspaceName || 'this workspace'} is in its own window.</p>
+            <button
+              className="btn"
+              onClick={() => {
+                const w = windows.windows.find((x) => x.workspaceId === workspaceId);
+                if (w) void window.api.windows.focus(w.windowId).catch(windowError);
+              }}
+            >
+              <IconNewWindow /> Show window
+            </button>
+          </div>
         )}
         {loaded && sessions.length === 0 && rules.remote && (
           <div className="empty">
