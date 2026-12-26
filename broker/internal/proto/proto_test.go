@@ -230,3 +230,13 @@ func TestScriptShapesRoundTrip(t *testing.T) {
 		t.Fatalf("state json: %s", s)
 	}
 }
+
+func TestAuthShape(t *testing.T) {
+	if FrameAuth != 0x21 || FrameAuth.String() != "AUTH" {
+		t.Fatalf("frame type: %v", FrameAuth)
+	}
+	b, _ := json.Marshal(AuthRequest{Token: "ab"})
+	if string(b) != `{"token":"ab"}` {
+		t.Fatalf("auth json: %s", b)
+	}
+}

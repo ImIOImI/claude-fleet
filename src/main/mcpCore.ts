@@ -280,17 +280,20 @@ async function awsCredentials(params: Record<string, unknown>, callerId: string)
   }
 }
 
-/** Injected by the desktop: answers `fleet/githubToken` and `fleet/githubRevoke` (gh-cred.cjs) for `callerId`.
+/** Injected by the desktop: answers `fleet/githubToken`, `fleet/githubRevoke` and `fleet/githubAsk` (gh-cred.cjs) for `callerId`.
  *  Same literal-string rule as AWS_CREDENTIALS_METHOD (github/tokenBroker.ts, github/credHelperScript.ts). */
 export interface GithubTokenHandlers {
   token: (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
   revoke: (callerId: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** Asks the user in the app; resolves `{ granted, expiresAt?, message? }` once they answer or it times out. Also backs request_github_access. */
+  ask?: (callerId: string, params: Record<string, unknown>) => Promise<{ granted: boolean; expiresAt?: string | null; message?: string }>;
   /** The `token` reply to `callerId` was never sent. */
   undelivered: (callerId: string, token: string) => Promise<unknown>;
 }
 let githubTokenHandlers: GithubTokenHandlers | null = null;
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
 export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
+export const GITHUB_ASK_METHOD = 'fleet/githubAsk';
 const GITHUB_NOT_AVAILABLE = 'claude-fleet: GitHub access is only available in container workspaces.';
 export function setGithubTokenHandlers(h: GithubTokenHandlers | null): void {
   githubTokenHandlers = h;
@@ -299,7 +302,12 @@ export function setGithubTokenHandlers(h: GithubTokenHandlers | null): void {
 async function githubToken(method: string, params: Record<string, unknown>, callerId: string): Promise<unknown> {
   if (!githubTokenHandlers) throw new RpcError(-32001, GITHUB_NOT_AVAILABLE);
   try {
-    return method === GITHUB_TOKEN_METHOD ? await githubTokenHandlers.token(callerId, params) : await githubTokenHandlers.revoke(callerId, params);
+    if (method === GITHUB_TOKEN_METHOD) return await githubTokenHandlers.token(callerId, params);
+    if (method === GITHUB_ASK_METHOD) {
+      if (!githubTokenHandlers.ask) throw new Error(GITHUB_NOT_AVAILABLE);
+      return await githubTokenHandlers.ask(callerId, params);
+    }
+    return await githubTokenHandlers.revoke(callerId, params);
   } catch (err) {
     throw new RpcError(-32001, err instanceof Error ? err.message : String(err));
   }
@@ -312,7 +320,7 @@ function revokeUndelivered(result: unknown, callerId: string): void {
   githubTokenHandlers.undelivered(callerId, token).catch(() => undefined);
 }
 
-const CREDENTIAL_METHODS: ReadonlySet<string> = new Set([AWS_CREDENTIALS_METHOD, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD]);
+const CREDENTIAL_METHODS: ReadonlySet<string> = new Set([AWS_CREDENTIALS_METHOD, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD, GITHUB_ASK_METHOD]);
 
 /** Injected by ipc.ts: open tabs from the renderer's latest report, scoped to `allowed`. */
 export type TabsHandler = (allowed: Set<string>, workspaceId: string | undefined) => Promise<unknown>;
@@ -639,6 +647,9 @@ const STALL_MS = 10_000;
 const SLOW_RESOLVE_MS = 2_000;
 const SLOW_TOTAL_MS = 10_000;
 
+/** Tools that block on the user by design; no stall breadcrumb. */
+const WAITS_FOR_USER: ReadonlySet<string> = new Set(['request_github_access']);
+
 export async function callTool(params: Record<string, unknown>, callerId: string): Promise<unknown> {
   const name = params.name as string;
   const args = (params.arguments as Record<string, unknown>) ?? {};
@@ -648,6 +659,7 @@ export async function callTool(params: Record<string, unknown>, callerId: string
   const startedAt = Date.now();
   let stage: 'resolve-allowed' | 'run-tool' = 'resolve-allowed';
   const watchdog = setTimeout(() => {
+    if (WAITS_FOR_USER.has(name)) return;
     logError({
       source: 'main',
       type: 'mcp-call-stalled',
@@ -669,7 +681,7 @@ export async function callTool(params: Record<string, unknown>, callerId: string
     if (!readSource && STATE_DB_TOOLS.has(name)) throw new Error(`${name} is unavailable while the history store is not open`);
     const result = await tool.run(readSource, args, { callerId, allowedWorkspaces });
     const totalMs = Date.now() - startedAt;
-    if (resolveMs >= SLOW_RESOLVE_MS || totalMs >= SLOW_TOTAL_MS) {
+    if ((resolveMs >= SLOW_RESOLVE_MS || totalMs >= SLOW_TOTAL_MS) && !WAITS_FOR_USER.has(name)) {
       logError({
         source: 'main',
         type: 'mcp-slow-call',
@@ -1081,6 +1093,25 @@ export const TOOLS: Tool[] = [
     run: async (_rs, a, ctx) => {
       if (!tabsHandler) throw new Error('list_tabs is unavailable (no handler wired)');
       return tabsHandler(ctx.allowedWorkspaces, typeof a.workspace_id === 'string' ? a.workspace_id : undefined);
+    }
+  },
+  {
+    name: 'request_github_access',
+    description:
+      "Ask the user for GitHub access to a repository THIS container workspace's rules don't cover, before git or gh needs it. " +
+      'Raises a popup in the app and blocks until the user answers (up to 5 min). Args: repo (required, owner/repo), ' +
+      'level (read | write | write-prs; default read), reason (≤300 chars, shown to the user). ' +
+      'Returns { granted, expiresAt? } (expiresAt ISO; absent when permanent) or { granted: false, message }. ' +
+      'Covered repos return granted at once. git and gh ask by themselves too; use this to ask ahead of time.',
+    inputSchema: {
+      type: 'object',
+      properties: { repo: { type: 'string' }, level: { type: 'string', enum: ['read', 'write', 'write-prs'] }, reason: { type: 'string' } },
+      required: ['repo']
+    },
+    run: async (_rs, a, ctx) => {
+      if (!githubTokenHandlers?.ask) throw new Error(GITHUB_NOT_AVAILABLE);
+      const r = await githubTokenHandlers.ask(ctx.callerId, { repo: a.repo, level: a.level, reason: a.reason, op: 'request_github_access' });
+      return r.granted ? { granted: true, ...(r.expiresAt ? { expiresAt: r.expiresAt } : {}) } : { granted: false, message: r.message };
     }
   },
   // Cross-workspace committee control (#119). These do NOT touch the read-only

@@ -1,18 +1,90 @@
 // github:* IPC payloads (Settings → Account client secret, the workspace form's
-// GitHub access, the rail). Main imports them, the renderer via FleetApi. The
-// client secret and tokens never appear here.
+// GitHub access rules, access requests, the rail) and the pure rule matching
+// main and the renderer share. The client secret and tokens never appear here.
 
 export type GithubAccessLevel = 'read' | 'write' | 'write-prs';
 export const GITHUB_ACCESS_LEVELS: readonly GithubAccessLevel[] = ['read', 'write', 'write-prs'];
 export const DEFAULT_GITHUB_ACCESS_LEVEL: GithubAccessLevel = 'write';
-export const MAX_GITHUB_REPOSITORIES = 100;
+export const MAX_GITHUB_RULES = 100;
+
+/** What happens when an agent needs a repository no rule covers. */
+export type GithubRequestPolicy = 'ask' | 'deny' | 'allow-read';
+export const GITHUB_REQUEST_POLICIES: readonly GithubRequestPolicy[] = ['ask', 'deny', 'allow-read'];
+export const DEFAULT_GITHUB_REQUEST_POLICY: GithubRequestPolicy = 'ask';
+
+/** What GitHub says a repository is. `internal` follows a rule's Private toggle. */
+export type RepoVisibility = 'public' | 'private' | 'internal';
+
+/**
+ * One row of a workspace's GitHub access. The first live rule whose pattern
+ * matches the repository and whose toggle for its visibility is on wins and
+ * supplies the level.
+ */
+export interface GithubRule {
+  /** `owner/repo`, `owner/*` or `owner/prefix*`, lowercased. */
+  pattern: string;
+  public: boolean;
+  /** Private and internal repositories. */
+  private: boolean;
+  level: GithubAccessLevel;
+  /** Epoch ms; null is permanent ("always"). */
+  expiresAt: number | null;
+  /** Temporary rows from an approved access request: id for revoke, when, and by which GitHub login. */
+  id?: string;
+  grantedAt?: number;
+  login?: string | null;
+}
 
 /** Manifest `githubAccess` (kind 'container' only). */
 export interface GithubAccess {
-  /** `owner/repo`, lowercased, deduped, 1–100. */
-  repositories: string[];
-  level: GithubAccessLevel;
+  /** In match order; temporary rows first. Empty only with a non-default `requests` or while a temporary row is live. */
+  rules: GithubRule[];
+  /** Absent means 'ask'. */
+  requests?: GithubRequestPolicy;
 }
+
+export type GithubGrantDuration = '15m' | '1h' | '3h' | '8h' | '1d' | 'forever';
+export const GITHUB_GRANT_DURATIONS: ReadonlyArray<{ value: GithubGrantDuration; label: string; ms: number | null }> = [
+  { value: '15m', label: '15 min', ms: 15 * 60_000 },
+  { value: '1h', label: '1 hour', ms: 60 * 60_000 },
+  { value: '3h', label: '3 hours', ms: 3 * 60 * 60_000 },
+  { value: '8h', label: '8 hours', ms: 8 * 60 * 60_000 },
+  { value: '1d', label: '1 day', ms: 24 * 60 * 60_000 },
+  { value: 'forever', label: 'Forever', ms: null }
+];
+export const DEFAULT_GITHUB_GRANT_DURATION: GithubGrantDuration = '1h';
+
+/** The toggles a rule needs to cover a repository of this visibility. */
+export interface GithubToggles {
+  public: boolean;
+  private: boolean;
+}
+
+/** github:accessRequests: one pending agent request, as the popup shows it. */
+export interface GithubAccessRequestView {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  /** The tab whose agent asked, when known. */
+  tabName: string | null;
+  repo: string;
+  /** e.g. `git push`, `gh pr create`, `request_github_access`. */
+  op: string;
+  /** Null when it couldn't be checked. */
+  visibility: RepoVisibility | null;
+  level: GithubAccessLevel;
+  reason: string | null;
+  createdAt: number;
+  /** When the waiting command gives up. */
+  timeoutAt: number;
+  /** The toggles an `owner/*` approval gets: only the repo's visibility when a rule's toggle left it out, else both. */
+  ownerScope: GithubToggles;
+}
+
+/** github:answerAccessRequest. */
+export type GithubAccessAnswer =
+  | { allow: false }
+  | { allow: true; duration: GithubGrantDuration; level: GithubAccessLevel; scope: 'repo' | 'owner' };
 
 export type GithubReadinessReason = 'ready' | 'no-client-id' | 'not-app-client-id' | 'no-vault' | 'no-secret' | 'signed-out' | 'not-expiring' | 'unavailable';
 
@@ -33,10 +105,11 @@ export interface GithubClientSecretStatus {
   forCurrentClientId: boolean;
 }
 
-/** github:workspaceAccess: null when the workspace has no GitHub access. */
+/** github:workspaceAccess: null when the workspace isn't a container. */
 export interface GithubWorkspaceAccessView {
-  repositories: string[];
-  level: GithubAccessLevel;
+  /** Live rules only, in match order. */
+  rules: GithubRule[];
+  requests: GithubRequestPolicy;
   /** Tokens minted for this workspace in the last hour (this app run). */
   issuedLastHour: number;
   /** Epoch ms of the last token minted for this workspace (this app run). */
@@ -45,11 +118,17 @@ export interface GithubWorkspaceAccessView {
   outstanding: number;
 }
 
+/** github:ruleCoverage: the repositories the signed-in user can see that match one pattern. Names only. */
+export type GithubRuleCoverage =
+  | { ok: true; repos: Array<{ name: string; visibility: RepoVisibility }>; truncated: boolean; checkedAt: number }
+  | { ok: false; message: string };
+
 /** Push `github:changed`: one workspace's access or tokens, or readiness for all. */
 export type GithubChange = { cause: 'access' | 'tokens'; workspaceId: string } | { cause: 'readiness' };
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO = /^[A-Za-z0-9_.-]{1,100}$/;
+const NAME_PREFIX = /^[A-Za-z0-9_.-]{1,99}$/;
 
 /** `owner/repo` (an optional `.git` dropped), lowercased; null when it isn't one. */
 export function parseGithubRepo(raw: unknown): string | null {
@@ -63,30 +142,160 @@ export function parseGithubRepo(raw: unknown): string | null {
   return `${owner}/${repo}`.toLowerCase();
 }
 
+/**
+ * A repository pattern, lowercased: `owner/repo`, `owner/*` or `owner/prefix*`.
+ * `*` only as the whole name or its last character; never in the owner.
+ */
+export function parseGithubPattern(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s.includes('*')) return parseGithubRepo(s);
+  const i = s.indexOf('/');
+  if (i < 0 || s.indexOf('/', i + 1) >= 0) return null;
+  const owner = s.slice(0, i);
+  const name = s.slice(i + 1);
+  if (!OWNER.test(owner) || !name.endsWith('*')) return null;
+  const prefix = name.slice(0, -1);
+  if (prefix !== '' && !NAME_PREFIX.test(prefix)) return null;
+  return `${owner}/${prefix}*`.toLowerCase();
+}
+
+/** Name match only. */
+export function githubPatternMatches(pattern: string, repo: string): boolean {
+  const p = parseGithubPattern(pattern);
+  const r = parseGithubRepo(repo);
+  if (!p || !r) return false;
+  if (!p.endsWith('*')) return p === r;
+  return r.startsWith(p.slice(0, -1)) && r.indexOf('/') === p.indexOf('/');
+}
+
+export function isWildcardPattern(pattern: string): boolean {
+  return pattern.endsWith('*');
+}
+
+const LEVEL_RANK: Record<GithubAccessLevel, number> = { read: 0, write: 1, 'write-prs': 2 };
+
+export function githubLevelRank(level: GithubAccessLevel): number {
+  return LEVEL_RANK[level];
+}
+
+/** Whether a rule's toggles let in a repository of this visibility. */
+export function togglesAllow(t: GithubToggles, vis: RepoVisibility): boolean {
+  return vis === 'public' ? t.public : t.private;
+}
+
+export function liveRules(access: GithubAccess | undefined | null, now: number): GithubRule[] {
+  return (access?.rules ?? []).filter((r) => r.expiresAt === null || r.expiresAt > now);
+}
+
+/**
+ * The first live rule matching `repo` with its visibility toggled on, or null.
+ * 'unknown': deciding needs the visibility (a one-toggle rule matches the name
+ * before any rule with both toggles on), and `vis` is null.
+ */
+export function matchRule(access: GithubAccess | undefined | null, repo: string, now: number, vis: RepoVisibility | null): GithubRule | null | 'unknown' {
+  for (const r of liveRules(access, now)) {
+    if (!githubPatternMatches(r.pattern, repo)) continue;
+    if (r.public && r.private) return r;
+    if (vis === null) return 'unknown';
+    if (togglesAllow(r, vis)) return r;
+  }
+  return null;
+}
+
+/** Whether deciding `repo` needs its visibility. */
+export function needsVisibility(access: GithubAccess | undefined | null, repo: string, now: number): boolean {
+  return matchRule(access, repo, now, null) === 'unknown';
+}
+
+/** Whether any live rule's pattern names `repo`, whatever its toggles. */
+export function patternNames(access: GithubAccess | undefined | null, repo: string, now: number): boolean {
+  return liveRules(access, now).some((r) => githubPatternMatches(r.pattern, repo));
+}
+
+/**
+ * A rule names `repo` but none allows it at `vis` (or `vis` is unknown and a one-toggle rule names it first):
+ * the user left it out on purpose, so Allow read never applies.
+ */
+export function toggleExcluded(access: GithubAccess | undefined | null, repo: string, now: number, vis: RepoVisibility | null): boolean {
+  const r = matchRule(access, repo, now, vis);
+  return (r === null || r === 'unknown') && patternNames(access, repo, now);
+}
+
+/** The level the first matching rule gives, else read under allow-read when no rule's pattern names `repo`, else null. */
+export function effectiveLevel(access: GithubAccess | undefined | null, repo: string, now: number, vis: RepoVisibility | null = null): GithubAccessLevel | null {
+  const r = matchRule(access, repo, now, vis);
+  if (r && r !== 'unknown') return r.level;
+  return access?.requests === 'allow-read' && !patternNames(access, repo, now) ? 'read' : null;
+}
+
+/** The first live rule whose name matches `repo` but whose toggles leave its visibility out, when no rule covers it. */
+export function visibilityMismatch(access: GithubAccess | undefined | null, repo: string, now: number, vis: RepoVisibility | null): GithubRule | null {
+  if (vis === null) return null;
+  const hit = matchRule(access, repo, now, vis);
+  if (hit && hit !== 'unknown') return null;
+  return liveRules(access, now).find((r) => githubPatternMatches(r.pattern, repo) && !togglesAllow(r, vis)) ?? null;
+}
+
+export const PATTERN_RULE = 'Use owner/repo, owner/* or owner/prefix-*; * only at the end of the name, never in the owner';
+
+const isLevel = (v: unknown): v is GithubAccessLevel => typeof v === 'string' && (GITHUB_ACCESS_LEVELS as readonly string[]).includes(v);
+
+/** One rule from renderer input or the manifest; throws a user-facing message. */
+export function validateGithubRule(raw: unknown): GithubRule {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const pattern = parseGithubPattern(o.pattern);
+  if (!pattern) throw new Error(`${PATTERN_RULE}: ${String(o.pattern ?? '').slice(0, 120)}`);
+  if (typeof o.public !== 'boolean' || typeof o.private !== 'boolean') throw new Error(`Public and Private must be on or off for ${pattern}`);
+  if (!o.public && !o.private) throw new Error(`Turn on Public or Private for ${pattern}`);
+  if (!isLevel(o.level)) throw new Error('GitHub access level must be read, write or write-prs');
+  const expiresAt = o.expiresAt === undefined ? null : o.expiresAt;
+  if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt))) throw new Error(`Bad expiry for ${pattern}`);
+  const rule: GithubRule = { pattern, public: o.public, private: o.private, level: o.level, expiresAt };
+  if (typeof o.id === 'string' && /^[\w-]{1,64}$/.test(o.id)) rule.id = o.id;
+  if (typeof o.grantedAt === 'number' && Number.isFinite(o.grantedAt)) rule.grantedAt = o.grantedAt;
+  if (typeof o.login === 'string' || o.login === null) rule.login = (o.login as string | null)?.slice(0, 64) ?? null;
+  return rule;
+}
+
 /** Validates renderer input for github:setWorkspaceAccess; throws a user-facing message. */
 export function validateGithubAccess(raw: unknown): GithubAccess {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('GitHub access must be an object');
-  const { repositories, level } = raw as Record<string, unknown>;
-  if (typeof level !== 'string' || !(GITHUB_ACCESS_LEVELS as readonly string[]).includes(level)) {
-    throw new Error('GitHub access level must be read, write or write-prs');
+  const { rules, requests } = raw as Record<string, unknown>;
+  if (requests !== undefined && (typeof requests !== 'string' || !(GITHUB_REQUEST_POLICIES as readonly string[]).includes(requests))) {
+    throw new Error('GitHub access requests must be ask, deny or allow-read');
   }
-  if (!Array.isArray(repositories)) throw new Error('GitHub repositories must be a list');
-  const out: string[] = [];
-  for (const r of repositories) {
-    if (typeof r === 'string' && /\*/.test(r)) throw new Error(`Wildcards aren't allowed: list each repository (${r.slice(0, 120)})`);
-    const p = parseGithubRepo(r);
-    if (!p) throw new Error(`Not an owner/repo: ${String(r).slice(0, 120)}`);
-    if (!out.includes(p)) out.push(p);
-  }
-  if (out.length === 0 || out.length > MAX_GITHUB_REPOSITORIES) {
-    throw new Error(`List 1 to ${MAX_GITHUB_REPOSITORIES} repositories`);
-  }
-  return { repositories: out, level: level as GithubAccessLevel };
+  if (!Array.isArray(rules)) throw new Error('GitHub access rules must be a list');
+  if (rules.length > MAX_GITHUB_RULES) throw new Error(`At most ${MAX_GITHUB_RULES} rules`);
+  const out = rules.map(validateGithubRule);
+  const policy = (requests ?? DEFAULT_GITHUB_REQUEST_POLICY) as GithubRequestPolicy;
+  if (out.length === 0 && policy === DEFAULT_GITHUB_REQUEST_POLICY) throw new Error('Add a rule, or pick Deny or Allow read');
+  return { rules: out, ...(policy === DEFAULT_GITHUB_REQUEST_POLICY ? {} : { requests: policy }) };
 }
 
-/** A stored manifest value; anything invalid reads as no access. */
+/**
+ * A stored manifest value; anything invalid reads as no access. Migrates the
+ * `{ repositories, level }` shape: a string entry is both toggles on, a
+ * `{ pattern, visibility }` entry maps any/public/private to the toggles, and
+ * the old workspace level goes to every rule.
+ */
 export function sanitizeGithubAccess(raw: unknown): GithubAccess | undefined {
   try {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray((raw as { repositories?: unknown }).repositories)) {
+      const old = raw as { repositories: unknown[]; level?: unknown; requests?: unknown };
+      const level = isLevel(old.level) ? old.level : DEFAULT_GITHUB_ACCESS_LEVEL;
+      const rules = old.repositories.map((e) => {
+        const o = (typeof e === 'string' ? { pattern: e } : (e ?? {})) as { pattern?: unknown; visibility?: unknown };
+        const v = o.visibility ?? 'any';
+        return { pattern: o.pattern, public: v === 'any' || v === 'public', private: v === 'any' || v === 'private', level, expiresAt: null };
+      });
+      const seen = new Set<string>();
+      const unique = rules.filter((x) => {
+        const k = `${String(x.pattern).trim().replace(/\.git$/i, '').toLowerCase()}\n${x.public}\n${x.private}`;
+        return seen.has(k) ? false : (seen.add(k), true);
+      });
+      return validateGithubAccess({ rules: unique, requests: old.requests });
+    }
     return validateGithubAccess(raw);
   } catch {
     return undefined;

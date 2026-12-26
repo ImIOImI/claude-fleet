@@ -453,7 +453,7 @@ export async function getGithubClientIdConfig(): Promise<string | null> {
 export async function setGithubClientIdConfig(value: string | null): Promise<void> {
   const v = value?.trim() || null;
   if (v !== null && !isValidGithubClientId(v)) {
-    throw new Error("Invalid GitHub OAuth client ID: use 1-100 letters, digits, '.', '_' or '-'");
+    throw new Error("Invalid GitHub App client ID: use 1-100 letters, digits, '.', '_' or '-'");
   }
   const cfg = await read();
   await write({ ...cfg, identity: v ? { github: { clientId: v } } : undefined });

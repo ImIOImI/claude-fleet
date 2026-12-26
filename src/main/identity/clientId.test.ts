@@ -21,7 +21,7 @@ describe('pickGithubClientId', () => {
     expect(BUILTIN_GITHUB_CLIENT_ID).toBe('');
     expect(GITHUB_CLIENT_ID_ENV).toBe('CLAUDE_FLEET_GITHUB_CLIENT_ID');
     expect(CLIENT_ID_MISSING).toBe(
-      "GitHub sign-in isn't configured. Enter your organization's GitHub OAuth client ID in Settings → Account."
+      "GitHub sign-in isn't configured. Enter your organization's GitHub App client ID in Settings → Account."
     );
   });
 });

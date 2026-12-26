@@ -220,3 +220,30 @@ func TestRequireMeshDefaultsToTheSidecarURL(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestAuthToken(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	var warned []string
+	logf := func(f string, a ...any) { warned = append(warned, f) }
+
+	got, err := authToken("tcp", envOf(map[string]string{"CLAUDE_FLEET_BROKER_TOKEN": tok}), logf)
+	if err != nil || got != tok || len(warned) != 0 {
+		t.Fatalf("tcp+token: %q %v %v", got, err, warned)
+	}
+	got, err = authToken("unix", envOf(map[string]string{"CLAUDE_FLEET_BROKER_TOKEN": tok}), logf)
+	if err != nil || got != "" {
+		t.Fatalf("unix ignores the token: %q %v", got, err)
+	}
+	got, err = authToken("tcp", envOf(nil), logf)
+	if err != nil || got != "" || len(warned) != 1 {
+		t.Fatalf("legacy tcp: %q %v %v", got, err, warned)
+	}
+	warned = nil
+	got, err = authToken("tcp", envOf(map[string]string{"CLAUDE_FLEET_BROKER_REQUIRE_MESH": "1"}), logf)
+	if err != nil || got != "" || len(warned) != 0 {
+		t.Fatalf("mesh: %q %v %v", got, err, warned)
+	}
+	if _, err := authToken("tcp", envOf(map[string]string{"CLAUDE_FLEET_BROKER_TOKEN": "short"}), logf); err == nil {
+		t.Fatal("accepted a short token")
+	}
+}

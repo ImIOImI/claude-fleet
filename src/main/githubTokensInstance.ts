@@ -1,16 +1,22 @@
 // Workspace GitHub tokens wired to the desktop sign-in, the vault, the
-// manifests, the per-workspace MCP dirs and the MCP listeners.
+// manifests, the per-workspace MCP dirs and the MCP listeners, plus agent
+// access requests (the popup) and the visibility and coverage caches.
 
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, Notification } from 'electron';
 import * as vault from './vault.js';
-import { readWorkspaceManifest, writeWorkspaceManifestGithubAccess } from './workspaces.js';
+import { listWorkspaceManifests, readWorkspaceManifest, writeWorkspaceManifestGithubAccess } from './workspaces.js';
+import { readInventory } from './sessions.js';
+import { GithubAccessRequests, type AccessRequestWorkspace, type AskParams } from './github/accessRequests.js';
+import { createRuleCoverage, fetchRepoVisibility, listOwnerRepos, OwnerReposCache, RepoVisibilityCache } from './github/repoVisibility.js';
+import { githubClientIdKind } from '../preload/githubClientId.js';
+import type { GithubAccessIpcApi } from './githubIpc.js';
 import { createGithubAccess, type GithubAccessService } from './githubAccess.js';
 import { createClientSecretStore, type ClientSecretStore } from './github/clientSecret.js';
 import { createUserSource, type UserSource, type WorkspaceTokenResult, type WorkspaceTokenState } from './github/userSource.js';
 import { GithubTokenBroker, type RecoverRevoke, type RevokeCause } from './github/tokenBroker.js';
 import { createTokenJournal, type TokenJournal } from './github/tokenJournal.js';
 import { revokeUserToken } from './github/userTokens.js';
-import { auditRow } from './github/audit.js';
+import { accessAuditRow, auditRow } from './github/audit.js';
 import { writeGithubFiles, writeGithubShim } from './github/filesWriter.js';
 import { githubShimDir } from './github/containerEnv.js';
 import { LEGACY_GITHUB_APP_SCOPE } from './vaultScopes.js';
@@ -18,7 +24,7 @@ import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setGithubTokenHandlers } from './mcpServer.js';
 import { logError } from './errorLog.js';
 import type { GithubAccountIpcApi } from './githubIpc.js';
-import type { GithubChange } from '../preload/githubTokenTypes.js';
+import type { GithubAccessRequestView, GithubChange, RepoVisibility } from '../preload/githubTokenTypes.js';
 
 const SWEEP_EVERY_MS = 60_000;
 const TOKENS_PUSH_MS = 1_000;
@@ -36,6 +42,25 @@ let access: GithubAccessService | null = null;
 let secrets: ClientSecretStore | null = null;
 let source: UserSource | null = null;
 let journal: TokenJournal | null = null;
+let requests: GithubAccessRequests | null = null;
+let accessWritten: () => void = () => undefined;
+
+const visibilityCache = new RepoVisibilityCache({ onChange: (repo, _prev, next) => void getGithubTokenBroker().visibilityChanged(repo, next) });
+const ownerCache = new OwnerReposCache({ visibility: visibilityCache });
+const repoVisibility = (repo: string): Promise<RepoVisibility> =>
+  visibilityCache.get(repo, () => getUserSource().withBaseToken((t) => fetchRepoVisibility(t, repo)));
+const ruleCoverage = createRuleCoverage({ cache: ownerCache, list: (owner) => getUserSource().withBaseToken((t, login) => listOwnerRepos(t, owner, login)) });
+
+/** ipc.ts: every GitHub access write changes workspace:list rows. */
+export function setGithubAccessWrittenHook(fn: () => void): void {
+  accessWritten = fn;
+}
+
+/** Whether a GitHub App sign-in is set up (D225): containers created now get GITHUB_TOKEN/GH_TOKEN stripped. */
+export async function githubAppSignInConfigured(): Promise<boolean> {
+  const id = await clientId();
+  return !!id && githubClientIdKind(id) === 'github-app';
+}
 
 function broadcast(change: GithubChange): void {
   for (const w of BrowserWindow.getAllWindows()) {
@@ -100,20 +125,104 @@ export function getGithubTokenBroker(): GithubTokenBroker {
     source: () => getUserSource().source(),
     journal: getJournal(),
     onTokensChanged: pushTokens,
-    log: (e) => logError(auditRow(e))
+    log: (e) => logError(auditRow(e)),
+    requests: { recentlyDenied: (id, repo) => getAccessRequests().recentlyDenied(id, repo) },
+    visibility: repoVisibility,
+    peekVisibility: (repo) => visibilityCache.peek(repo)
   });
   return broker;
+}
+
+function sendAll(channel: string, payload: unknown): void {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed() || w.webContents.isDestroyed()) continue;
+    try {
+      w.webContents.send(channel, payload);
+    } catch {
+      /* mid-teardown */
+    }
+  }
+}
+
+const liveNotifications: Notification[] = [];
+/** The modal shows in every window; the OS notification only when none is focused. */
+function notifyRequest(req: GithubAccessRequestView): void {
+  if (BrowserWindow.getAllWindows().some((w) => w.isFocused()) || !Notification.isSupported()) return;
+  const n = new Notification({
+    title: 'GitHub access request',
+    body: `${req.workspaceName}${req.tabName ? ` (${req.tabName})` : ''} wants ${req.repo} for ${req.op}`
+  });
+  n.on('click', () => {
+    const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed());
+    if (!w) return;
+    if (w.isMinimized()) w.restore();
+    w.show();
+    w.focus();
+  });
+  n.on('close', () => {
+    const i = liveNotifications.indexOf(n);
+    if (i >= 0) liveNotifications.splice(i, 1);
+  });
+  liveNotifications.push(n);
+  if (liveNotifications.length > 20) liveNotifications.shift();
+  n.show();
+}
+
+const asRequestWorkspace = (m: { id: string; kind?: string; name?: string; githubAccess?: AccessRequestWorkspace['githubAccess'] }): AccessRequestWorkspace => ({
+  id: m.id,
+  kind: m.kind ?? 'container',
+  name: m.name ?? m.id,
+  githubAccess: m.githubAccess
+});
+
+export function getAccessRequests(): GithubAccessRequests {
+  requests ??= new GithubAccessRequests({
+    readWorkspace: async (id) => {
+      const m = await readWorkspaceManifest(id);
+      return m ? asRequestWorkspace(m) : null;
+    },
+    listWorkspaces: async () => (await listWorkspaceManifests()).map(asRequestWorkspace),
+    updateWorkspace: async (id, fn) => {
+      const m = await getGithubAccessService().updateAccess(id, (cur) => fn(asRequestWorkspace(cur)));
+      return m ? asRequestWorkspace(m) : null;
+    },
+    visibility: repoVisibility,
+    login: async () => (await getUserSource().readiness()).login,
+    tabName: async (id, session) => (await readInventory(id)).sessions.find((x) => x.id === session)?.name ?? null,
+    // updateAccess already revoked what the new rules don't cover and pushed the change.
+    accessChanged: () => undefined,
+    onPendingChanged: (list) => sendAll('github:accessRequests', list),
+    onNewRequest: notifyRequest,
+    log: (e) => logError(accessAuditRow(e))
+  });
+  return requests;
 }
 
 export function getGithubAccessService(): GithubAccessService {
   access ??= createGithubAccess({
     readManifest: readWorkspaceManifest,
     writeManifest: writeWorkspaceManifestGithubAccess,
-    accessChanged: (id, next, prev) => void getGithubTokenBroker().accessChanged(id, next, prev),
+    accessChanged: (id, next) => void getGithubTokenBroker().accessChanged(id, next),
     usage: (id) => getGithubTokenBroker().usage(id),
-    onChanged: (workspaceId) => broadcast({ cause: 'access', workspaceId })
+    onChanged: (workspaceId) => {
+      broadcast({ cause: 'access', workspaceId });
+      accessWritten();
+    }
   });
   return access;
+}
+
+/** Everything github:* serves about workspace access. */
+export function getGithubAccessIpc(): GithubAccessIpcApi {
+  const a = getGithubAccessService();
+  return {
+    setWorkspaceAccess: (id, acc, opened) => a.setWorkspaceAccess(id, acc, opened),
+    workspaceAccess: (id) => a.workspaceAccess(id),
+    accessRequests: () => getAccessRequests().pending(),
+    answerAccessRequest: (id, answer) => getAccessRequests().answer(id, answer as never),
+    revokeGrant: (id, grantId) => getAccessRequests().revokeGrant(id, grantId),
+    ruleCoverage
+  };
 }
 
 export function getGithubAccountService(): GithubAccountIpcApi {
@@ -144,7 +253,17 @@ export function installGithubTokens(): void {
   const b = getGithubTokenBroker();
   // Reads the journal before any request can add to it; the revokes run in the background.
   void b.recover(revokeJournaled);
-  setGithubTokenHandlers({ token: (id, p) => b.token(id, p), revoke: (id, p) => b.revokeToken(id, p), undelivered: (id, t) => b.revokeUndelivered(id, t) });
+  const req = getAccessRequests();
+  setGithubTokenHandlers({
+    token: (id, p) => b.tokenOrAsk(id, p),
+    revoke: (id, p) => b.revokeToken(id, p),
+    undelivered: (id, t) => b.revokeUndelivered(id, t),
+    ask: async (id, p) => {
+      const r = await req.ask(id, p as AskParams);
+      return r.granted ? { granted: true, expiresAt: r.expiresAt === null ? null : new Date(r.expiresAt).toISOString() } : { granted: false, message: r.message };
+    }
+  });
+  void req.restore().catch((e: unknown) => logError({ source: 'main', type: 'github-grants-restore', level: 'warn', message: String(e) }));
   setInterval(() => void b.sweep(), SWEEP_EVERY_MS).unref?.();
   void purgeLegacyAppKey();
 }
@@ -158,9 +277,10 @@ async function purgeLegacyAppKey(): Promise<void> {
   }
 }
 
-/** The workspace was removed: revoke its outstanding tokens. */
+/** The workspace was removed: revoke its outstanding tokens and drop its pending requests. */
 export function forgetGithubWorkspace(id: string): void {
   void getGithubTokenBroker().forgetWorkspace(id);
+  getAccessRequests().forgetWorkspace(id);
 }
 
 /** Best-effort rewrite of one container workspace's gh-cred.cjs and the shared gh shim. */

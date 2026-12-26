@@ -131,7 +131,7 @@ export function clientIdField(s: GithubClientIdSetting): ClientIdField {
   if (s.source === 'env') return { ...base, readOnly: true, override: true, initial: s.value ?? '' };
   if (s.source === 'config') return { ...base, initial: s.value ?? '' };
   if (s.source === 'builtin') return { ...base, placeholder: s.value ?? '' };
-  return { ...base, note: "Enter your organization's GitHub OAuth client ID below." };
+  return { ...base, note: "Enter your organization's GitHub App client ID below." };
 }
 
 /** Inline mirror of main's check; empty is not an error (Save stays disabled). */

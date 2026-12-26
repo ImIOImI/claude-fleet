@@ -29,7 +29,7 @@ describe('auditRow', () => {
   it('a full issue → revoke cycle through the broker never puts the token in a row', async () => {
     const rows: ReturnType<typeof auditRow>[] = [];
     const broker = new GithubTokenBroker({
-      readWorkspace: async (id) => ({ id, kind: 'container', githubAccess: { repositories: ['acme/api'], level: 'write-prs' } }),
+      readWorkspace: async (id) => ({ id, kind: 'container', githubAccess: { rules: [{ pattern: 'acme/api', public: true, private: true, level: 'write-prs', expiresAt: null }] } }),
       source: async () => ({
         ok: true,
         minter: { login: 'octocat', mint: async () => ({ token: 'ghu_SECRETTOKEN', clientId: 'Iv1', expiresAt: Date.now() + 60_000, revoke: vi.fn(async () => undefined) }) }

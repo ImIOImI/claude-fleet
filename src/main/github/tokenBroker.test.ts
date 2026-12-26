@@ -12,6 +12,8 @@ import {
   msgNoAccess,
   msgNotInList,
   msgNotReady,
+  msgDenied,
+  msgPolicyDeny,
   msgRefused,
   msgUnauthorized,
   SWEEP_AFTER_MS,
@@ -21,7 +23,10 @@ import {
   type TokenBrokerLogEntry,
   type TokenBrokerWorkspace
 } from './tokenBroker.js';
-import type { GithubAccess } from '../../preload/githubTokenTypes.js';
+import type { RepoVisibility, GithubAccess, GithubAccessLevel, GithubRequestPolicy, GithubRule } from '../../preload/githubTokenTypes.js';
+
+const rule = (pattern: string, o: Partial<GithubRule> = {}): GithubRule => ({ pattern, public: true, private: true, level: 'write', expiresAt: null, ...o });
+const acc = (level: GithubAccessLevel, patterns: string[], requests?: GithubRequestPolicy): GithubAccess => ({ rules: patterns.map((p) => rule(p, { level })), ...(requests ? { requests } : {}) });
 
 const A = 'WS_A';
 const B = 'WS_B';
@@ -49,11 +54,18 @@ function memVault(o: { jitter?: boolean } = {}) {
   return { vault, setOk: (v: boolean) => (ok = v) };
 }
 
-function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal } = {}) {
+function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string> } = {}) {
   let now = 1_000_000;
   let n = 0;
-  const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: { repositories: ['acme/api', 'acme/web'], level: 'write' }, [B]: { repositories: ['acme/api'], level: 'read' } };
+  const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: acc('write', ['acme/api', 'acme/web']), [B]: acc('read', ['acme/api']) };
   const kinds: Record<string, string> = o.kinds ?? {};
+  const vis: Record<string, RepoVisibility | number> = o.vis ?? {};
+  const visLookup = vi.fn(async (repo: string): Promise<RepoVisibility> => {
+    const v = vis[repo];
+    if (typeof v === 'number') throw new GithubScopeError(v, 'the repository visibility request');
+    if (!v) throw new GithubScopeError(404, 'the repository visibility request');
+    return v;
+  });
   let notReady: NotReady | null = o.notReady ?? null;
   let login = 'octocat';
   const revoke = vi.fn(async (_t: string) => undefined);
@@ -70,10 +82,12 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Rec
     source: async () => (notReady ?? { ok: true, minter: { login, mint } }),
     now: () => now,
     log: (e) => logs.push(e),
-    onTokensChanged: changed
+    onTokensChanged: changed,
+    visibility: visLookup,
+    ...(o.denied ? { requests: { recentlyDenied: (ws: string, repo: string) => o.denied!.has(`${ws} ${repo}`) } } : {})
   });
   return {
-    broker, mint, revoke, logs, changed, access, minted, vault, journal,
+    broker, mint, revoke, logs, changed, access, vis, visLookup, minted, vault, journal,
     journaled: async () => (await journal.list()).map(([, e]) => e.token).sort(),
     tick: (ms: number) => (now += ms),
     setNotReady: (v: NotReady | null) => (notReady = v),
@@ -109,7 +123,7 @@ describe('GithubTokenBroker.token', () => {
     await expect(r.broker.token(A, { repo: 'acme/secret' })).rejects.toThrow(msgNotInList('acme/secret'));
     await expect(r.broker.token(A, { repo: 'acme/*' })).rejects.toThrow(/isn't in this workspace's GitHub access/);
     await expect(r.broker.token(A, {})).rejects.toThrow(/isn't in this workspace's GitHub access/);
-    r.access[A] = { repositories: ['acme/web'], level: 'write' };
+    r.access[A] = acc('write', ['acme/web']);
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNotInList('acme/api'));
     r.access[A] = undefined;
     await expect(r.broker.token(A, { repo: 'acme/web' })).rejects.toThrow(msgNotInList('acme/web'));
@@ -117,8 +131,15 @@ describe('GithubTokenBroker.token', () => {
     expect(r.logs.every((l) => l.outcome === 'refused')).toBe(true);
   });
 
+  it('masks token-shaped text echoed from a malformed repo, fine-grained PATs included', async () => {
+    const r = rig();
+    await expect(r.broker.token(A, { repo: 'x github_pat_11ABCDEF0123_secretpart' })).rejects.toThrow(/gh\?_…/);
+    await expect(r.broker.token(A, { repo: 'ghp_classicSECRET' })).rejects.toThrow(/gh\?_…/);
+    expect(JSON.stringify(r.logs)).not.toMatch(/github_pat_|secretpart|classicSECRET/);
+  });
+
   it('refuses local, remote and unknown callers', async () => {
-    const r = rig({ kinds: { L: 'local', R: 'remote' }, access: { L: { repositories: ['acme/api'], level: 'write' }, R: { repositories: ['acme/api'], level: 'write' } } });
+    const r = rig({ kinds: { L: 'local', R: 'remote' }, access: { L: acc('write', ['acme/api']), R: acc('write', ['acme/api']) } });
     for (const id of ['L', 'R', 'GONE']) await expect(r.broker.token(id, { repo: 'acme/api' })).rejects.toThrow(MSG_NOT_CONTAINER);
     expect(r.mint).not.toHaveBeenCalled();
   });
@@ -173,9 +194,8 @@ describe('GithubTokenBroker.token', () => {
     });
     const p = r.broker.token(A, { repo: 'acme/api' });
     await vi.waitFor(() => expect(release).toBeDefined());
-    const prev = r.access[A];
-    r.access[A] = { repositories: ['acme/web'], level: 'write' };
-    await r.broker.accessChanged(A, r.access[A], prev);
+    r.access[A] = acc('write', ['acme/web']);
+    await r.broker.accessChanged(A, r.access[A]);
     release();
     await expect(p).rejects.toThrow(MSG_ACCESS_CHANGED);
     expect(r.revoke).toHaveBeenCalledWith('ghu_race');
@@ -189,6 +209,128 @@ describe('GithubTokenBroker.token', () => {
     await r.broker.revokeToken(A, { token });
     await r.broker.token(A, { repo: `acme/${token}` }).catch(() => undefined);
     expect(JSON.stringify(r.logs)).not.toContain('ghu_tok1');
+  });
+});
+
+describe('GithubTokenBroker rules and requests', () => {
+  it('mints for a repo a wildcard covers, scoped to that one repo', async () => {
+    const r = rig({ access: { [A]: acc('write', ['acme/*', 'octo/svc-*']) } });
+    await r.broker.token(A, { repo: 'Acme/Anything' });
+    expect(r.mint).toHaveBeenLastCalledWith('acme/anything', levelPermissions('write'));
+    await r.broker.token(A, { repo: 'octo/svc-api' });
+    expect(r.mint).toHaveBeenLastCalledWith('octo/svc-api', levelPermissions('write'));
+    await expect(r.broker.token(A, { repo: 'octo/web' })).rejects.toThrow(msgNotInList('octo/web'));
+  });
+
+  it('mints at the level of the first live matching rule; expired rows give nothing', async () => {
+    const r = rig({
+      access: { [A]: { rules: [rule('acme/api', { level: 'write-prs', expiresAt: 1_000_000 + HOUR, id: 'g' }), rule('old/*', { level: 'read', expiresAt: 1, id: 'h' }), rule('acme/*', { level: 'read' })] } }
+    });
+    await r.broker.token(A, { repo: 'acme/api' });
+    expect(r.mint).toHaveBeenLastCalledWith('acme/api', levelPermissions('write-prs'));
+    await r.broker.token(A, { repo: 'acme/web' });
+    expect(r.mint).toHaveBeenLastCalledWith('acme/web', levelPermissions('read'));
+    await expect(r.broker.token(A, { repo: 'old/x' })).rejects.toThrow(msgNotInList('old/x'));
+  });
+
+  it('asks instead of refusing when the workspace asks, and only once per command', async () => {
+    const r = rig({ access: { [A]: acc('read', ['acme/api']) }, denied: new Set() });
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/web', level: 'read' })).resolves.toEqual({ ask: true });
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/api', level: 'write' })).resolves.toEqual({ ask: true });
+    // After the answer: whatever coverage there is, at its own level.
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/api', level: 'write', asked: true })).resolves.toMatchObject({ token: expect.any(String) });
+    expect(r.mint).toHaveBeenLastCalledWith('acme/api', levelPermissions('read'));
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/web', asked: true })).rejects.toThrow(msgNotInList('acme/web'));
+    // Without a level (older helpers), any coverage is enough.
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/api' })).resolves.toMatchObject({ token: expect.any(String) });
+  });
+
+  it('a recent denial or the deny policy refuses without asking', async () => {
+    const r = rig({ access: { [A]: acc('write', ['acme/api']), [B]: acc('write', ['acme/api'], 'deny') }, denied: new Set([`${A} acme/web`]) });
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/web' })).rejects.toThrow(msgDenied('acme/web'));
+    await expect(r.broker.tokenOrAsk(B, { repo: 'acme/web' })).rejects.toThrow(msgPolicyDeny('acme/web'));
+    expect(r.logs.map((l) => l.code)).toEqual(['recently-denied', 'policy-deny']);
+  });
+
+  it('allow-read mints read for any repo without asking', async () => {
+    const r = rig({ access: { [A]: acc('write', [], 'allow-read') }, denied: new Set() });
+    await r.broker.tokenOrAsk(A, { repo: 'any/repo', level: 'read' });
+    expect(r.mint).toHaveBeenLastCalledWith('any/repo', levelPermissions('read'));
+    await expect(r.broker.tokenOrAsk(A, { repo: 'any/repo', level: 'write' })).resolves.toEqual({ ask: true });
+  });
+
+  it('allow-read never reaches a repo a rule’s toggles leave out: refused with the reason, not asked', async () => {
+    const r = rig({ access: { [A]: { rules: [rule('imioimi/*', { private: false })], requests: 'allow-read' } }, vis: { 'imioimi/secret': 'private', 'imioimi/fleet': 'public' }, denied: new Set() });
+    await expect(r.broker.tokenOrAsk(A, { repo: 'imioimi/secret', level: 'read' })).rejects.toThrow(
+      "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
+    );
+    await expect(r.broker.tokenOrAsk(A, { repo: 'imioimi/secret' })).rejects.toThrow(/is private/);
+    expect(r.mint).not.toHaveBeenCalled();
+    await r.broker.tokenOrAsk(A, { repo: 'other/repo', level: 'read' });
+    expect(r.mint).toHaveBeenLastCalledWith('other/repo', levelPermissions('read'));
+  });
+
+  it('allow-read: a repo that turns private under a public-only rule loses its read token', async () => {
+    const r = rig({ access: { [A]: { rules: [rule('imioimi/*', { private: false, level: 'read' })], requests: 'allow-read' } }, vis: { 'imioimi/x': 'public' } });
+    const t = await r.broker.token(A, { repo: 'imioimi/x' });
+    await r.broker.visibilityChanged('imioimi/x', 'private');
+    expect(r.revoke.mock.calls.map((c) => c[0])).toEqual([t.token]);
+  });
+
+  it('a rule change revokes only tokens the new rules no longer reach', async () => {
+    const tmp = rule('x/*', { level: 'write', expiresAt: 9e15, id: 'g' });
+    const r = rig({ access: { [A]: { rules: [tmp, rule('acme/api')] } } });
+    const api = await r.broker.token(A, { repo: 'acme/api' });
+    const x = await r.broker.token(A, { repo: 'x/y' });
+    await r.broker.accessChanged(A, { rules: [{ ...tmp, level: 'write-prs' }, rule('acme/api')] });
+    expect(r.revoke).not.toHaveBeenCalled();
+    await r.broker.accessChanged(A, { rules: [rule('acme/api')] });
+    expect(r.revoke.mock.calls.map((c) => c[0])).toEqual([x.token]);
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'revoked', cause: 'access', repo: 'x/y' });
+    void api;
+  });
+});
+
+describe('GithubTokenBroker visibility toggles', () => {
+  const imi = (): Record<string, GithubAccess | undefined> => ({ [A]: { rules: [rule('imioimi/*', { private: false })] }, [B]: { rules: [rule('imioimi/*')] } });
+
+  it('checks visibility only for one-toggle rules, and mints when it matches', async () => {
+    const r = rig({ access: imi(), vis: { 'imioimi/fleet': 'public' } });
+    await r.broker.token(A, { repo: 'ImIOImI/fleet' });
+    expect(r.visLookup).toHaveBeenCalledWith('imioimi/fleet');
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'issued', visibility: 'public' });
+    r.visLookup.mockClear();
+    await r.broker.token(B, { repo: 'imioimi/fleet' });
+    expect(r.visLookup).not.toHaveBeenCalled();
+  });
+
+  it('refuses a repo the toggles leave out, naming the reason', async () => {
+    const r = rig({ access: imi(), vis: { 'imioimi/secret': 'private', 'imioimi/corp': 'internal' } });
+    await expect(r.broker.token(A, { repo: 'imioimi/secret' })).rejects.toThrow(
+      "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
+    );
+    await expect(r.broker.token(A, { repo: 'imioimi/corp' })).rejects.toThrow(/imioimi\/corp is internal/);
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'refused', code: 'visibility-excluded', visibility: 'internal' });
+    expect(r.mint).not.toHaveBeenCalled();
+  });
+
+  it('a 404 or 403 from the visibility check is no access: refused, nothing minted', async () => {
+    const r = rig({ access: imi(), vis: { 'imioimi/gone': 404, 'imioimi/forbidden': 403 } });
+    await expect(r.broker.token(A, { repo: 'imioimi/gone' })).rejects.toThrow(msgNoAccess('imioimi/gone', 'octocat'));
+    await expect(r.broker.token(A, { repo: 'imioimi/forbidden' })).rejects.toThrow(msgNoAccess('imioimi/forbidden', 'octocat'));
+    expect(r.logs.map((l) => l.code)).toEqual(['visibility-404', 'visibility-403']);
+    expect(r.mint).not.toHaveBeenCalled();
+  });
+
+  it('a visibility change revokes the tokens no rule allows any more', async () => {
+    const r = rig({ access: imi(), vis: { 'imioimi/fleet': 'public' } });
+    const a = await r.broker.token(A, { repo: 'imioimi/fleet' });
+    const b = await r.broker.token(B, { repo: 'imioimi/fleet' });
+    await r.broker.visibilityChanged('imioimi/fleet', 'private');
+    expect(r.revoke.mock.calls.map((c) => c[0])).toEqual([a.token]);
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'revoked', cause: 'visibility', workspaceId: A });
+    expect(r.broker.usage(B).outstanding).toBe(1);
+    void b;
   });
 });
 
@@ -237,12 +379,12 @@ describe('GithubTokenBroker revocation', () => {
     const api = await r.broker.token(A, { repo: 'acme/api' });
     const web = await r.broker.token(A, { repo: 'acme/web' });
     const other = await r.broker.token(B, { repo: 'acme/api' });
-    await r.broker.accessChanged(A, { repositories: ['acme/web'], level: 'write' }, { repositories: ['acme/api', 'acme/web'], level: 'write' });
+    await r.broker.accessChanged(A, acc('write', ['acme/web']));
     expect(r.revoke.mock.calls.map((c) => c[0])).toEqual([api.token]);
-    await r.broker.accessChanged(A, { repositories: ['acme/web'], level: 'read' }, { repositories: ['acme/web'], level: 'write' });
+    await r.broker.accessChanged(A, acc('read', ['acme/web']));
     expect(r.revoke.mock.calls.map((c) => c[0])).toEqual([api.token, web.token]);
     expect(r.broker.usage(B).outstanding).toBe(1);
-    await r.broker.accessChanged(B, undefined, { repositories: ['acme/api'], level: 'read' });
+    await r.broker.accessChanged(B, undefined);
     expect(r.revoke.mock.calls.map((c) => c[0])).toContain(other.token);
   });
 
@@ -383,7 +525,7 @@ describe('GithubTokenBroker journal (D237)', () => {
     ['undelivered', async (r: ReturnType<typeof rig>, t: string) => r.broker.revokeUndelivered(A, t)],
     ['sweep', async (r: ReturnType<typeof rig>) => (r.tick(SWEEP_AFTER_MS), r.broker.sweep())],
     ['expiry', async (r: ReturnType<typeof rig>) => (r.tick(HOUR), r.broker.sweep())],
-    ['access change', async (r: ReturnType<typeof rig>) => r.broker.accessChanged(A, undefined, r.access[A])],
+    ['access change', async (r: ReturnType<typeof rig>) => r.broker.accessChanged(A, undefined)],
     ['workspace removal', async (r: ReturnType<typeof rig>) => r.broker.forgetWorkspace(A)],
     ['revoke-all', async (r: ReturnType<typeof rig>) => r.broker.revokeAll('sign-out')],
     ['a revoke answered 401', async (r: ReturnType<typeof rig>, t: string) => {
@@ -425,7 +567,7 @@ describe('GithubTokenBroker journal (D237)', () => {
       if (i % 3 === 0) ops.push(r.broker.revokeToken(i % 2 ? A : B, { token: tokens[i].token }));
       ops.push(r.broker.token(A, { repo: 'acme/web' }));
     }
-    ops.push(r.broker.accessChanged(B, undefined, r.access[B]));
+    ops.push(r.broker.accessChanged(B, undefined));
     await Promise.all(ops);
     const outstanding = r.broker.usage(A).outstanding + r.broker.usage(B).outstanding;
     const journaled = await r.journaled();
