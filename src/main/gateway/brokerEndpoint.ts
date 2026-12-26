@@ -15,11 +15,17 @@ export interface BrokerInspect {
   } | null;
 }
 
-export function windowsBrokerEndpoint(id: string, info: BrokerInspect, gatewayCaPem: () => string | null): BrokerTcpEndpoint {
+export interface GatewayClientTls {
+  ca: string;
+  cert: string;
+  key: string;
+}
+
+export function windowsBrokerEndpoint(id: string, info: BrokerInspect, gatewayTls: () => GatewayClientTls | null): BrokerTcpEndpoint {
   if (isBehindGateway(id, info.NetworkSettings?.Networks)) {
-    const ca = gatewayCaPem();
-    if (!ca) throw new Error(`the network gateway's certificates aren't ready yet for workspace ${id}`);
-    return { host: '127.0.0.1', port: BROKER_SNI_PORT, tls: { servername: brokerServerName(id), ca } };
+    const t = gatewayTls();
+    if (!t) throw new Error(`the network gateway's certificates aren't ready yet for workspace ${id}`);
+    return { host: '127.0.0.1', port: BROKER_SNI_PORT, tls: { servername: brokerServerName(id), ...t } };
   }
   const binding = info.NetworkSettings?.Ports?.[BROKER_TCP_KEY]?.[0];
   if (!binding?.HostPort) {

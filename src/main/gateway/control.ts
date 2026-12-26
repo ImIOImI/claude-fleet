@@ -54,8 +54,8 @@ export interface ConnectionEvent {
 export type GatekeeperEvent = AskEvent | DecisionEvent | ConnectionEvent;
 
 export class StaleRevisionError extends Error {
-  constructor(readonly sent: number) {
-    super(`gatekeeper rejected state revision ${sent} as stale`);
+  constructor(readonly sent: number, readonly current?: number) {
+    super(`gatekeeper rejected state revision ${sent} as stale${current !== undefined ? ` (at ${current})` : ''}`);
   }
 }
 
@@ -113,7 +113,16 @@ export class GatekeeperClient {
 
   async putState(state: GatewayState): Promise<{ stateRevision: number }> {
     const r = await this.request('PUT', '/v1/state', state);
-    if (r.status === 409) throw new StaleRevisionError(state.revision);
+    if (r.status === 409) {
+      let current: number | undefined;
+      try {
+        const n = (JSON.parse(r.body) as { stateRevision?: unknown }).stateRevision;
+        if (typeof n === 'number') current = n;
+      } catch {
+        /* body is optional */
+      }
+      throw new StaleRevisionError(state.revision, current);
+    }
     if (r.status < 200 || r.status >= 300) throw new ControlHttpError(r.status, r.body);
     return JSON.parse(r.body || '{}') as { stateRevision: number };
   }

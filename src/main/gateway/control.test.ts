@@ -32,7 +32,8 @@ unixOnly('gatekeeper control client over a Unix socket', () => {
   it('PUTs state and maps a stale revision to StaleRevisionError', async () => {
     const s = { revision: 5, egress: { denyCidrs: [] }, workspaces: [] };
     expect(await client.putState(s)).toEqual({ stateRevision: 5 });
-    await expect(client.putState({ ...s, revision: 5 })).rejects.toBeInstanceOf(StaleRevisionError);
+    await expect(client.putState({ ...s, revision: 4 })).rejects.toMatchObject({ sent: 4, current: 5 });
+    await expect(client.putState({ ...s, revision: 3 })).rejects.toBeInstanceOf(StaleRevisionError);
     expect(gk.states.map((x) => x.revision)).toEqual([5]);
   });
 

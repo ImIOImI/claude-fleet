@@ -7,7 +7,7 @@
 //   <userData>/gateway/tls/     mounted read-only at /etc/gatekeeper/tls:
 //     server.pem, server-key.pem  control listener (127.0.0.1, localhost)
 //     client-ca.pem               gateway CA cert (verifies the app's client cert)
-//     broker.pem, broker-key.pem  broker SNI listener (*.broker.fleet)
+//     broker-server.pem, broker-server-key.pem  broker SNI listener (*.broker.fleet; requires the app client cert)
 
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
@@ -49,7 +49,7 @@ export async function ensureGatewayTls(userData: string, now = new Date()): Prom
   mkdirSync(clientDir, { recursive: true, mode: 0o700 });
   const ca = await ensureCa(join(base, 'ca'), now, 'CN=claude-fleet gateway CA');
   await ensureServerCertAt(join(tlsDir, 'server.pem'), join(tlsDir, 'server-key.pem'), ca, 'CN=cf-gateway control', CONTROL_CERT_SANS, now);
-  await ensureServerCertAt(join(tlsDir, 'broker.pem'), join(tlsDir, 'broker-key.pem'), ca, 'CN=broker.fleet', BROKER_CERT_SANS, now);
+  await ensureServerCertAt(join(tlsDir, 'broker-server.pem'), join(tlsDir, 'broker-server-key.pem'), ca, 'CN=broker.fleet', BROKER_CERT_SANS, now);
   writeAtomic(join(tlsDir, 'client-ca.pem'), ca.certPem, 0o644);
 
   const certPath = join(clientDir, 'cert.pem');

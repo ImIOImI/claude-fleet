@@ -296,8 +296,8 @@ export interface BrokerPortInfo {
  *   'error'   (Error)            — socket-level error
  *   'close'   ()                 — socket closed
  */
-/** TLS to a broker behind the gateway's SNI listener (Windows, D257). */
-export interface BrokerTlsOptions { servername: string; ca: string }
+/** TLS to a broker behind the gateway's SNI listener (Windows, D257); the gateway requires the app's client cert. */
+export interface BrokerTlsOptions { servername: string; ca: string; cert: string; key: string }
 
 /** A broker's TCP listener (Windows, remote). `token` is sent as the AUTH first frame; with `tls`, reached through the gateway. */
 export interface BrokerTcpEndpoint { host: string; port: number; token?: string; tls?: BrokerTlsOptions }
@@ -311,6 +311,8 @@ export function openBrokerSocket(endpoint: string | BrokerTcpEndpoint): { socket
     port: endpoint.port,
     servername: endpoint.tls.servername,
     ca: endpoint.tls.ca,
+    cert: endpoint.tls.cert,
+    key: endpoint.tls.key,
     minVersion: 'TLSv1.2'
   });
   return { socket, readyEvent: 'secureConnect' };

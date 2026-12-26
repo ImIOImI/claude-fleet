@@ -12,6 +12,7 @@ import { MCP_TCP_PORT } from '../mcpSocket.js';
 import { dockerTcpPort } from '../dockerProxy/index.js';
 import { listWorkspaceManifests } from '../workspaces.js';
 import type { AskHandler } from './asks.js';
+import type { GatewayClientTls } from './brokerEndpoint.js';
 import { CONTAINER_CONTROL_SOCKET, CONTROL_HOST_PORT, GATEWAY_CONTAINER } from './constants.js';
 import { GatekeeperClient } from './control.js';
 import type { GatewayContainerInfo, GatewayDocker } from './lifecycle.js';
@@ -80,7 +81,7 @@ async function execInGateway(containerId: string, cmd: string[]): Promise<string
   });
 }
 
-let gatewayCa: string | null = null;
+let clientTls: GatewayClientTls | null = null;
 
 let instance: GatewayManager | null = null;
 
@@ -124,7 +125,7 @@ export function getGateway(): GatewayManager {
       }
       const { ensureGatewayTls } = await import('./tlsFiles.js');
       const t = await ensureGatewayTls(userData);
-      gatewayCa = t.caPem;
+      clientTls = { ca: t.caPem, cert: t.client.certPem, key: t.client.keyPem };
       return new GatekeeperClient({ kind: 'tls', host: '127.0.0.1', port: CONTROL_HOST_PORT, ca: t.caPem, cert: t.client.certPem, key: t.client.keyPem });
     },
     daemonInfo: async () => {
@@ -142,15 +143,20 @@ export function getGateway(): GatewayManager {
   return instance;
 }
 
-/** The gateway CA (Windows), which signs the broker SNI cert; read from disk before the gateway has started this run. */
-export function gatewayCaPem(): string | null {
-  if (gatewayCa) return gatewayCa;
+/** Windows: the gateway CA and the app's client cert for the broker SNI listener; read from disk before the gateway has started this run. */
+export function gatewayClientTls(): GatewayClientTls | null {
+  if (clientTls) return clientTls;
   try {
-    gatewayCa = readFileSync(join(gatewayDir(app.getPath('userData')), 'ca', 'ca.pem'), 'utf8');
+    const base = gatewayDir(app.getPath('userData'));
+    clientTls = {
+      ca: readFileSync(join(base, 'ca', 'ca.pem'), 'utf8'),
+      cert: readFileSync(join(base, 'client', 'cert.pem'), 'utf8'),
+      key: readFileSync(join(base, 'client', 'key.pem'), 'utf8')
+    };
   } catch {
     return null;
   }
-  return gatewayCa;
+  return clientTls;
 }
 
 /** PR 4 wires the popup here; tests inject decisions. Null restores deny-with-audit. */

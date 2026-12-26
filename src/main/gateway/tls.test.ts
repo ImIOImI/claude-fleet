@@ -30,12 +30,12 @@ describe('gateway certificates', () => {
     const control = new X509Certificate(readFileSync(join(dir, 'server.pem'), 'utf8'));
     expect(control.checkIP('127.0.0.1')).toBe('127.0.0.1');
     expect(control.checkIssued(ca)).toBe(true);
-    const broker = new X509Certificate(readFileSync(join(dir, 'broker.pem'), 'utf8'));
+    const broker = new X509Certificate(readFileSync(join(dir, 'broker-server.pem'), 'utf8'));
     expect(broker.checkHost(`${ID.toLowerCase()}.broker.fleet`)).toBeTruthy();
     expect(broker.checkHost('cf-gateway')).toBeUndefined();
     const again = await ensureGatewayTls(ud);
     expect(again.client.certPem).toBe(t.client.certPem);
-    expect(new X509Certificate(readFileSync(join(dir, 'broker.pem'), 'utf8')).fingerprint256).toBe(broker.fingerprint256);
+    expect(new X509Certificate(readFileSync(join(dir, 'broker-server.pem'), 'utf8')).fingerprint256).toBe(broker.fingerprint256);
   });
 
   it('uses a CA separate from the Docker proxy CA', async () => {
@@ -86,8 +86,8 @@ describe('control over mTLS (Windows transport)', () => {
 
 describe('broker through the gateway SNI listener', () => {
   it('resolves a container on ws-<id> to 127.0.0.1:7073 with SNI and the gateway CA', () => {
-    const ep = windowsBrokerEndpoint(ID, { NetworkSettings: { Networks: { [`ws-${ID}`]: {} } } }, () => 'CA');
-    expect(ep).toEqual({ host: '127.0.0.1', port: 7073, tls: { servername: `${ID.toLowerCase()}.broker.fleet`, ca: 'CA' } });
+    const ep = windowsBrokerEndpoint(ID, { NetworkSettings: { Networks: { [`ws-${ID}`]: {} } } }, () => ({ ca: 'CA', cert: 'C', key: 'K' }));
+    expect(ep).toEqual({ host: '127.0.0.1', port: 7073, tls: { servername: `${ID.toLowerCase()}.broker.fleet`, ca: 'CA', cert: 'C', key: 'K' } });
   });
 
   it('keeps the published 7070 for a container not yet moved', () => {
@@ -97,12 +97,18 @@ describe('broker through the gateway SNI listener', () => {
     expect(() => windowsBrokerEndpoint(ID, { NetworkSettings: { Networks: { [`ws-${ID}`]: {} } } }, () => null)).toThrow(/certificates/);
   });
 
-  it('handshakes with SNI, verifies the broker cert and sends AUTH first', async () => {
+  it('handshakes with SNI and the app client cert, verifies the broker cert and sends AUTH first', async () => {
     const t = await ensureGatewayTls(ud);
     const dir = join(ud, 'gateway', 'tls');
     let sni: string | undefined;
     const first = new Promise<{ type: FrameType; payload: Buffer }>((resolve) => {
-      const server = tls.createServer({ cert: readFileSync(join(dir, 'broker.pem')), key: readFileSync(join(dir, 'broker-key.pem')) }, (s) => {
+      const server = tls.createServer({
+        cert: readFileSync(join(dir, 'broker-server.pem')),
+        key: readFileSync(join(dir, 'broker-server-key.pem')),
+        ca: readFileSync(join(dir, 'client-ca.pem')),
+        requestCert: true,
+        rejectUnauthorized: true
+      }, (s) => {
         sni = s.servername || undefined;
         const r = new FrameReader();
         s.on('data', (c: Buffer) => {
@@ -116,7 +122,7 @@ describe('broker through the gateway SNI listener', () => {
       });
       server.listen(0, '127.0.0.1', async () => {
         const port = (server.address() as AddressInfo).port;
-        const ep = windowsBrokerEndpoint(ID, { NetworkSettings: { Networks: { [`ws-${ID}`]: {} } } }, () => t.caPem);
+        const ep = windowsBrokerEndpoint(ID, { NetworkSettings: { Networks: { [`ws-${ID}`]: {} } } }, () => ({ ca: t.caPem, cert: t.client.certPem, key: t.client.keyPem }));
         const client = new BrokerClient({ ...ep, port, token: 'tok' });
         client.on('error', () => {});
         await client.ready();
@@ -136,7 +142,7 @@ describe('broker through the gateway SNI listener', () => {
     const server = tls.createServer({ cert: bad.certPem, key: bad.keyPem }, (s) => s.destroy());
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const port = (server.address() as AddressInfo).port;
-    const client = new BrokerClient({ host: '127.0.0.1', port, tls: { servername: `${ID.toLowerCase()}.broker.fleet`, ca: t.caPem } });
+    const client = new BrokerClient({ host: '127.0.0.1', port, tls: { servername: `${ID.toLowerCase()}.broker.fleet`, ca: t.caPem, cert: t.client.certPem, key: t.client.keyPem } });
     await expect(client.ready()).rejects.toThrow();
     server.close();
   });

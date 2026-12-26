@@ -70,7 +70,7 @@ export class StatePusher {
       await this.send(body);
     } catch (e) {
       if (!(e instanceof StaleRevisionError)) throw e;
-      const seen = (await this.deps.client.health()).stateRevision ?? 0;
+      const seen = e.current ?? (await this.deps.client.health()).stateRevision ?? 0;
       this.revision = Math.max(this.revision, seen);
       await this.send(body);
     }

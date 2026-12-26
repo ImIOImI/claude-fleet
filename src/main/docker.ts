@@ -81,7 +81,7 @@ import {
 } from './workspaceNetwork.js';
 import { CONTAINER_DOCKER_DIR, containerDockerEnv, dockerSocketDir, dockerTransport, imageStoreFor } from './dockerProxy/index.js';
 import type { WorkspaceNetwork } from '../preload/networkPolicy.js';
-import { gatewayCaPem, getGateway } from './gateway/index.js';
+import { gatewayClientTls, getGateway } from './gateway/index.js';
 import { isBehindGateway } from './gateway/networks.js';
 import { appEndpointHost } from './gateway/containerEnv.js';
 import { windowsBrokerEndpoint } from './gateway/brokerEndpoint.js';
@@ -148,7 +148,7 @@ async function brokerEndpointFromInfo(
   info: Docker.ContainerInspectInfo
 ): Promise<BrokerEndpoint> {
   if (!isWindows) return workspaceBrokerSocket(workspaceId);
-  const endpoint = windowsBrokerEndpoint(workspaceId, info, gatewayCaPem);
+  const endpoint = windowsBrokerEndpoint(workspaceId, info, gatewayClientTls);
   const token = await resolveBrokerToken(workspaceBrokerTokenPath(workspaceId), info.Config?.Env);
   return { ...endpoint, ...(token ? { token } : {}) };
 }

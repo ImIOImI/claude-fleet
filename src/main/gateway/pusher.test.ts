@@ -40,6 +40,21 @@ describe('StatePusher', () => {
     expect(c.seen).toEqual([501]);
   });
 
+  it('uses the revision a 409 reports without asking health', async () => {
+    const seen: number[] = [];
+    const c = {
+      putState: vi.fn(async (st: GatewayState) => {
+        if (st.revision <= 900) throw new StaleRevisionError(st.revision, 900);
+        seen.push(st.revision);
+        return { stateRevision: st.revision };
+      }),
+      health: vi.fn()
+    };
+    await new StatePusher({ client: c, collect: async () => body, initialRevision: 1 }).push();
+    expect(seen).toEqual([901]);
+    expect(c.health).not.toHaveBeenCalled();
+  });
+
   it('coalesces pushes requested during a push into one more', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

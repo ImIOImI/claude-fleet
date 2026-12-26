@@ -47,7 +47,7 @@ export class FakeGatekeeper {
       };
       if (req.method === 'GET' && req.url === '/v1/health') return json(200, { ok: true, version: 'test', envoy: { running: true, restarts: 0 }, stateRevision: this.stateRevision });
       if (req.method === 'PUT' && req.url === '/v1/state') {
-        if (typeof body?.revision !== 'number' || body.revision <= this.stateRevision) return json(409, { error: 'stale revision' });
+        if (typeof body?.revision !== 'number' || body.revision < this.stateRevision) return json(409, { error: 'stale revision', stateRevision: this.stateRevision });
         this.stateRevision = body.revision;
         this.states.push(body);
         return json(200, { stateRevision: this.stateRevision });
