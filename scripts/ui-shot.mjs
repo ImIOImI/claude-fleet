@@ -7,11 +7,12 @@
 //
 // --script default-exports `async (window, { app, shot }) => {}`; `window` is
 // the Playwright Page, `shot(name)` saves <out>/<name>.png. Without --script,
-// or when the script takes no shots, one full-window `app.png` is saved.
+// or when the script takes no shots, one full-window `app.png` is saved. Each
+// visible embedded view (browser tab) is also saved as `<name>.view-N.png`.
 
 import { _electron as electron } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -130,6 +131,22 @@ async function capture(opts, outDir, userDataDir, scratch, saved) {
       await window.screenshot({ path: file });
       saved.push(file);
       console.log(file);
+      // Embedded WebContentsViews (browser tabs) aren't in the page screenshot.
+      const views = await app.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        const out = [];
+        for (const v of win?.contentView.children ?? []) {
+          if (!v.webContents || !v.getVisible()) continue;
+          out.push((await v.webContents.capturePage()).toPNG().toString('base64'));
+        }
+        return out;
+      });
+      views.forEach((b64, i) => {
+        const viewFile = file.replace(/\.png$/, `.view-${i + 1}.png`);
+        writeFileSync(viewFile, Buffer.from(b64, 'base64'));
+        saved.push(viewFile);
+        console.log(viewFile);
+      });
       return file;
     };
 
