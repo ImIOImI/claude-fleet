@@ -24,6 +24,9 @@
 //	                              127.0.0.1) and the remote workspace pod
 //	                              (behind the Istio sidecar).
 //	                              (default: unset → unix)
+//	CLAUDE_FLEET_BROKER_TOKEN     TCP only: every connection must open with
+//	                              AUTH {token}. Unset → unauthenticated (legacy
+//	                              containers, mesh) with a warning off-mesh.
 //	CLAUDE_FLEET_BROKER_REQUIRE_MESH  "1": wait up to 60 s for the Istio
 //	                              sidecar (FLEET_MESH_READY_URL, default
 //	                              http://127.0.0.1:15021/healthz/ready) and
@@ -99,6 +102,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
+	token, err := authToken(ln.Addr().Network(), os.Getenv, log.Printf)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	// Keeps it out of sessions' env (and so out of transcripts).
+	_ = os.Unsetenv("CLAUDE_FLEET_BROKER_TOKEN")
 
 	bus := &notify.Bus{}
 	mgr := session.NewManager(session.ManagerConfig{ClaudeExec: claudeExec, RingBufBytes: ringBytes, OnChange: bus.Notify,
@@ -107,7 +116,7 @@ func main() {
 	reader := activity.Reader{Dir: activity.DefaultDir(os.Getenv)}
 	d := drain.New(dcfg, mgr, reader.Of, time.Now, instance, bus)
 	srv := server.New(mgr)
-	srv.Drain, srv.Bus, srv.Instance = d, bus, instance
+	srv.Drain, srv.Bus, srv.Instance, srv.AuthToken = d, bus, instance, token
 	go d.Run(ctx)
 
 	ctlLn, err := openControl(ctx, drainOn, os.Getenv)
@@ -134,7 +143,7 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	go handleSignals(sigCh, drainOn, d, watchFlush, func() { cancel(); _ = ln.Close() })
 
-	log.Printf("listening on %s (ring=%d, claude=%q, drain=%v, instance=%s)", listenAddr, ringBytes, claudeExec, drainOn, instance)
+	log.Printf("listening on %s (ring=%d, claude=%q, drain=%v, auth=%v, instance=%s)", listenAddr, ringBytes, claudeExec, drainOn, token != "", instance)
 	if err := srv.Serve(ctx, ln); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
 		log.Printf("serve error: %v", err)
 	}

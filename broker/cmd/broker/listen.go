@@ -66,3 +66,26 @@ func listen(ctx context.Context, getenv func(string) string, meshWait time.Durat
 	}
 	return ln, path, nil
 }
+
+const minTokenLen = 32
+
+// authToken is the token TCP connections must present. The unix socket is
+// guarded by file permissions; a TCP listener without CLAUDE_FLEET_BROKER_TOKEN
+// stays open for containers created before the token existed, and under the
+// mesh, where mTLS authenticates callers.
+func authToken(network string, getenv func(string) string, logf func(string, ...any)) (string, error) {
+	if network != "tcp" {
+		return "", nil
+	}
+	tok := getenv("CLAUDE_FLEET_BROKER_TOKEN")
+	if tok == "" {
+		if getenv("CLAUDE_FLEET_BROKER_REQUIRE_MESH") != "1" {
+			logf("WARNING: TCP listener has no CLAUDE_FLEET_BROKER_TOKEN; anything that can reach it controls every session. Recreate the workspace.")
+		}
+		return "", nil
+	}
+	if len(tok) < minTokenLen {
+		return "", fmt.Errorf("CLAUDE_FLEET_BROKER_TOKEN must be at least %d characters", minTokenLen)
+	}
+	return tok, nil
+}
