@@ -264,3 +264,134 @@ pub async fn serve_tls(app: Arc<App>, addr: std::net::SocketAddr, cfg: rustls::S
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::Timing;
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Pki {
+        ca: rcgen::Certificate,
+        ca_key: KeyPair,
+    }
+
+    impl Pki {
+        fn new() -> Pki {
+            let mut p = CertificateParams::new(vec![]).unwrap();
+            p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let ca_key = KeyPair::generate().unwrap();
+            Pki { ca: p.self_signed(&ca_key).unwrap(), ca_key }
+        }
+
+        fn leaf(&self, name: &str) -> (String, String) {
+            let key = KeyPair::generate().unwrap();
+            let cert = CertificateParams::new(vec![name.to_string()])
+                .unwrap()
+                .signed_by(&key, &self.ca, &self.ca_key)
+                .unwrap();
+            (cert.pem(), key.serialize_pem())
+        }
+    }
+
+    fn app() -> Arc<App> {
+        let dir = std::env::temp_dir().join(format!("gk-ctl-{}", std::process::id()));
+        Arc::new(App {
+            gate: Gate::new(Timing::default()),
+            resolver: Arc::new(Resolver::fixed(Default::default())),
+            writer: Mutex::new(Writer::new(crate::xds::Paths {
+                xds_dir: dir,
+                tls_dir: "/nonexistent".into(),
+                authz: "127.0.0.1:9191".parse().unwrap(),
+                dns: "127.0.0.1:5353".parse().unwrap(),
+                admin: "127.0.0.1:9901".parse().unwrap(),
+            })),
+            envoy: Arc::new(EnvoyStatus::default()),
+            probe: Probe { interfaces: false },
+        })
+    }
+
+    async fn health_over_tls(port: u16, server_ca: &str, client: Option<(&str, &str)>) -> Result<String, String> {
+        let mut roots = rustls::RootCertStore::empty();
+        for c in rustls_pemfile::certs(&mut server_ca.as_bytes()) {
+            roots.add(c.unwrap()).unwrap();
+        }
+        #[allow(deprecated)]
+        let b = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots);
+        let cfg = match client {
+            Some((cert, key)) => b
+                .with_client_auth_cert(
+                    rustls_pemfile::certs(&mut cert.as_bytes()).map(|c| c.unwrap()).collect(),
+                    rustls_pemfile::private_key(&mut key.as_bytes()).unwrap().unwrap(),
+                )
+                .unwrap(),
+            None => b.with_no_client_auth(),
+        };
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut tls =
+            tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp).await.map_err(|e| e.to_string())?;
+        tls.write_all(b"GET /v1/health HTTP/1.1\r\nHost: gk\r\nConnection: close\r\n\r\n")
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut out = String::new();
+        tls.read_to_string(&mut out).await.map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    #[tokio::test]
+    async fn tls_requires_a_client_cert_from_the_client_ca() {
+        let server_pki = Pki::new();
+        let client_pki = Pki::new();
+        let other_pki = Pki::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_pki.leaf("localhost");
+        std::fs::write(dir.path().join("server.pem"), &cert).unwrap();
+        std::fs::write(dir.path().join("server-key.pem"), &key).unwrap();
+        std::fs::write(dir.path().join("client-ca.pem"), client_pki.ca.pem()).unwrap();
+        let cfg = tls_config(dir.path()).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        tokio::spawn(serve_tls(app(), ([127, 0, 0, 1], port).into(), cfg));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let server_ca = server_pki.ca.pem();
+        let (cc, ck) = client_pki.leaf("app");
+        let ok = health_over_tls(port, &server_ca, Some((&cc, &ck))).await.unwrap();
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(ok.contains("\"stateRevision\":0"));
+
+        assert!(health_over_tls(port, &server_ca, None).await.is_err(), "no client cert");
+        let (oc, ok_) = other_pki.leaf("app");
+        assert!(health_over_tls(port, &server_ca, Some((&oc, &ok_))).await.is_err(), "cert from another CA");
+    }
+
+    #[tokio::test]
+    async fn state_revisions_and_validation() {
+        let a = app();
+        let st = |rev: u64, extra: serde_json::Value| -> State {
+            let mut v = json!({ "revision": rev, "workspaces": [{ "id": "W1", "listeners": { "workspace": { "address": "10.9.0.2" } }, "proxyPort": 3128 }] });
+            if let (Some(o), Some(e)) = (v["workspaces"][0].as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            serde_json::from_value(v).unwrap()
+        };
+        assert_eq!(a.put_state(st(5, json!({}))).await.unwrap(), 5);
+        assert_eq!(a.put_state(st(5, json!({}))).await.unwrap(), 5, "same revision re-applies");
+        assert_eq!(a.put_state(st(4, json!({}))).await.unwrap_err().0, StatusCode::CONFLICT);
+        let bad = [
+            json!({ "policy": { "allow": [{ "pattern": "a b" }] } }),
+            json!({ "policy": { "workspace": { "internet": "allow", "local": "allow" } } }),
+            json!({ "services": [{ "port": 3128, "target": "10.9.1.5:80" }] }),
+            json!({ "appEndpoints": [{ "port": 7071, "target": "nohostport" }] }),
+            json!({ "id": "../x" }),
+        ];
+        for b in bad {
+            assert_eq!(a.put_state(st(6, b.clone())).await.unwrap_err().0, StatusCode::BAD_REQUEST, "{b}");
+        }
+        assert_eq!(a.gate.revision(), 5);
+    }
+}

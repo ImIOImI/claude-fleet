@@ -34,6 +34,7 @@ protox = "0.7"
 
 [dev-dependencies]
 tempfile = "3"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
