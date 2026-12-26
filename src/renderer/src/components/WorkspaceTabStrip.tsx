@@ -14,6 +14,7 @@ import { blockFor } from '../signedOutView';
 import type { RemoteAuthState } from '../../../preload/remoteAuth';
 import { ModalBackdrop } from './ModalBackdrop';
 import { CloudGlyph } from './CloudGlyph';
+import { inWindowLabel } from '../popoutWindows';
 
 /**
  * The chip's status dot. A separate component so the busy pulse can be
@@ -37,8 +38,16 @@ function reachableTitle(w: WorkspaceSummary): string {
   return `Reachable by managers (${who})${role}`;
 }
 
+function withInWindow(sub: string, n: number): string {
+  const label = inWindowLabel(n);
+  if (!label) return sub;
+  return sub.trim() ? `${sub} · ${label}` : label;
+}
+
 interface Props {
   workspaces: WorkspaceSummary[];
+  /** Workspace id → tabs popped out into their own windows (D235). */
+  inWindowCounts?: Map<string, number>;
   /** Last broker:drain per remote workspace (D152). */
   drains: Record<string, RemoteDrain>;
   /** Sign-in and connection state for remote chips (D170). */
@@ -124,6 +133,7 @@ function IconGear(): JSX.Element {
 }
 export function WorkspaceTabStrip({
   workspaces,
+  inWindowCounts,
   drains,
   remoteAuth,
   summaries,
@@ -242,11 +252,14 @@ export function WorkspaceTabStrip({
                 without showing any visible character.
               */}
               <span className={`ws-chip-sub ${busy || waiting ? 'busy' : ''}`}>
-                {rc?.sub
-                  ? rc.sub
-                  : unreachable
-                  ? `unreachable${w.lastKnownState ? ` · was ${w.lastKnownState}` : ''}`
-                  : waiting ? 'needs input' : busy ? 'working…' : chipActivityText(summaries[w.id]) ?? ' '}
+                {withInWindow(
+                  rc?.sub
+                    ? rc.sub
+                    : unreachable
+                    ? `unreachable${w.lastKnownState ? ` · was ${w.lastKnownState}` : ''}`
+                    : waiting ? 'needs input' : busy ? 'working…' : chipActivityText(summaries[w.id]) ?? ' ',
+                  inWindowCounts?.get(w.id) ?? 0
+                )}
               </span>
             </span>
             {rc && (

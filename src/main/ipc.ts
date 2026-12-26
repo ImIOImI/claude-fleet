@@ -1673,11 +1673,13 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       await sessions.writeInventory(workspaceId, inventory);
       // Every window showing this workspace keeps the same inventory (pop-out windows).
       const saved = await sessions.readInventory(workspaceId);
-      windowManager.pruneTabs(workspaceId, new Set(saved.sessions.map((s) => s.id)));
       for (const w of BrowserWindow.getAllWindows()) {
         if (w.isDestroyed() || w.webContents === e.sender) continue;
         try { w.webContents.send('sessions:changed', workspaceId, saved); } catch { /* mid-teardown */ }
       }
+      // After the inventory push, so no window mounts a closed tab that falls back to it.
+      const writer = BrowserWindow.fromWebContents(e.sender);
+      windowManager.pruneTabs(workspaceId, new Set(saved.sessions.map((s) => s.id)), writer?.id ?? null);
     }
   );
 

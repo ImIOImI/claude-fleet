@@ -78,6 +78,8 @@ interface Props {
   waitingSessionIds?: Set<string>;
   /** Claude session UUID → open tab address; drives the Open group (Task 6). */
   openSessions?: Map<string, OpenTabRef>;
+  /** Open sessions whose tab is in a pop-out window → that window's id; the row says so. */
+  sessionWindows?: Map<string, number>;
   /** Workspace id → live broker ids in tab-strip order. The Open group follows
    *  it so activity never reshuffles rows (only tab open/close/drag does). */
   /** Claude session UUID of the tab the user is in — rendered as the current row. */
@@ -144,6 +146,7 @@ export function SessionsPane({
   busySessionIds,
   waitingSessionIds,
   openSessions,
+  sessionWindows,
   currentSessionId = null,
   onResume,
   remoteResume,
@@ -421,7 +424,8 @@ export function SessionsPane({
     const busy = busySessionIds?.has(s.id) ?? false;
     const waiting = waitingSessionIds?.has(s.id) ?? false;
     const isOpen = openSessions?.has(s.id) ?? false;
-    const isCurrent = isOpen && s.id === currentSessionId;
+    const inWindow = isOpen && (sessionWindows?.has(s.id) ?? false);
+    const isCurrent = isOpen && !inWindow && s.id === currentSessionId;
     const remoteRow = isRemoteRow(s);
     const resumable = isOpen || canResumeHere(s, remoteResume);
     const hasChapters = !remoteRow && (s.chapterCount ?? 0) > 0;
@@ -457,7 +461,9 @@ export function SessionsPane({
             <button
               className="session-row-title"
               title={
-                isOpen
+                inWindow
+                  ? `Show its window — "${displayTitle(s)}"`
+                  : isOpen
                   ? `Go to open tab — "${displayTitle(s)}"`
                   : resumable
                     ? `Resume "${displayTitle(s)}"`
@@ -482,6 +488,11 @@ export function SessionsPane({
                   aria-hidden="true"
                 />
                 {s.workspaceName}
+              </span>
+            )}
+            {inWindow && (
+              <span className="session-row-window" title="Open in its own window">
+                ⧉ window
               </span>
             )}
             {s.lastActiveAt != null && (

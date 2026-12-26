@@ -150,16 +150,21 @@ export class WindowManager {
     win.focus();
   }
 
-  /** sessions.json changed: drop placements of tabs it no longer lists. */
-  pruneTabs(workspaceId: string, tabIds: Set<string>): void {
+  /**
+   * sessions.json changed: drop placements of tabs it no longer lists. A
+   * window's own write is authoritative for its tabs; another window's may
+   * predate a just-placed tab, so those get a grace period.
+   */
+  pruneTabs(workspaceId: string, tabIds: Set<string>, writer: number | null): void {
     const now = Date.now();
     let touched = false;
     for (const id of this.placement.windowsFor(workspaceId)) {
       for (const t of this.placement.tabsOf(id)) {
-        if (tabIds.has(t) || now - (this.placedAt.get(t) ?? 0) < PRUNE_GRACE_MS) continue;
+        if (tabIds.has(t) || (id !== writer && now - (this.placedAt.get(t) ?? 0) < PRUNE_GRACE_MS)) continue;
         this.place(t, null);
         touched = true;
       }
+      this.closeIfEmpty(id);
     }
     if (touched) this.changed();
   }
