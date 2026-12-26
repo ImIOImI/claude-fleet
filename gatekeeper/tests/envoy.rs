@@ -341,10 +341,14 @@ fn proxy_through_real_envoy() {
     put(json!([{ "pattern": ip.to_string(), "subject": "containers", "expiresAt": exp }]), "deny");
     let (s, code, body) = connect(ct, &format!("{ip}:{echo_port}"));
     assert_eq!(code, 200, "{body}");
+    // Monotonic from here: WSL's wall clock can jump during the test.
+    let remaining = Duration::from_millis(exp.saturating_sub(now_ms()));
     let lived = ping_until_closed(s, Duration::from_secs(15));
-    let closed_at = now_ms();
-    assert!(closed_at + 300 >= exp && closed_at < exp + 2500, "closed {}ms from expiry", closed_at as i64 - exp as i64);
-    assert!(lived < Duration::from_secs(5));
+    // Envoy ends the stream at expiry, then waits delayed_close_timeout (1 s) for the client.
+    assert!(
+        lived + Duration::from_millis(300) >= remaining && lived < remaining + Duration::from_millis(2000),
+        "tunnel lived {lived:?}; grant had {remaining:?} left"
+    );
     let dest = format!("{ip}:{echo_port}");
     let c = next_matching(&ev, "connection", |c| c["destination"] == dest.as_str());
     assert!(c["bytesUp"].as_u64().unwrap() >= 4);

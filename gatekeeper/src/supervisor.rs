@@ -41,6 +41,7 @@ struct AccessLine {
 }
 
 pub fn handle_access_line(gate: &Gate, line: &str) {
+    tracing::debug!("access log: {line}");
     let Ok(l) = serde_json::from_str::<AccessLine>(line) else { return };
     if let Some(sid) = l.sid.filter(|s| !s.is_empty()) {
         gate.stream_ended(&sid, l.up.unwrap_or(0), l.down.unwrap_or(0), l.ms.unwrap_or(0));

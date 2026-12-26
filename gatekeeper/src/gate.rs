@@ -262,6 +262,7 @@ impl Gate {
         expires_at: Option<u64>,
     ) -> String {
         let sid = random_id();
+        tracing::debug!("stream {sid}: {ws}/{} {host}:{port} by {}", subject.as_str(), source.name());
         inner.streams.insert(
             sid.clone(),
             Stream {

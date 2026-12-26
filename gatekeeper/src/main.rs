@@ -146,6 +146,9 @@ async fn run() -> Result<(), String> {
                 "2",
                 "--drain-strategy",
                 "immediate",
+                // The access log ends tracked streams; the default flush is 10 s.
+                "--file-flush-interval-msec",
+                "250",
                 "--log-level",
                 "warn",
             ]
