@@ -190,7 +190,8 @@ describe.skipIf(!RUN)('Docker proxy behind the gateway (real Docker)', () => {
       expect(r.out).not.toContain('workspace');
     }
     expect((await exec(app, ['wget', '-Y', 'off', '-T', '3', '-q', '-O-', 'http://1.1.1.1/'])).code).not.toBe(0);
-    expect((await exec(app, ['nslookup', 'cf-gateway'])).code).toBe(0);
+    // busybox nslookup fails on the unanswered AAAA query; ping resolves through the libc path.
+    expect((await exec(app, ['ping', '-c', '1', '-W', '2', 'cf-gateway'])).code).toBe(0);
   }, 60_000);
 
   it('the workspace reaches the service by name through the gateway alias', async () => {
