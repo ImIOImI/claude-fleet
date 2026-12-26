@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appEndpointHost, gatewayProxyEnv } from './containerEnv';
+import { appEndpointHost, gatewayProxyEnv, withLaunchedProxyEnv } from './containerEnv';
 
 describe('gatewayProxyEnv', () => {
   it('sets both cases of the proxy vars to the gateway', () => {
@@ -22,5 +22,27 @@ describe('appEndpointHost', () => {
   it('is the gateway behind it, the Docker host otherwise', () => {
     expect(appEndpointHost(true)).toBe('cf-gateway');
     expect(appEndpointHost(false)).toBe('host.docker.internal');
+  });
+});
+
+describe('withLaunchedProxyEnv', () => {
+  it('adds the gateway proxy and peer names to a launched container', () => {
+    const env = withLaunchedProxyEnv(['A=1'], ['db', 'app']);
+    expect(env).toEqual([
+      'A=1',
+      'HTTPS_PROXY=http://cf-gateway:3128',
+      'https_proxy=http://cf-gateway:3128',
+      'HTTP_PROXY=http://cf-gateway:3128',
+      'http_proxy=http://cf-gateway:3128',
+      'NO_PROXY=localhost,127.0.0.1,cf-gateway,db,app',
+      'no_proxy=localhost,127.0.0.1,cf-gateway,db,app'
+    ]);
+  });
+
+  it('leaves a variable the create body sets, in either case', () => {
+    const env = withLaunchedProxyEnv(['https_proxy=http://corp:8080', 'NO_PROXY=*'], []);
+    expect(env.filter((e) => /^https?_proxy=|^HTTPS?_PROXY=/i.test(e))).toEqual(['https_proxy=http://corp:8080', 'HTTP_PROXY=http://cf-gateway:3128', 'http_proxy=http://cf-gateway:3128']);
+    expect(env.filter((e) => /^no_proxy=/i.test(e))).toEqual(['NO_PROXY=*']);
+    expect(withLaunchedProxyEnv(null, []).length).toBe(6);
   });
 });
