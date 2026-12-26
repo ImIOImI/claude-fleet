@@ -1,0 +1,73 @@
+name: gatekeeper
+
+# fleet-gatekeeper (gatekeeper/README.md). Not a required check, so a
+# workflow-level path filter is safe here (build-app.yml explains why required
+# checks can't use one).
+on:
+  pull_request:
+    paths:
+      - 'gatekeeper/**'
+      - 'testdata/address-classes.json'
+      - 'broker/internal/dialpolicy/**'
+      - '.github/workflows/gatekeeper.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'gatekeeper/**'
+      - 'testdata/address-classes.json'
+      - 'broker/internal/dialpolicy/**'
+      - '.github/workflows/gatekeeper.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ENVOY_VERSION: 1.40.2
+  ENVOY_SHA256: 1d64506e25c1844f146162ddb2ece7010fa4e784faddb40a079021491f1f03cc
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
+      - name: Toolchain
+        working-directory: gatekeeper
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup component add clippy rustfmt
+        working-directory: gatekeeper
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gatekeeper
+
+      - name: fmt
+        working-directory: gatekeeper
+        run: cargo fmt --check
+
+      - name: clippy
+        working-directory: gatekeeper
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The integration test (tests/envoy.rs) runs the real Envoy.
+      - name: Envoy
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/envoy" "https://github.com/envoyproxy/envoy/releases/download/v${ENVOY_VERSION}/envoy-${ENVOY_VERSION}-linux-x86_64"
+          echo "${ENVOY_SHA256}  $RUNNER_TEMP/envoy" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/envoy"
+
+      - name: cargo test
+        working-directory: gatekeeper
+        env:
+          ENVOY_BIN: ${{ runner.temp }}/envoy
+        run: cargo test --locked -- --nocapture
+
+      # Same address vectors, checked by the broker's Go classifier.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: broker/go.mod
+      - name: dialpolicy vectors
+        working-directory: broker
+        run: go test ./internal/dialpolicy/
