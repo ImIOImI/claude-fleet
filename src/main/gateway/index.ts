@@ -11,6 +11,8 @@ import { containerEndpointUrl, getEndpoint } from '../endpoints.js';
 import { MCP_TCP_PORT } from '../mcpSocket.js';
 import { dockerTcpPort } from '../dockerProxy/index.js';
 import { listWorkspaceManifests } from '../workspaces.js';
+import { OWNER_LABEL } from '../workspaceNetwork.js';
+import type { OwnedContainerInfo } from './services.js';
 import type { AskHandler } from './asks.js';
 import type { GatewayClientTls } from './brokerEndpoint.js';
 import { CONTAINER_CONTROL_SOCKET, CONTROL_HOST_PORT, GATEWAY_CONTAINER } from './constants.js';
@@ -23,12 +25,21 @@ const isWindows = process.platform === 'win32';
 const docker = new Docker();
 const status = (e: unknown) => (e as { statusCode?: number })?.statusCode;
 
+function endpointConfig(opts?: { aliases?: string[]; ipv4?: string }) {
+  if (!opts?.aliases && !opts?.ipv4) return {};
+  return {
+    EndpointConfig: {
+      ...(opts.aliases ? { Aliases: opts.aliases } : {}),
+      ...(opts.ipv4 ? { IPAMConfig: { IPv4Address: opts.ipv4 } } : {})
+    }
+  };
+}
+
 const gatewayDocker: GatewayDocker = {
   listNetworks: () => docker.listNetworks(),
   inspectNetwork: (name) => docker.getNetwork(name).inspect(),
   createNetwork: (spec) => docker.createNetwork(spec),
-  connectNetwork: (name, containerId, opts) =>
-    docker.getNetwork(name).connect({ Container: containerId, ...(opts?.aliases ? { EndpointConfig: { Aliases: opts.aliases } } : {}) }),
+  connectNetwork: (name, containerId, opts) => docker.getNetwork(name).connect({ Container: containerId, ...endpointConfig(opts) }),
   disconnectNetwork: (name, containerId) => docker.getNetwork(name).disconnect({ Container: containerId, Force: true }),
   removeNetwork: (name) => docker.getNetwork(name).remove(),
   async inspectContainer(name) {
@@ -118,6 +129,18 @@ export function getGateway(): GatewayManager {
       const name = (info as unknown as { Name?: string }).Name?.replace(/^\//, '');
       return { id: info.Id, name, networks: (info.NetworkSettings?.Networks ?? null) as Record<string, unknown> | null };
     },
+    async listOwnedContainers(id) {
+      const list = await docker.listContainers({ filters: { label: [`${OWNER_LABEL}=${id}`], status: ['running'] } });
+      const out: OwnedContainerInfo[] = [];
+      for (const c of list) {
+        try {
+          out.push((await docker.getContainer(c.Id).inspect()) as unknown as OwnedContainerInfo);
+        } catch (e) {
+          if (status(e) !== 404) throw e;
+        }
+      }
+      return out;
+    },
     async makeClient() {
       if (!isWindows) {
         mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -162,6 +185,14 @@ export function gatewayClientTls(): GatewayClientTls | null {
 /** PR 4 wires the popup here; tests inject decisions. Null restores deny-with-audit. */
 export function setGatewayAskHandler(h: AskHandler | null): void {
   getGateway().setAskHandler(h);
+}
+
+/** Hooks the Docker proxy calls for a workspace behind the gateway (D248, D256). */
+export function gatewayProxyHooks(id: string): { backNetwork(): Promise<string>; containersChanged(): void } {
+  return {
+    backNetwork: () => getGateway().backNetwork(id),
+    containersChanged: () => getGateway().servicesChanged(id)
+  };
 }
 
 export function stopGateway(): void {

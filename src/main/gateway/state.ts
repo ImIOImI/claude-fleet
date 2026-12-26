@@ -3,6 +3,7 @@
 
 import type { NetworkSubject, WorkspaceNetwork } from '../../preload/networkPolicy.js';
 import { BROKER_SNI_PORT, BROKER_TCP_PORT, PROXY_PORT } from './constants.js';
+import type { GatewayService } from './services.js';
 
 export interface GatewayAllow {
   pattern: string;
@@ -15,7 +16,7 @@ export interface GatewayWorkspaceState {
   listeners: { workspace: { address: string }; containers?: { address: string } };
   proxyPort: number;
   appEndpoints: { port: number; target: string }[];
-  services: { port: number; target: string }[];
+  services: GatewayService[];
   brokerSni?: { target: string };
   policy: {
     workspace: { internet: string; local: string };
@@ -40,6 +41,8 @@ export interface WorkspaceFacts {
   /** The workspace container's IP on `ws-<id>` (Windows broker SNI target). */
   workspaceIp?: string | null;
   dockerEnabled?: boolean;
+  /** Forwards to launched containers (`services.ts:deriveServices`). */
+  services?: GatewayService[];
   /** Patterns for the workspace's configured model endpoint (allowed automatically, D251). */
   endpointPatterns?: string[];
   /** Time-limited grants (PR 4). Expired ones are dropped. */
@@ -94,7 +97,7 @@ export function buildGatewayState(input: BuildStateInput): GatewayState {
       },
       proxyPort: PROXY_PORT,
       appEndpoints,
-      services: [],
+      services: (f.services ?? []).map((x) => ({ ...x, names: [...x.names] })),
       ...(input.windows && f.workspaceIp ? { brokerSni: { target: `${f.workspaceIp}:${BROKER_TCP_PORT}` } } : {}),
       policy: {
         workspace: { ...f.network.workspace },

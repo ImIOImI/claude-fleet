@@ -5,6 +5,9 @@ import http from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { OWNER_LABEL, createWithFleetSubnet, isPoolOverlap, workspaceNetworkName, type NetworkSummary } from '../workspaceNetwork.js';
+import { GATEWAY_CONTAINER, NETWORK_OF_LABEL, ROLE_LABEL, backNetworkName, wsNetworkName } from '../gateway/constants.js';
+import { withLaunchedProxyEnv } from '../gateway/containerEnv.js';
+import { containerNames, type OwnedContainerInfo } from '../gateway/services.js';
 import { builtImageIds, type ImageStore } from './images.js';
 import {
   BUILDKIT_REFUSED,
@@ -19,6 +22,8 @@ import {
   checkVolumeCreate,
   connectTarget,
   deniedEndpoint,
+  gatewayNetworkRefusal,
+  protectedContainer,
   isRunnerImageRef,
   ownerOf,
   refuse,
@@ -27,6 +32,7 @@ import {
   scrubInfo,
   tagTarget,
   type Ownership,
+  type CreatePlan,
   type PolicyCtx,
   type Refusal,
   type Resolver,
@@ -46,13 +52,34 @@ export interface DockerProxyOpts {
   protectedRepos?: () => Promise<ReadonlySet<string>>;
   /** Whether another workspace's proxy built or pulled this image id. */
   ownedElsewhere?: (imageId: string) => Promise<boolean>;
+  /** The network gateway, for a workspace container on `ws-<id>` (D248, D256). */
+  gateway?: ProxyGateway;
   onError?: (message: string) => void;
+}
+
+export interface ProxyGateway {
+  /** Ensures `back-<id>` exists with the gateway on it; returns its name. */
+  backNetwork(): Promise<string>;
+  /** A launched container started, stopped, was removed, renamed or changed networks. */
+  containersChanged(): void;
 }
 
 interface UpstreamReply {
   status: number;
   body: Buffer;
+  headers?: http.IncomingHttpHeaders;
 }
+
+interface Looked {
+  o: Ownership;
+  id?: string;
+  name?: string;
+  labels?: Record<string, string>;
+  internal?: boolean;
+}
+
+/** Container actions that change which services run or what they're called. */
+const SERVICE_ACTIONS = new Set(['start', 'stop', 'restart', 'kill', 'remove', 'rename']);
 
 type ObjectKind = 'container' | 'network' | 'volume';
 
@@ -190,7 +217,7 @@ export class DockerProxy {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
-          res.on('end', () => resolve({ status: res.statusCode ?? 502, body: Buffer.concat(chunks) }));
+          res.on('end', () => resolve({ status: res.statusCode ?? 502, body: Buffer.concat(chunks), headers: res.headers }));
           res.on('error', reject);
         }
       );
@@ -210,22 +237,83 @@ export class DockerProxy {
     return { status: r.status, json };
   }
 
-  private async lookup(kind: ObjectKind, ref: string): Promise<{ o: Ownership; id?: string }> {
+  private async lookup(kind: ObjectKind, ref: string): Promise<Looked> {
     const path = kind === 'container' ? `/containers/${encodeURIComponent(ref)}/json` : `/${kind}s/${encodeURIComponent(ref)}`;
     const r = await this.upstreamJson('GET', path);
     if (r.status === 404) return { o: 'missing' };
     if (r.status !== 200) throw new Error(`daemon answered ${r.status} for ${path}`);
-    const j = r.json as { Id?: string; Name?: string } | null;
+    const j = r.json as { Id?: string; Name?: string; Internal?: boolean; Labels?: Record<string, string> | null; Config?: { Labels?: Record<string, string> | null } } | null;
     const id = kind === 'volume' ? j?.Name : j?.Id;
-    return { o: ownerOf(r.json) === this.opts.workspaceId && id ? 'owned' : 'foreign', id };
+    const labels = (kind === 'container' ? j?.Config?.Labels : j?.Labels) ?? {};
+    return {
+      o: ownerOf(r.json) === this.opts.workspaceId && id ? 'owned' : 'foreign',
+      id,
+      name: j?.Name?.replace(/^\//, ''),
+      labels,
+      internal: j?.Internal === true
+    };
   }
 
   /** The object's immutable id, so the forwarded call can't land on a same-named replacement. */
   private async requireOwned(kind: ObjectKind, ref: string): Promise<string> {
-    const { o, id } = await this.lookup(kind, ref);
+    if (kind === 'container') {
+      const p = protectedContainer(ref, this.ctx);
+      if (p) throw new Refused(p);
+    }
+    const { o, id, name, labels } = await this.lookup(kind, ref);
     if (o === 'missing') throw new Refused({ ok: false, status: 404, message: `No such ${kind}: ${ref}` });
+    if (kind === 'container' && o === 'foreign') {
+      const p = labels?.[ROLE_LABEL] === 'gateway' ? protectedContainer(GATEWAY_CONTAINER, this.ctx) : name ? protectedContainer(name, this.ctx) : null;
+      if (p) throw new Refused(p);
+    }
     if (o === 'foreign' || !id) throw new Refused(refuse(403, `${kind} ${ref} does not belong to this workspace`));
     return id;
+  }
+
+  /** The workspace container is on `ws-<id>`: launched containers go behind the gateway (D248). */
+  private async policyCtx(): Promise<PolicyCtx> {
+    if (!this.opts.gateway) return this.ctx;
+    const r = await this.upstreamJson('GET', `/containers/${encodeURIComponent(this.opts.workspaceContainer)}/json`);
+    const nets = (r.json as { NetworkSettings?: { Networks?: Record<string, unknown> | null } } | null)?.NetworkSettings?.Networks;
+    if (r.status !== 200 || !nets || !(wsNetworkName(this.opts.workspaceId) in nets)) return this.ctx;
+    return { ...this.ctx, gateway: { backNetwork: backNetworkName(this.opts.workspaceId) } };
+  }
+
+  /**
+   * A network the workspace may address: an owned one, or (behind the gateway) its own `back-<id>`,
+   * which carries `network-of` instead of the owner label. Gateway networks are refused by name and by label.
+   */
+  private async requireNetwork(ref: string, ctx: PolicyCtx): Promise<{ id: string; ownBack: boolean; internal: boolean }> {
+    const g = gatewayNetworkRefusal(ref, ctx);
+    if (g) throw new Refused(g);
+    const l = await this.lookup('network', ref);
+    if (l.o === 'missing') throw new Refused({ ok: false, status: 404, message: `No such network: ${ref}` });
+    const role = l.labels?.[ROLE_LABEL];
+    if (role) {
+      if (ctx.gateway && role === 'back' && l.labels?.[NETWORK_OF_LABEL] === this.opts.workspaceId && l.id) {
+        return { id: l.id, ownBack: true, internal: l.internal === true };
+      }
+      throw new Refused(refuse(403, `${l.name ?? ref} is a gateway network; nothing can join it from a workspace`));
+    }
+    if (l.o !== 'owned' || !l.id) throw new Refused(refuse(403, `network ${ref} does not belong to this workspace`));
+    return { id: l.id, ownBack: false, internal: l.internal === true };
+  }
+
+  private static notInternal(name: string): Refusal {
+    return refuse(400, `network ${name} is not internal; remove it so it's created again behind the network gateway`);
+  }
+
+  /** Names of every container the workspace launched, for a new container's `NO_PROXY`. */
+  private async ownedPeerNames(): Promise<string[]> {
+    const q = scopedFilters(new URLSearchParams({ all: '1' }), this.ctx);
+    const r = await this.upstreamJson('GET', pathWithQuery('/containers/json', q));
+    const out = new Set<string>();
+    for (const c of Array.isArray(r.json) ? (r.json as { Id?: string }[]) : []) {
+      if (!c.Id) continue;
+      const i = await this.upstreamJson('GET', `/containers/${encodeURIComponent(c.Id)}/json`);
+      if (i.status === 200 && i.json) for (const n of containerNames(i.json as OwnedContainerInfo)) out.add(n);
+    }
+    return [...out];
   }
 
   private async imageId(ref: string): Promise<{ id: string; tags: string[] } | null> {
@@ -259,6 +347,10 @@ export class DockerProxy {
     const q = scopedFilters(new URLSearchParams({ all: '1' }), this.ctx);
     const r = await this.upstreamJson('GET', pathWithQuery('/containers/json', q));
     return Array.isArray(r.json) ? r.json.length : 0;
+  }
+
+  private changed(ctx: PolicyCtx): void {
+    if (ctx.gateway) this.opts.gateway?.containersChanged();
   }
 
   private async connectWorkspace(network: string): Promise<void> {
@@ -451,26 +543,48 @@ export class DockerProxy {
         if ((await this.ownedContainerCount()) >= MAX_OWNED_CONTAINERS) {
           throw new Refused(refuse(409, `a workspace may own at most ${MAX_OWNED_CONTAINERS} containers; remove some first`));
         }
-        const plan = ensure(await checkContainerCreate(await json(), this.ctx, this.resolver));
+        const ctx = await this.policyCtx();
+        const plan = ensure(await checkContainerCreate(await json(), ctx, this.resolver));
+        if (ctx.gateway) await this.prepareBehindGateway(plan, ctx.gateway.backNetwork, q.get('name'));
         for (const v of plan.createVolumes) {
           const r = await this.upstream('POST', '/volumes/create', { Name: v, Driver: 'local', Labels: { [OWNER_LABEL]: this.opts.workspaceId } });
           if (r.status >= 300) throw new Refused(refuse(r.status, `creating volume ${v} failed`));
         }
-        const body = Buffer.from(JSON.stringify(plan.body));
-        return this.forward(req, res, req.url ?? pathname, {
-          body,
-          transform: (status, out) => {
-            if (status !== 201) return out;
-            const created = JSON.parse(out.toString('utf8')) as { Id?: string; Warnings?: string[] | null };
-            created.Warnings = [...(created.Warnings ?? []), ...plan.warnings];
-            return Buffer.from(JSON.stringify(created));
-          },
-          done: (status) => {
-            if (status !== 201) return;
-            const own = workspaceNetworkName(this.opts.workspaceId);
-            for (const n of plan.networks) if (n !== own) void this.connectWorkspace(n);
+        if (!ctx.gateway) {
+          return this.forward(req, res, req.url ?? pathname, {
+            body: Buffer.from(JSON.stringify(plan.body)),
+            transform: (status, out) => {
+              if (status !== 201) return out;
+              const created = JSON.parse(out.toString('utf8')) as { Id?: string; Warnings?: string[] | null };
+              created.Warnings = [...(created.Warnings ?? []), ...plan.warnings];
+              return Buffer.from(JSON.stringify(created));
+            },
+            done: (status) => {
+              if (status !== 201) return;
+              const own = workspaceNetworkName(this.opts.workspaceId);
+              for (const n of plan.networks) if (n !== own) void this.connectWorkspace(n);
+            }
+          });
+        }
+        // Behind the gateway the reply waits for the `back-<id>` connect, so the client's start sees it.
+        const up = await this.upstream('POST', req.url ?? pathname, plan.body);
+        let out = up.body;
+        if (up.status === 201) {
+          const created = JSON.parse(up.body.toString('utf8')) as { Id?: string; Warnings?: string[] | null };
+          const warnings = [...plan.warnings];
+          if (plan.joinBack && created.Id) {
+            const c = await this.upstream('POST', `/networks/${encodeURIComponent(ctx.gateway.backNetwork)}/connect`, { Container: created.Id });
+            if (c.status >= 300 && c.status !== 403) {
+              this.opts.onError?.(`connecting ${created.Id} to ${ctx.gateway.backNetwork} failed: ${c.status} ${c.body.toString('utf8').slice(0, 200)}`);
+              warnings.push(`claude-fleet couldn't connect this container to ${ctx.gateway.backNetwork}; it has no route to the network gateway`);
+            }
           }
-        });
+          created.Warnings = [...(created.Warnings ?? []), ...warnings];
+          out = Buffer.from(JSON.stringify(created));
+        }
+        res.writeHead(up.status, { 'Content-Type': 'application/json', 'Content-Length': out.length });
+        res.end(out);
+        return;
       }
       case 'container': {
         const id = await this.requireOwned('container', route.id);
@@ -478,7 +592,13 @@ export class DockerProxy {
           const named = checkContainerName(q.get('name'));
           if (named) throw new Refused(named);
         }
-        return fwd(pinObject(url, 'container', id));
+        if (!SERVICE_ACTIONS.has(route.action) || !this.opts.gateway) return fwd(pinObject(url, 'container', id));
+        const ctx = await this.policyCtx();
+        return this.forward(req, res, pinObject(url, 'container', id), {
+          done: (status) => {
+            if (status < 300 || status === 304) this.changed(ctx);
+          }
+        });
       }
       case 'execCreate': {
         const id = await this.requireOwned('container', route.id);
@@ -493,7 +613,7 @@ export class DockerProxy {
       }
 
       case 'networkCreate': {
-        const { body } = ensure(checkNetworkCreate(await json(), this.ctx));
+        const { body } = ensure(checkNetworkCreate(await json(), await this.policyCtx()));
         const reply = await createWithFleetSubnet(
           async () => {
             const r = await this.upstreamJson('GET', '/networks');
@@ -525,19 +645,23 @@ export class DockerProxy {
         return;
       }
       case 'network': {
-        const id = await this.requireOwned('network', route.id);
+        const ctx = await this.policyCtx();
+        const { id, ownBack, internal } = await this.requireNetwork(route.id, ctx);
         const path = pinObject(url, 'network', id);
-        if (route.action === 'remove' && (await this.isOwnNetwork(id))) {
+        if (route.action === 'remove' && (ownBack || (await this.isOwnNetwork(id)))) {
           throw new Refused(refuse(403, `${route.id} is the workspace's own network`));
         }
         if (route.action === 'connect' || route.action === 'disconnect') {
           const body = await json();
           const { container } = ensure(connectTarget(body));
           const containerId = await this.requireOwned('container', container);
+          if (ctx.gateway && route.action === 'connect' && !ownBack && !internal) throw new Refused(DockerProxy.notInternal(route.id));
           return this.forward(req, res, path, {
             body: Buffer.from(JSON.stringify({ ...(body as object), Container: containerId })),
             done: (status) => {
-              if (route.action === 'connect' && status === 200) void this.connectWorkspace(id);
+              if (status !== 200) return;
+              if (ctx.gateway) this.changed(ctx);
+              else if (route.action === 'connect') void this.connectWorkspace(id);
             }
           });
         }
@@ -551,6 +675,29 @@ export class DockerProxy {
       case 'volume':
         return fwd(pinObject(url, 'volume', await this.requireOwned('volume', route.name)));
     }
+  }
+
+  /**
+   * Behind the gateway: every network but `back-<id>` must be internal, `back-<id>` must exist with the
+   * gateway on it, and the container gets the gateway proxy env with its peers' names in `NO_PROXY`.
+   */
+  private async prepareBehindGateway(plan: CreatePlan, back: string, name: string | null): Promise<void> {
+    for (const n of plan.networks) {
+      if (n === back) continue;
+      const l = await this.lookup('network', n);
+      if (!l.internal) throw new Refused(DockerProxy.notInternal(n));
+    }
+    if (!this.opts.gateway) throw new Refused(refuse(503, 'the network gateway is not available'));
+    try {
+      await this.opts.gateway.backNetwork();
+    } catch (e) {
+      throw new Refused(refuse(503, `the network gateway is not available: ${e instanceof Error ? e.message : String(e)}`));
+    }
+    const body = plan.body as { Env?: string[] | null; NetworkingConfig?: { EndpointsConfig?: Record<string, { Aliases?: string[] | null }> | null } };
+    const own = new Set<string>();
+    if (name) own.add(name.replace(/^\//, '').toLowerCase());
+    for (const ep of Object.values(body.NetworkingConfig?.EndpointsConfig ?? {})) for (const a of ep?.Aliases ?? []) own.add(a.toLowerCase());
+    body.Env = withLaunchedProxyEnv(body.Env, [...(await this.ownedPeerNames()), ...own]);
   }
 
   private async isOwnNetwork(id: string): Promise<boolean> {
