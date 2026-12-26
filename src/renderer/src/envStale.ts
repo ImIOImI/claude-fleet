@@ -2,17 +2,28 @@
 // container was created / its local sessions spawned (`envStale`), or whose
 // container predates the env its AWS roles (`awsEnvMissing`) or GitHub access
 // (`githubEnvMissing`) need, or that still sits on Docker's default bridge
-// (`sharedNetwork`), or whose TCP broker has no token (`brokerTokenMissing`).
-// One recreate fixes all of them.
+// (`sharedNetwork`), whose TCP broker has no token (`brokerTokenMissing`),
+// or that isn't behind the network gateway yet (`gatewayMissing`). One
+// recreate fixes all of them.
 
 type Kind = 'container' | 'local' | 'remote';
 type State = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
-type StaleFlags = { envStale?: boolean; awsEnvMissing?: boolean; githubEnvMissing?: boolean; sharedNetwork?: boolean; brokerTokenMissing?: boolean };
+type StaleFlags = {
+  envStale?: boolean;
+  awsEnvMissing?: boolean;
+  githubEnvMissing?: boolean;
+  sharedNetwork?: boolean;
+  brokerTokenMissing?: boolean;
+  gatewayMissing?: boolean;
+};
 
 function credsMissing(w: StaleFlags): boolean {
-  return w.awsEnvMissing === true || w.githubEnvMissing === true || w.sharedNetwork === true || w.brokerTokenMissing === true;
+  return w.awsEnvMissing === true || w.githubEnvMissing === true || w.sharedNetwork === true || w.brokerTokenMissing === true || w.gatewayMissing === true;
 }
+
+const GATEWAY_TITLE = 'Recreate to move behind the network gateway';
+const GATEWAY_NOTE = 'Recreate to move this workspace behind the network gateway. Until then it can reach your computer and local network.';
 
 const BROKER_TOKEN_TITLE = 'Recreate to secure the terminal connection';
 const BROKER_TOKEN_NOTE = "This workspace's terminal connection has no password. Other containers on its network could control its sessions.";
@@ -32,8 +43,15 @@ export function startPromptReason(w: StaleFlags): 'env' | 'creds' {
 
 type CredsWorkspace = StaleFlags & { githubAccess?: { repositories: readonly string[] } | null };
 
-/** The `creds` recreate's wording; a missing broker token leads. */
+/** The `creds` recreate's wording; not being behind the gateway leads, then a missing broker token. */
 export function credsRecreateCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
+  if (w.gatewayMissing !== true) return brokerTokenCopy(w);
+  if (!w.awsEnvMissing && !w.githubEnvMissing) return { title: GATEWAY_TITLE, note: GATEWAY_NOTE, start: GATEWAY_NOTE };
+  const rest = credsCopyFor(w);
+  return { title: GATEWAY_TITLE, note: `${GATEWAY_NOTE} ${rest.note}`, start: `${GATEWAY_NOTE} ${rest.start}` };
+}
+
+function brokerTokenCopy(w: CredsWorkspace): { title: string; note: string; start: string } {
   if (w.brokerTokenMissing !== true) return otherCredsCopy(w);
   if (!w.awsEnvMissing && !w.githubEnvMissing && !w.sharedNetwork) {
     return { title: BROKER_TOKEN_TITLE, note: BROKER_TOKEN_NOTE, start: BROKER_TOKEN_START };

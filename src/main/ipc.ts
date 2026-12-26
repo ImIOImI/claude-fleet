@@ -95,6 +95,9 @@ import * as vault from './vault.js';
 import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerAwsRolesIpc } from './awsRolesIpc.js';
+import { registerNetworkIpc } from './networkIpc.js';
+import { withAwsRolesLock } from './awsRoles.js';
+import { getGateway } from './gateway/index.js';
 import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
@@ -144,6 +147,8 @@ import {
   sanitizeHarness,
   sanitizeLauncher,
   sanitizeDocker,
+  sanitizeNetwork,
+  writeWorkspaceManifestAwsRoles,
   type Workspace,
   type WorkspaceSpec,
   type WorkspaceEnv,
@@ -1522,6 +1527,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
           : undefined;
       const githubAccess = kind === 'container' ? (prior ? prior.githubAccess : newGithubAccess) : undefined;
       const dockerAccess = sanitizeDocker(kind, input.docker);
+      // A recreate keeps the stored policy; network:set is its only writer after create.
+      const networkPolicy = kind === 'container' ? (prior?.network ?? sanitizeNetwork(kind, (input as { network?: unknown }).network)) : undefined;
 
       // Name-uniqueness is checked here (and not in the renderer alone) so
       // a stale list doesn't allow duplicates through.
@@ -1553,7 +1560,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         workspaceRoot: input.workspaceRoot,
         knowledgeCapture,
         githubAccess,
-        docker: dockerAccess
+        docker: dockerAccess,
+        network: networkPolicy
       });
 
       const spec: WorkspaceSpec = {
@@ -1584,6 +1592,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         resources: input.resources,
         mounts,
         docker: dockerAccess,
+        network: networkPolicy,
         mirror: input.mirror ?? FACTORY_MIRROR,
         knowledgeCapture,
         // Recreating a deleted workspace keeps its opt-in; the renderer can't set it here.
@@ -1882,6 +1891,10 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       publisher?.bump(spec.id);
       await syncDockerProxy(spec.id, dockerAccess).catch((e) =>
         logError({ source: 'main', level: 'warn', type: 'docker-proxy', message: String(e), workspaceId: spec.id }));
+      if (!MOCK_MODE && spec.kind === 'container') {
+        await getGateway().push().catch((e) =>
+          logError({ source: 'main', level: 'warn', type: 'gateway', message: String(e), workspaceId: spec.id }));
+      }
       // #483 §5a: a form edit of the capture settings is logged (actor 'user')
       // and re-applies transcript retention — both listen for this event.
       const afterCapture = effectiveCaptureSettings(await readWorkspaceManifest(spec.id));
@@ -3032,6 +3045,26 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     getGithubAccountService()
   );
   installGithubTokens();
+  registerNetworkIpc(ipcMain, {
+    readKind: async (id) => (await readWorkspaceManifest(id))?.kind ?? null,
+    readNetwork: async (id) => (await readWorkspaceManifest(id))?.network,
+    writeNetwork: (id, network) =>
+      withAwsRolesLock(async () => {
+        const m = await readWorkspaceManifest(id);
+        if (!m) throw new Error(`no workspace ${id}`);
+        await writeWorkspaceManifestAwsRoles({ ...m, network });
+      }),
+    apply: async (id, network) => {
+      if (MOCK_MODE) return;
+      await getGateway().applyNetwork(id, network);
+    },
+    broadcast: (change) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        try { win.webContents.send('network:changed', change); } catch { /* mid-teardown */ }
+      }
+    },
+    onApplyError: (id, e) => logError({ source: 'main', level: 'warn', type: 'gateway', message: `network:set apply failed: ${String(e)}`, workspaceId: id })
+  });
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
     return listTabs(getTabReport(), allowed, workspaceId, {
