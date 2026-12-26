@@ -435,3 +435,61 @@ fn workspaces_dont_share_grants_or_dns() {
         assert_eq!(code, 503, "B's own cache resolves to the unreachable public address");
     }
 }
+
+/// Proxy requests for a launched container's service name route straight to
+/// it from the workspace listener, and never from the containers listener.
+#[test]
+fn service_names_route_to_launched_containers() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let ip = primary_ip().expect("a non-loopback IPv4 for the upstreams");
+    let http_port = http_server(ip);
+    // The external "app" a grant allows; the service must win over it.
+    let gk = start(&envoy, "93.184.216.34 app\n");
+    let port = free_port();
+    let svc_port = free_port();
+    let ws = SocketAddr::from(([127, 0, 0, 6], port));
+    let ct = SocketAddr::from(([127, 0, 0, 7], port));
+    let state = |rev: u64, names: Value| {
+        json!({ "revision": rev, "workspaces": [{
+            "id": "WSVC",
+            "listeners": { "workspace": { "address": "127.0.0.6" }, "containers": { "address": "127.0.0.7" } },
+            "proxyPort": port,
+            "services": [{ "port": svc_port, "target": format!("{ip}:{http_port}"), "names": names }],
+            "policy": {
+                "workspace": { "internet": "deny", "local": "deny" },
+                "containers": { "internet": "deny", "local": "deny" },
+                "allow": [{ "pattern": format!("app:{svc_port}") }]
+            }
+        }] })
+    };
+    assert_eq!(unix_http(&gk.sock, "PUT", "/v1/state", Some(&state(1, json!(["app"])))).0, 200);
+    wait_for("listeners", || TcpStream::connect(ws).is_ok() && TcpStream::connect(ct).is_ok());
+
+    assert_eq!(proxy_get(ws, &format!("http://app:{svc_port}/")), (200, "hello\n".to_string()));
+    let (mut s, code, body) = connect(ws, &format!("app:{svc_port}"));
+    assert_eq!(code, 200, "{body}");
+    write!(s, "GET / HTTP/1.1\r\nHost: app\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(out.starts_with("HTTP/1.1 200") && out.ends_with("hello\n"), "{out}");
+
+    // Both went to the service's cluster, not the granted external app.
+    assert_eq!(admin_stat(gk.admin, &format!("cluster.svc_WSVC_{svc_port}.upstream_cx_total")), 2);
+
+    let (code, body) = proxy_get(ct, &format!("http://app:{svc_port}/"));
+    assert_eq!((code, body), (403, format!("claude-fleet: app:{svc_port} isn't allowed for this workspace\n")));
+    assert_eq!(connect(ct, &format!("app:{svc_port}")).1, 403);
+
+    // Renaming the service is a route-only change: no listener touched.
+    let listener_stats = || {
+        ["listener_added", "listener_modified", "listener_removed", "listener_in_place_updated"]
+            .map(|n| admin_stat(gk.admin, &format!("listener_manager.{n}")))
+    };
+    let before = listener_stats();
+    assert_eq!(unix_http(&gk.sock, "PUT", "/v1/state", Some(&state(2, json!(["web"])))).0, 200);
+    wait_for("rename", || proxy_get(ws, &format!("http://web:{svc_port}/")).0 == 200);
+    assert_eq!(listener_stats(), before, "service rename touched a listener");
+}

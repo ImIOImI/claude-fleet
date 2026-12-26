@@ -113,6 +113,58 @@
       "connect_timeout": "5s",
       "dns_lookup_family": "V4_ONLY",
       "load_assignment": {
+        "cluster_name": "svc_01KWABC_3000",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "172.29.4.5",
+                      "port_value": 3000
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "svc_01KWABC_3000",
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "svc_01KWABC_80",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "172.29.4.6",
+                      "port_value": 80
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "svc_01KWABC_80",
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
         "cluster_name": "t_172.29.3.3_7070",
         "endpoints": [
           {
@@ -132,32 +184,6 @@
         ]
       },
       "name": "t_172.29.3.3_7070",
-      "type": "STATIC"
-    },
-    {
-      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-      "connect_timeout": "5s",
-      "dns_lookup_family": "V4_ONLY",
-      "load_assignment": {
-        "cluster_name": "t_172.29.4.5_3000",
-        "endpoints": [
-          {
-            "lb_endpoints": [
-              {
-                "endpoint": {
-                  "address": {
-                    "socket_address": {
-                      "address": "172.29.4.5",
-                      "port_value": 3000
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "name": "t_172.29.4.5_3000",
       "type": "STATIC"
     },
     {

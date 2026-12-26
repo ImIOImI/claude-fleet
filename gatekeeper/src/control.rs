@@ -393,6 +393,9 @@ mod tests {
             json!({ "services": [{ "port": 3128, "target": "10.9.1.5:80" }] }),
             json!({ "appEndpoints": [{ "port": 7071, "target": "nohostport" }] }),
             json!({ "id": "../x" }),
+            json!({ "services": [{ "port": 3000, "target": "10.9.1.5:3000", "names": ["app.local"] }] }),
+            json!({ "services": [{ "port": 3000, "target": "10.9.1.5:3000", "names": [""] }] }),
+            json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7071", "names": ["mcp"] }] }),
         ];
         for b in bad {
             assert_eq!(a.put_state(st(6, b.clone())).await.unwrap_err().0, StatusCode::BAD_REQUEST, "{b}");

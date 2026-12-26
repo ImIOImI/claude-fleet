@@ -58,6 +58,10 @@ pub struct ListenerAddr {
 pub struct Forward {
     pub port: u16,
     pub target: String,
+    /// Services only: single-label names the gateway is aliased under on
+    /// `ws-<id>`; proxy requests for `<name>:<port>` route to `target`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -189,6 +193,25 @@ impl State {
                 parse_target(&f.target).ok_or_else(|| format!("{}: bad target {:?}", w.id, f.target))?;
                 if !binds.insert((w.listeners.workspace.address, f.port)) {
                     return Err(format!("{}: port {} used twice", w.id, f.port));
+                }
+            }
+            for f in &w.app_endpoints {
+                if !f.names.is_empty() {
+                    return Err(format!("{}: appEndpoints take no names", w.id));
+                }
+            }
+            let mut names = HashSet::new();
+            for f in &w.services {
+                for n in &f.names {
+                    let ok = !n.is_empty()
+                        && n.len() <= 63
+                        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                    if !ok {
+                        return Err(format!("{}: bad service name {n:?} (single label, no dots)", w.id));
+                    }
+                    if !names.insert((n.to_ascii_lowercase(), f.port)) {
+                        return Err(format!("{}: service name {n}:{} used twice", w.id, f.port));
+                    }
                 }
             }
             if let Some(b) = &w.broker_sni {

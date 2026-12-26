@@ -193,11 +193,8 @@ pub fn route_config(w: &Workspace, s: Subject) -> Value {
         }
         r
     };
-    json!({
-        "resources": [{
-            "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
-            "name": route_name(&w.id, s),
-            "virtual_hosts": [{
+    let mut vhosts = service_vhosts(w, s);
+    vhosts.push(json!({
                 "name": "egress",
                 "domains": ["*"],
                 "typed_per_filter_config": {
@@ -217,9 +214,52 @@ pub fn route_config(w: &Workspace, s: Subject) -> Value {
                         "request_headers_to_remove": ["grpc-timeout"]
                     }
                 ]
-            }]
+    }));
+    json!({
+        "resources": [{
+            "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+            "name": route_name(&w.id, s),
+            "virtual_hosts": vhosts
         }]
     })
+}
+
+/// `<name>:<port>` of the workspace's own launched containers, on the
+/// workspace listener only: routed to the service's static cluster with no
+/// ext_authz and no DNS. An exact domain beats the egress `*`, so a service
+/// name wins over a granted external host of the same name.
+fn service_vhosts(w: &Workspace, s: Subject) -> Vec<Value> {
+    if s != Subject::Workspace {
+        return Vec::new();
+    }
+    w.services
+        .iter()
+        .filter(|f| !f.names.is_empty())
+        .map(|f| {
+            let cluster = service_cluster(&w.id, f.port);
+            let mut domains: Vec<String> = f.names.iter().map(|n| format!("{}:{}", n.to_ascii_lowercase(), f.port)).collect();
+            if f.port == 80 {
+                domains.extend(f.names.iter().map(|n| n.to_ascii_lowercase()));
+            }
+            json!({
+                "name": cluster,
+                "domains": domains,
+                "typed_per_filter_config": {
+                    "envoy.filters.http.ext_authz": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+                        "disabled": true
+                    }
+                },
+                "routes": [
+                    {
+                        "match": { "connect_matcher": {} },
+                        "route": { "cluster": cluster, "timeout": "0s", "upgrade_configs": [{ "upgrade_type": "CONNECT", "connect_config": {} }] }
+                    },
+                    { "match": { "prefix": "/" }, "route": { "cluster": cluster, "timeout": "0s" } }
+                ]
+            })
+        })
+        .collect()
 }
 
 fn cluster_name(target: &str) -> String {
@@ -228,40 +268,45 @@ fn cluster_name(target: &str) -> String {
     format!("t_{safe}")
 }
 
-fn cluster(target: &str) -> Value {
+/// Stable per service, so a changed target is a cluster-only update.
+fn service_cluster(ws: &str, port: u16) -> String {
+    format!("svc_{ws}_{port}")
+}
+
+fn cluster(name: &str, target: &str) -> Value {
     let (host, port) = parse_target(target).expect("validated");
     let ty = if host.parse::<IpAddr>().is_ok() { "STATIC" } else { "STRICT_DNS" };
     json!({
         "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-        "name": cluster_name(target),
+        "name": name,
         "type": ty,
         "dns_lookup_family": "V4_ONLY",
         "connect_timeout": "5s",
         "load_assignment": {
-            "cluster_name": cluster_name(target),
+            "cluster_name": name,
             "endpoints": [{ "lb_endpoints": [{ "endpoint": { "address": sock(&host, port) } }] }]
         }
     })
 }
 
-fn tcp_proxy(stat: &str, target: &str) -> Value {
+fn tcp_proxy(stat: &str, cluster: &str) -> Value {
     json!({
         "name": "envoy.filters.network.tcp_proxy",
         "typed_config": {
             "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
             "stat_prefix": stat,
-            "cluster": cluster_name(target)
+            "cluster": cluster
         }
     })
 }
 
-fn forward_listener(w: &Workspace, kind: &str, port: u16, target: &str) -> Value {
+fn forward_listener(w: &Workspace, kind: &str, port: u16, cluster: &str) -> Value {
     let name = format!("{kind}_{}_{port}", w.id);
     json!({
         "@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
         "name": name,
         "address": sock(&w.listeners.workspace.address.to_string(), port),
-        "filter_chains": [{ "filters": [tcp_proxy(&name, target)] }]
+        "filter_chains": [{ "filters": [tcp_proxy(&name, cluster)] }]
     })
 }
 
@@ -285,7 +330,7 @@ fn broker_listener(p: &Paths, state: &State, port: u16) -> Option<Value> {
                         }
                     }
                 },
-                "filters": [tcp_proxy(&format!("broker_{}", w.id), &b.target)]
+                "filters": [tcp_proxy(&format!("broker_{}", w.id), &cluster_name(&b.target))]
             }))
         })
         .collect();
@@ -329,14 +374,17 @@ pub fn render(
             clusters.insert(dfp_name(&w.id, s), dfp_cluster(&w.id, s, resolver));
             files.insert(format!("{}.json", route_name(&w.id, s)), pretty(&route_config(w, s)));
         }
-        for (kind, list) in [("app", &w.app_endpoints), ("svc", &w.services)] {
-            for f in list {
-                listeners.push(forward_listener(w, kind, f.port, &f.target));
-                clusters.insert(cluster_name(&f.target), cluster(&f.target));
-            }
+        for f in &w.app_endpoints {
+            listeners.push(forward_listener(w, "app", f.port, &cluster_name(&f.target)));
+            clusters.insert(cluster_name(&f.target), cluster(&cluster_name(&f.target), &f.target));
+        }
+        for f in &w.services {
+            let name = service_cluster(&w.id, f.port);
+            listeners.push(forward_listener(w, "svc", f.port, &name));
+            clusters.insert(name.clone(), cluster(&name, &f.target));
         }
         if let (Some(b), Some(_)) = (&w.broker_sni, &state.broker) {
-            clusters.insert(cluster_name(&b.target), cluster(&b.target));
+            clusters.insert(cluster_name(&b.target), cluster(&cluster_name(&b.target), &b.target));
         }
     }
     if let Some(l) = state.broker.as_ref().and_then(|b| broker_listener(p, state, b.port)) {
@@ -471,7 +519,7 @@ pub(crate) mod tests {
                 "listeners": { "workspace": { "address": "172.29.3.2" }, "containers": { "address": "172.29.4.2" } },
                 "proxyPort": 3128,
                 "appEndpoints": [{ "port": 7071, "target": "host.docker.internal:7071" }],
-                "services": [{ "port": 3000, "target": "172.29.4.5:3000" }],
+                "services": [{ "port": 3000, "target": "172.29.4.5:3000", "names": ["app", "proj-app-1"] }, { "port": 80, "target": "172.29.4.6:80", "names": ["web"] }],
                 "brokerSni": { "target": "172.29.3.3:7070" },
                 "policy": {
                     "workspace": { "internet": "allow", "local": "deny" },
@@ -517,6 +565,41 @@ pub(crate) mod tests {
         for (k, v) in &files {
             golden(k, v);
         }
+    }
+
+    #[test]
+    fn service_names_route_on_the_workspace_listener_only() {
+        let s = sample();
+        let ws: Value =
+            serde_json::from_str(&render(&paths(), &s, &HashMap::new(), &resolvers())["route_01KWABC_workspace.json"])
+                .unwrap();
+        let vh = ws["resources"][0]["virtual_hosts"].as_array().unwrap();
+        assert_eq!(vh[0]["domains"], json!(["app:3000", "proj-app-1:3000"]));
+        assert_eq!(vh[0]["routes"][0]["route"]["cluster"], "svc_01KWABC_3000");
+        assert_eq!(vh[1]["domains"], json!(["web:80", "web"]), "port 80: Host may omit the port");
+        assert_eq!(vh.last().unwrap()["domains"], json!(["*"]));
+        let ct: Value =
+            serde_json::from_str(&render(&paths(), &s, &HashMap::new(), &resolvers())["route_01KWABC_containers.json"])
+                .unwrap();
+        assert_eq!(
+            ct["resources"][0]["virtual_hosts"].as_array().unwrap().len(),
+            1,
+            "containers get no service routes"
+        );
+    }
+
+    #[test]
+    fn service_changes_touch_no_listener() {
+        let a = sample();
+        let mut b = sample();
+        b.workspaces[0].services[0].names = vec!["api".into()];
+        b.workspaces[0].services[0].target = "172.29.4.9:3000".into();
+        let (fa, fb) =
+            (render(&paths(), &a, &HashMap::new(), &resolvers()), render(&paths(), &b, &HashMap::new(), &resolvers()));
+        assert_eq!(fa["lds.json"], fb["lds.json"]);
+        assert_ne!(fa["cds.json"], fb["cds.json"]);
+        assert_ne!(fa["route_01KWABC_workspace.json"], fb["route_01KWABC_workspace.json"]);
+        assert_eq!(fa["route_01KWABC_containers.json"], fb["route_01KWABC_containers.json"]);
     }
 
     #[test]

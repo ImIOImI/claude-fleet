@@ -171,6 +171,13 @@ impl Authz {
             return deny(format!("claude-fleet: bad destination {:?}", http.host));
         };
         let dest = destination(&host, port);
+        // Launched containers reach each other on back-<id>, never via the proxy.
+        let h = crate::pattern::normalize_host(&host);
+        if subject == Subject::Containers
+            && w.services.iter().any(|f| f.names.iter().any(|n| n.eq_ignore_ascii_case(&h)))
+        {
+            return deny(format!("claude-fleet: {dest} isn't allowed for this workspace"));
+        }
         let (addrs, _) = self.resolver.lookup(&host).await;
         let Ok(addrs) = addrs else { return deny(format!("claude-fleet: {host} didn't resolve")) };
         match self.gate.check(ws, subject, &host, port, &addrs).await {
@@ -290,6 +297,13 @@ mod tests {
 
         let r = a.decide(&req("01KWABC", "containers", "172.29.4.2", "CONNECT", "example.com:443")).await;
         assert!(body(&r).unwrap().starts_with("claude-fleet: no answer for example.com:443"), "ask with no app");
+
+        let r = a.decide(&req("01KWABC", "containers", "172.29.4.2", "GET", "App:3000")).await;
+        assert_eq!(
+            body(&r).unwrap(),
+            "claude-fleet: app:3000 isn't allowed for this workspace\n",
+            "service name from containers"
+        );
 
         let r = a.decide(&req("01KWABC", "workspace", "172.29.3.2", "CONNECT", "nowhere.test:443")).await;
         assert_eq!(body(&r).unwrap(), "claude-fleet: nowhere.test didn't resolve\n");

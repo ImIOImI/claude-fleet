@@ -6,6 +6,84 @@
       "virtual_hosts": [
         {
           "domains": [
+            "app:3000",
+            "proj-app-1:3000"
+          ],
+          "name": "svc_01KWABC_3000",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "svc_01KWABC_3000",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            },
+            {
+              "match": {
+                "prefix": "/"
+              },
+              "route": {
+                "cluster": "svc_01KWABC_3000",
+                "timeout": "0s"
+              }
+            }
+          ],
+          "typed_per_filter_config": {
+            "envoy.filters.http.ext_authz": {
+              "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+              "disabled": true
+            }
+          }
+        },
+        {
+          "domains": [
+            "web:80",
+            "web"
+          ],
+          "name": "svc_01KWABC_80",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "svc_01KWABC_80",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            },
+            {
+              "match": {
+                "prefix": "/"
+              },
+              "route": {
+                "cluster": "svc_01KWABC_80",
+                "timeout": "0s"
+              }
+            }
+          ],
+          "typed_per_filter_config": {
+            "envoy.filters.http.ext_authz": {
+              "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+              "disabled": true
+            }
+          }
+        },
+        {
+          "domains": [
             "*"
           ],
           "name": "egress",
