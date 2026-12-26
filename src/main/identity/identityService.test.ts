@@ -123,7 +123,7 @@ describe('IdentityService status', () => {
     const { svc } = setup({ clientId: null });
     expect((await svc.status()).configured).toBe(false);
     await expect(svc.signInStart()).rejects.toThrow(
-      "not-configured: GitHub sign-in isn't configured. Enter your organization's GitHub OAuth client ID in Settings → Account."
+      "not-configured: GitHub sign-in isn't configured. Enter your organization's GitHub App client ID in Settings → Account."
     );
   });
 });

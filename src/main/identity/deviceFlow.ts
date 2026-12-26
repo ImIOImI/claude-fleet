@@ -99,7 +99,7 @@ function mapError(code: string): DeviceFlowError {
     case 'device_flow_disabled':
       return new DeviceFlowError('disabled', 'Device flow is disabled for this OAuth app. Enable it in the app’s GitHub settings.');
     case 'incorrect_client_credentials':
-      return new DeviceFlowError('bad-client', 'GitHub does not recognise the configured OAuth client id.');
+      return new DeviceFlowError('bad-client', 'GitHub does not recognise the configured GitHub App client ID.');
     default:
       return new DeviceFlowError('unexpected', `GitHub device flow error: ${/^[a-z_]{1,64}$/.test(code) ? code : 'unrecognised'}`);
   }
