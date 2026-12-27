@@ -1376,7 +1376,7 @@ describe('request_github_access', () => {
   it('is listed after query', () => {
     const names = TOOLS.map((t) => t.name);
     expect(names.indexOf('request_github_access')).toBeGreaterThan(names.indexOf('query'));
-    expect(tool().inputSchema).toMatchObject({ required: ['repo'] });
+    expect(tool().inputSchema).toMatchObject({ required: ['repo'], properties: { level: { enum: ['read', 'write', 'write-prs', 'write-ci'] } } });
   });
 
   it('asks for the caller with its repo, level and reason, and returns granted with the expiry', async () => {

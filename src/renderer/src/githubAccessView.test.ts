@@ -15,6 +15,8 @@ import {
   expiresLabel,
   formGithubAccess,
   hasGithubAccess,
+  isCautionLevel,
+  LEVELS,
   lastUsedLine,
   levelLabel,
   normalizePattern,
@@ -152,6 +154,9 @@ describe('rail', () => {
 
   it('labels', () => {
     expect(levelLabel('write-prs')).toBe('Write + PRs');
+    expect(levelLabel('write-ci')).toBe('Write + PRs + CI');
+    expect(LEVELS.map((l) => l.value)).toEqual(['read', 'write', 'write-prs', 'write-ci']);
+    expect(LEVELS.filter((l) => isCautionLevel(l.value)).map((l) => l.value)).toEqual(['write-ci']);
     expect(tokensLine(1)).toBe('1 token in the last hour');
     expect(tokensLine(0)).toBe('0 tokens in the last hour');
     const now = 10 * 24 * 60 * M;

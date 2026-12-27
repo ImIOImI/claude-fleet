@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { GithubAccessLevel, GithubAccessRequestView, GithubGrantDuration } from '../../../preload';
 import { DEFAULT_GITHUB_GRANT_DURATION, GITHUB_GRANT_DURATIONS } from '../../../preload/githubTokenTypes';
-import { ANSWER_ARM_MS, LEVELS, allowLabel, levelLabel, scopeLabel, timeoutLine } from '../githubAccessView';
+import { ANSWER_ARM_MS, CI_LEVEL_WARNING, LEVELS, allowLabel, isCautionLevel, levelLabel, scopeLabel, timeoutLine } from '../githubAccessView';
 import { ModalBackdrop } from './ModalBackdrop';
 
 interface Props {
@@ -111,7 +111,7 @@ export function GithubAccessRequestModal({ request, more }: Props) {
                     type="button"
                     role="radio"
                     aria-checked={level === l.value}
-                    className={level === l.value ? 'on' : undefined}
+                    className={[isCautionLevel(l.value) ? 'caution' : '', level === l.value ? 'on' : ''].filter(Boolean).join(' ') || undefined}
                     disabled={busy}
                     onClick={() => setLevel(l.value)}
                   >
@@ -133,6 +133,7 @@ export function GithubAccessRequestModal({ request, more }: Props) {
               </label>
             </div>
           </div>
+          {isCautionLevel(level) && <div className="gh-caution">{CI_LEVEL_WARNING}</div>}
           {error && <div className="form-hint error-text">{error}</div>}
           <div className="gh-req-foot">
             <span className="form-hint">{timeoutLine(request.timeoutAt, now)}</span>

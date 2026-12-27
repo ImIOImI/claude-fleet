@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   effectiveLevel,
+  githubLevelRank,
   githubPatternMatches,
   matchRule,
   needsVisibility,
   parseGithubPattern,
   sanitizeGithubAccess,
+  validateGithubRule,
   toggleExcluded,
   validateGithubAccess,
   visibilityMismatch,
@@ -168,8 +170,23 @@ describe('sanitizeGithubAccess migration', () => {
     expect(sanitizeGithubAccess('x')).toBeUndefined();
   });
 
+  it('keeps write-ci and drops unknown levels', () => {
+    const a: GithubAccess = { rules: [rule('a/b', { level: 'write-ci' })] };
+    expect(sanitizeGithubAccess(a)).toEqual(a);
+    expect(sanitizeGithubAccess({ rules: [rule('a/b', { level: 'admin' as never })] })).toBeUndefined();
+    expect(sanitizeGithubAccess({ repositories: ['a/b'], level: 'write-ci' })).toEqual({ rules: [rule('a/b', { level: 'write-ci' })] });
+    expect(sanitizeGithubAccess({ repositories: ['a/b'], level: 'admin' })).toEqual({ rules: [rule('a/b', { level: 'write' })] });
+    expect(() => validateGithubRule({ ...rule('a/b'), level: 'ci' })).toThrow('GitHub access level must be read, write, write-prs or write-ci');
+  });
+
   it('passes the current shape through', () => {
     const a: GithubAccess = { rules: [rule('a/b', { private: false })], requests: 'allow-read' };
     expect(sanitizeGithubAccess(a)).toEqual(a);
+  });
+});
+
+describe('githubLevelRank', () => {
+  it('orders read < write < write-prs < write-ci', () => {
+    expect((['write-ci', 'read', 'write-prs', 'write'] as const).slice().sort((x, y) => githubLevelRank(x) - githubLevelRank(y))).toEqual(['read', 'write', 'write-prs', 'write-ci']);
   });
 });
