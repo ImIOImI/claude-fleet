@@ -45,7 +45,13 @@ Shared services every plugin gets from the host: plugin-scoped vault storage, th
 - **D273 — Four shapes plus shared services** (above). A plugin is reviewed by the shapes it declares; a new shape needs a design change, not a one-off.
 - **D274 — Credentials reach containers only through native hooks and unlisted listener methods.** Generalizes D198/D199: each plugin registers `fleet/<plugin>/<method>` on the per-workspace MCP listener (handled before MCP routing, never in `tools/list`), plus host-written helper files in `<userData>/mcp/<id>/` and env set at create. Credentials never pass through MCP tool results or transcripts.
 - **D275 — Policy and asks use the shared grant store.** Plugins describe their resources (repo, role, project/config, destination, MCP tool) and levels; the host owns rules, temporary grants, the popup, deny memory, the countdown list and audit rows. GitHub's `accessRequests.ts` becomes the first implementation of the shared queue; the network gateway's requests use the same one (D260).
-- **D276 — Network and API-proxy routes are gateway contributions, not a new proxy.** A plugin contributes destinations, host groups and, where needed, credential-injecting routes to `cf-gateway` / `fleet-gatekeeper` (D245–D247). This is where the Rust work lands: gatekeeper gains a route table that can terminate TLS for a named API host (app CA, trusted in containers) and inject a host-held credential after a policy check. The first such route is GitHub comments with a classic `public_repo` PAT held in the GitHub plugin's vault scope. Rejected: a separate GitHub proxy service (a second egress path beside the gateway).
+- **D276 — Network and API-proxy routes are gateway contributions, not a new proxy; interception is narrow and deferred** (owner accepted 2026-12-27). A plugin contributes destinations and host groups to `cf-gateway` / `fleet-gatekeeper` (D245–D247). Credential-injecting API routes, which need the gateway to terminate TLS, are allowed only under these rules:
+  - a **dedicated interception CA**, separate from the app CA, with X.509 name constraints limited to the hosts plugins claim, so a leaked key can't impersonate anything else;
+  - only hosts a plugin explicitly claims are intercepted; every other host stays a CONNECT tunnel, untouched;
+  - request and response bodies are never logged;
+  - built only when a real need appears that minted tokens and MCP tools can't cover (unmodified tools needing an unscopable credential, e.g. the Terraform GitHub provider across orgs, or a high-value static key).
+
+  Ecosystems with a native credential hook (AWS, GCP, Azure, Kubernetes) never need it. Rejected: a separate GitHub proxy service (a second egress path beside the gateway); interception of every host.
 - **D277 — MCP gateway: plugins can host MCP servers for workspaces.** A plugin may run an upstream MCP server on the host (a local stdio process or a remote server over Streamable HTTP with OAuth done on the desktop) and expose its tools to workspaces through one host MCP entry, `claude-fleet-plugins`, with tools namespaced `<plugin>__<tool>`. Per-workspace tool allowlists, per-tool approval and audit come from D275. Each server declares a hosting mode:
   - **per-workspace session** (default) — one upstream session per workspace, nothing a server remembers crosses workspaces;
   - **shared** — one session for all workspaces, only for servers declared stateless;
@@ -97,20 +103,21 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 
 | Integration | Shapes | Into the workspace | Scoping unit | Notes / risk |
 |---|---|---|---|---|
-| **GitHub** | credentials, tools, network | git helper + `gh` wrapper (today); comment route via gateway (D276) | repo + level | Reference implementation. Comments use a classic PAT on the desktop only. |
+| **GitHub** | credentials, tools, network | git helper + `gh` wrapper (today); comments via a host-side MCP tool (open question 3) | repo + level | Reference implementation. Comments use a classic PAT on the desktop only. |
 | **AWS** | credentials | `credential_process` (today) | role from catalog | Validation plugin (D281). No revocation of issued creds (D206). |
 | **GCP** | credentials | metadata emulation (`GCE_METADATA_HOST` → gateway-served endpoint) or `external_account` executable source | service account from a catalog, via impersonation (`iamcredentials.generateAccessToken`) | Mirrors AWS chained roles. Metadata emulation covers most client libraries; pick in the plugin's design. |
 | **Azure** | credentials | managed-identity endpoint emulation (`IDENTITY_ENDPOINT` + `IDENTITY_HEADER`) | service principal / user-assigned identity from a catalog | User tokens carry the user's full RBAC, so the catalog of narrower identities is required, like AWS roles. Weakest scoping story; needs its own design. |
 | **Kubernetes** | credentials | kubeconfig `exec` plugin → helper | cluster + identity | Depends on AWS/GCP/Azure (D278) for managed clusters; OIDC/static for others. |
 | **Doppler** | secrets | `fleet-secrets run -- <cmd>` helper (fetch via listener, exec with env, nothing on disk); create-time env as an opt-in | project/config | Secret values never go through MCP. Create-time mode goes stale and needs recreate; on-demand is the default. |
 | **Twingate** | network | gateway destinations / host groups | resource (from the Twingate API) | v1: relies on the host's Twingate client (corporate routes are already the gateway's "local" category, D251); the plugin names and groups the resources. A per-workspace connector needs `NET_ADMIN` and is out of scope. |
+| **Terraform** | credentials, network, secrets | provider credentials through the cloud plugins' hooks (AWS `credential_process`, GCP ADC, azurerm MSI/OIDC endpoint, Kubernetes/Helm `exec`); GitHub-sourced modules through the existing credential helper (`git::https://…` sources; public repos clone anonymously); static-key providers via `fleet-secrets run -- terraform …` | per plugin | `init` needs gateway policy for registry.terraform.io, releases.hashicorp.com, github.com, objects/release-assets.githubusercontent.com: a built-in **Terraform host group**. Gaps: the GitHub provider needs a multi-repo token minted for the run (try before interception); private registries need `TF_TOKEN_<host>`; SSH and tarball module sources bypass the helper. |
 | **Hosted MCP (e.g. Linear)** | tools | `claude-fleet-plugins` tools | tool allowlist per workspace | OAuth once on the desktop; per-workspace session. |
 | **Local stdio MCP (stateless API client)** | tools | same | same | `shared` only if declared stateless. |
 
 ## Security
 
 - **Root secrets stay on the desktop.** Plugin vault scopes are host-only like `identity:*`; no IPC returns them.
-- **Workspaces get short-lived, scoped credentials or proxied calls**, never the plugin's credential. Where the ecosystem can't scope (Azure user tokens, a classic PAT), the plugin must either use a narrower identity or keep the credential behind a gateway route (D276).
+- **Workspaces get short-lived, scoped credentials or proxied calls**, never the plugin's credential. Where the ecosystem can't scope (Azure user tokens, a classic PAT), the plugin must either use a narrower identity or keep the credential on the desktop behind a host-side tool, or a gateway route once D276's bar is met.
 - **Identity of the caller** comes from the channel (per-workspace listener, gateway arrival network, D249), never from a request body.
 - **Cross-workspace isolation for hosted MCP** is the default (per-workspace sessions). `shared` mode is an explicit, reviewed declaration.
 - **Prompt-injection boundary:** tool results from hosted MCP servers are untrusted content; credentials and secrets never travel as tool results (D274).
@@ -122,7 +129,7 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 1. **Interface + shared services in main:** `IntegrationPlugin`, `PluginHost`, grant store and access-request queue extracted from `github/accessRequests.ts`, audit sink. No behavior change.
 2. **GitHub onto the interface** (D281), unchanged behavior.
 3. **AWS onto the interface** — the validation step; fix the interface if it needs special cases.
-4. **Gateway route table + GitHub comment route** (needs the gateway's delivery steps 1–2): shared Rust crate (D280), TLS termination for named hosts, credential injection, PAT field in Settings → Account → GitHub.
+4. **Shared Rust crate and gateway host groups** (needs the gateway's delivery steps 1–2): minting, policy matching and audit records (D280); plugin-contributed destinations and host groups, starting with a Terraform group. Interception routes (D276) only when a need meets its bar.
 5. **MCP gateway** (D277): `claude-fleet-plugins` entry, hosting modes, one hosted remote server and one stdio server as reference.
 6. **Loadout `requires`** (D282) in both repos.
 7. **fleet-host credential server on the Rust crate** (D280).
@@ -130,8 +137,8 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 
 ## Open questions
 
-1. **Gateway TLS interception for API routes (D276).** Requires the app CA to be trusted in containers (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, …) and only for named hosts. Is that acceptable, or should API routes be explicit endpoints (e.g. `gh` configured against a gateway host) with no interception?
-2. **GraphQL policy.** `gh` uses GraphQL for most writes. A route that allows "comments only" must parse mutations. v1 could allow REST only and leave GraphQL to minted tokens.
+1. ~~Gateway TLS interception~~ — resolved in D276 (narrow, name-constrained, deferred).
+2. **GraphQL policy** (only once an interception route is built). `gh` uses GraphQL for most writes; a route allowing "comments only" must parse mutations. v1 of any route could allow REST only.
 3. **Does the comment route ship before the gateway?** The gateway isn't built. A stopgap MCP tool (`github_comment`) in main would unblock commenting sooner; it would be rewritten onto D276 later.
 4. **Remote workspaces.** Which plugins must support remote at launch? The gateway's remote mapping (NetworkPolicy/Istio) is itself a later design.
 5. **Hosted MCP transport into the workspace.** One `claude-fleet-plugins` entry (fewer processes, one place for policy) vs one entry per hosted server (clearer names in Claude's tool list).
