@@ -129,6 +129,7 @@ import { createRemoteBackend } from './remote.js';
 import type { RecoverVerdict } from './remoteClient.js';
 import { createRemoteAuthMonitor, eventsDisconnect, ssoLink } from './remoteAuth.js';
 import { createStaleHandleTracker, type StaleOp } from './staleHandles.js';
+import { createHandleOwners } from './handleOwners.js';
 import { createFederatedReader, type FederatedReader } from './federation/federatedReader.js';
 import { createSummaryRelay } from './federation/summaryRelay.js';
 import { createDrainRelay } from './remoteDrain.js';
@@ -2636,6 +2637,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   relayTimer.unref?.();
   loadoutSources.setGithubTokenProvider(() => identity.packagesToken());
 
+  // A popout closed with its tabs still attached never sends `pty:detach`.
+  const handleOwners = createHandleOwners((h) => detachHandle(h));
   ipcMain.handle(
     'pty:attach',
     async (
@@ -2691,6 +2694,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         throw err;
       }
       ptySessions.set(ptyHandleId, handle);
+      handleOwners.add(event.sender, ptyHandleId);
       // Seed the width-agreement baseline with the size claude was spawned at.
       handleWantedSize.set(ptyHandleId, { cols, rows });
       // Remember which workspace this handle belongs to so committee `post`
@@ -2776,6 +2780,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         staleHandles.ended(ptyHandleId, reason ?? 'ended');
         win?.webContents.send(`pty:end:${ptyHandleId}`, { reason });
         ptySessions.delete(ptyHandleId);
+        handleOwners.remove(ptyHandleId);
         handleWantedSize.delete(ptyHandleId);
         widthMonitor.forget(ptyHandleId);
         ptyCaptures.get(ptyHandleId)?.close();
@@ -2903,6 +2908,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     staleHandles.ended(sessionId, 'detached');
     ptySessions.get(sessionId)?.detach();
     ptySessions.delete(sessionId);
+    handleOwners.remove(sessionId);
     handleWantedSize.delete(sessionId);
     widthMonitor.forget(sessionId);
     ptyCaptures.get(sessionId)?.close();
@@ -2937,6 +2943,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     if (!handle) return false;
     await handle.close();
     ptySessions.delete(ptyHandleId);
+    handleOwners.remove(ptyHandleId);
     handleWantedSize.delete(ptyHandleId);
     widthMonitor.forget(ptyHandleId);
     ptyCaptures.get(ptyHandleId)?.close();
