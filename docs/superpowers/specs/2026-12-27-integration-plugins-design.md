@@ -1,0 +1,146 @@
+# Integration plugins (one interface for everything that reaches into a workspace) — design
+
+Status: **draft for the owner's review (2026-12-27); every decision below is proposed, none approved.** Decisions D272–D282.
+Builds on: workspace AWS roles (`2026-12-22-workspace-aws-roles-design.md`, D194–D206), workspace GitHub tokens (`2026-12-23-workspace-github-tokens-design.md`, D207–D271), workspace network gateway (`2026-12-26-workspace-network-gateway-design.md`, D245–D262).
+
+## Goal
+
+- Every integration that gives a workspace access to something outside it (GitHub, AWS, GCP, Azure, Kubernetes, Doppler, Twingate, wrapped MCP servers) goes through **one interface** with one set of safety rules, one grant/approval flow and one audit stream.
+- Workspaces get the narrowest, shortest-lived access that works: never a plugin's root secret, never a long-lived token.
+- Adding an integration means implementing the interface, not inventing a new path into containers.
+- First-party only. The interface is kept organized enough that opening it to third parties stays possible, but that is not a goal here.
+
+## Today
+
+Integrations exist as parallel, hand-built features that share a shape but no code contract:
+
+| | GitHub (D207–D271) | AWS (D194–D206) | Network gateway (D245–D262, not built) |
+|---|---|---|---|
+| Desktop sign-in | device flow, `identity:github` vault scope | Identity Center device flow, `identity:aws` | — |
+| Per-workspace policy | `githubAccess.rules`, grants, visibility toggles | `awsRoles` from a catalog | `network` policy, grants |
+| On-demand ask | access-request queue, `request_github_access` | — | ext_authz hold, `request_network_access` |
+| Into the container | `gh-cred.cjs` + `bin/gh` + `GIT_CONFIG_*` env | `aws-cred.cjs` + `aws-config`, `AWS_CONFIG_FILE` | `HTTPS_PROXY` env |
+| Channel to main | unlisted `fleet/githubToken` on the MCP listener | unlisted `fleet/awsCredentials` | gatekeeper control socket |
+| Audit | `github-token` error rows | — | gatekeeper event stream |
+| Remote (fleet-host) | separate TS credential server (`src/host/appToken.ts`, `credServer.ts`) | Pod Identity | later (NetworkPolicy) |
+
+Separately, MCP servers reach workspaces two ways: `claude-fleet-state` runs once in main and serves every workspace with per-workspace scoping (`allowedReadWorkspaces`), while loadouts merge MCP server entries (credentials included) into each workspace's own config, one process per workspace.
+
+Gaps that motivated this: GitHub App tokens can't comment on repos the App isn't installed on; each new cloud would add a third and fourth copy of the sign-in/policy/helper/audit pattern; remote and desktop credential logic are separate implementations.
+
+## Capability shapes
+
+Every integration is a combination of four shapes. A plugin declares which it provides.
+
+1. **Credentials** — short-lived, scoped tokens minted on demand through the ecosystem's own credential hook (git credential helper, `credential_process`, kubeconfig `exec`, …). The workspace holds a token only for the operation's lifetime.
+2. **Secrets** — values (API keys, config) delivered at create time or fetched on demand.
+3. **Network** — reachability: destinations, routes, connectors. Lands in the gateway's policy.
+4. **Tools** — MCP tools and API routes the plugin serves, including wrapped third-party MCP servers.
+
+Shared services every plugin gets from the host: plugin-scoped vault storage, the workspace manifest section `plugins.<id>`, the grant store and access-request queue (D260), audit, fleet events, and UI slots (Settings panel, workspace-form section, banner, rail entry).
+
+## Decisions (proposed)
+
+- **D272 — One plugin interface, first-party, in main first.** A plugin is a TypeScript module in `src/main/plugins/<id>/` implementing `IntegrationPlugin` (below), registered at build time. A plugin may own out-of-process parts (a Rust sidecar, gatekeeper contributions); main stays the control plane. No dynamic loading, no third-party plugins. Rejected for now: out-of-process-only plugins with an RPC host API (sandboxing cost with no third party to sandbox).
+- **D273 — Four shapes plus shared services** (above). A plugin is reviewed by the shapes it declares; a new shape needs a design change, not a one-off.
+- **D274 — Credentials reach containers only through native hooks and unlisted listener methods.** Generalizes D198/D199: each plugin registers `fleet/<plugin>/<method>` on the per-workspace MCP listener (handled before MCP routing, never in `tools/list`), plus host-written helper files in `<userData>/mcp/<id>/` and env set at create. Credentials never pass through MCP tool results or transcripts.
+- **D275 — Policy and asks use the shared grant store.** Plugins describe their resources (repo, role, project/config, destination, MCP tool) and levels; the host owns rules, temporary grants, the popup, deny memory, the countdown list and audit rows. GitHub's `accessRequests.ts` becomes the first implementation of the shared queue; the network gateway's requests use the same one (D260).
+- **D276 — Network and API-proxy routes are gateway contributions, not a new proxy.** A plugin contributes destinations, host groups and, where needed, credential-injecting routes to `cf-gateway` / `fleet-gatekeeper` (D245–D247). This is where the Rust work lands: gatekeeper gains a route table that can terminate TLS for a named API host (app CA, trusted in containers) and inject a host-held credential after a policy check. The first such route is GitHub comments with a classic `public_repo` PAT held in the GitHub plugin's vault scope. Rejected: a separate GitHub proxy service (a second egress path beside the gateway).
+- **D277 — MCP gateway: plugins can host MCP servers for workspaces.** A plugin may run an upstream MCP server on the host (a local stdio process or a remote server over Streamable HTTP with OAuth done on the desktop) and expose its tools to workspaces through one host MCP entry, `claude-fleet-plugins`, with tools namespaced `<plugin>__<tool>`. Per-workspace tool allowlists, per-tool approval and audit come from D275. Each server declares a hosting mode:
+  - **per-workspace session** (default) — one upstream session per workspace, nothing a server remembers crosses workspaces;
+  - **shared** — one session for all workspaces, only for servers declared stateless;
+  - **container-only** — not hostable (filesystem, browser automation, language servers); stays in the workspace as today.
+- **D278 — Plugins can depend on plugins.** A plugin asks another for credentials through the host, never directly: Kubernetes needs EKS tokens from AWS, GKE from GCP, AKS from Azure. The dependency is declared in the manifest and the grant check runs on both plugins.
+- **D279 — Workspace kinds are declared, remote is explicit.** Each plugin declares `container | local | remote` support per shape. A plugin without remote support refuses remote workspaces with its own message instead of silently diverging. fleet-host support for a plugin is part of that plugin's delivery, not an afterthought.
+- **D280 — A shared Rust crate for minting, policy matching and audit records.** Used by gatekeeper's routes (D276) and, in a later phase, by a Rust rewrite of fleet-host's credential server behind its current socket protocol (`docker/host/smoke.test.sh` and `split.test.sh` unchanged as the conformance suite). TypeScript keeps sign-in, refresh, vault and UI.
+- **D281 — Migration preserves behavior.** GitHub moves onto the interface first with no user-visible change; AWS second, as the test that the interface is right (if AWS needs special cases, the interface changes before any new plugin). New integrations start only after both.
+- **D282 — Loadouts can require plugins** (cross-repo; needs the loadouts side in the same change). `loadout.md` frontmatter gains optional `requires: [{ plugin: <id>, mcp?: <server> }]`. Installing a loadout whose requirement isn't set up shows what's missing instead of merging credentials into `.mcp.json`. Loadouts stop carrying MCP credentials.
+
+## Interface sketch
+
+```ts
+interface IntegrationPlugin {
+  manifest: {
+    id: string;                       // 'github', 'aws', 'doppler', …
+    shapes: Array<'credentials' | 'secrets' | 'network' | 'tools'>;
+    kinds: Partial<Record<'container' | 'local' | 'remote', Shape[]>>;
+    dependsOn?: string[];             // D278
+    vaultScopes: string[];            // plugin-prefixed, host-only
+  };
+  activate(host: PluginHost): PluginContributions;
+}
+
+interface PluginHost {
+  vault(scope: string): ScopedVault;
+  workspace(id: string): { manifest: PluginManifestSection; kind: WorkspaceKind };
+  grants: GrantStore;                 // rules, temporary grants, check(resource, level)
+  requests: AccessRequestQueue;       // popup, deny memory, waits
+  audit(event: AuditEvent): void;
+  credentialsFrom(plugin: string, req: unknown): Promise<unknown>;   // D278
+  events: FleetEvents;
+}
+
+interface PluginContributions {
+  listenerMethods?: Record<string, ListenerHandler>;          // D274, unlisted
+  containerFiles?(ws: string): Promise<Record<string, string>>; // into <userData>/mcp/<id>/
+  containerEnv?(ws: string): Promise<Record<string, string>>;
+  gateway?: { destinations?(ws: string): Destination[]; routes?: ApiRoute[] };  // D276
+  mcp?: HostedMcpServer[];                                     // D277
+  ui?: { settings?: PanelId; workspaceForm?: PanelId; banner?: BannerSpec; rail?: RailSpec };
+  onRevoke?(ws: string, grant: Grant): Promise<void>;
+}
+```
+
+Renderer panels stay ordinary React components, registered by id; IPC stays typed channels namespaced `plugin:<id>:…`.
+
+## How each integration fits
+
+| Integration | Shapes | Into the workspace | Scoping unit | Notes / risk |
+|---|---|---|---|---|
+| **GitHub** | credentials, tools, network | git helper + `gh` wrapper (today); comment route via gateway (D276) | repo + level | Reference implementation. Comments use a classic PAT on the desktop only. |
+| **AWS** | credentials | `credential_process` (today) | role from catalog | Validation plugin (D281). No revocation of issued creds (D206). |
+| **GCP** | credentials | metadata emulation (`GCE_METADATA_HOST` → gateway-served endpoint) or `external_account` executable source | service account from a catalog, via impersonation (`iamcredentials.generateAccessToken`) | Mirrors AWS chained roles. Metadata emulation covers most client libraries; pick in the plugin's design. |
+| **Azure** | credentials | managed-identity endpoint emulation (`IDENTITY_ENDPOINT` + `IDENTITY_HEADER`) | service principal / user-assigned identity from a catalog | User tokens carry the user's full RBAC, so the catalog of narrower identities is required, like AWS roles. Weakest scoping story; needs its own design. |
+| **Kubernetes** | credentials | kubeconfig `exec` plugin → helper | cluster + identity | Depends on AWS/GCP/Azure (D278) for managed clusters; OIDC/static for others. |
+| **Doppler** | secrets | `fleet-secrets run -- <cmd>` helper (fetch via listener, exec with env, nothing on disk); create-time env as an opt-in | project/config | Secret values never go through MCP. Create-time mode goes stale and needs recreate; on-demand is the default. |
+| **Twingate** | network | gateway destinations / host groups | resource (from the Twingate API) | v1: relies on the host's Twingate client (corporate routes are already the gateway's "local" category, D251); the plugin names and groups the resources. A per-workspace connector needs `NET_ADMIN` and is out of scope. |
+| **Hosted MCP (e.g. Linear)** | tools | `claude-fleet-plugins` tools | tool allowlist per workspace | OAuth once on the desktop; per-workspace session. |
+| **Local stdio MCP (stateless API client)** | tools | same | same | `shared` only if declared stateless. |
+
+## Security
+
+- **Root secrets stay on the desktop.** Plugin vault scopes are host-only like `identity:*`; no IPC returns them.
+- **Workspaces get short-lived, scoped credentials or proxied calls**, never the plugin's credential. Where the ecosystem can't scope (Azure user tokens, a classic PAT), the plugin must either use a narrower identity or keep the credential behind a gateway route (D276).
+- **Identity of the caller** comes from the channel (per-workspace listener, gateway arrival network, D249), never from a request body.
+- **Cross-workspace isolation for hosted MCP** is the default (per-workspace sessions). `shared` mode is an explicit, reviewed declaration.
+- **Prompt-injection boundary:** tool results from hosted MCP servers are untrusted content; credentials and secrets never travel as tool results (D274).
+- **Revocation** is the host's job: grant removal stops new issuance immediately; plugins implement `onRevoke` where the ecosystem supports revoking issued tokens (GitHub yes, STS no).
+- **Audit** attributes every issuance, refusal, proxied call and tool call to a workspace and tab. Upstream services see one user; the audit log is the only per-workspace record, so it must not be best-effort.
+
+## Delivery (separate PRs)
+
+1. **Interface + shared services in main:** `IntegrationPlugin`, `PluginHost`, grant store and access-request queue extracted from `github/accessRequests.ts`, audit sink. No behavior change.
+2. **GitHub onto the interface** (D281), unchanged behavior.
+3. **AWS onto the interface** — the validation step; fix the interface if it needs special cases.
+4. **Gateway route table + GitHub comment route** (needs the gateway's delivery steps 1–2): shared Rust crate (D280), TLS termination for named hosts, credential injection, PAT field in Settings → Account → GitHub.
+5. **MCP gateway** (D277): `claude-fleet-plugins` entry, hosting modes, one hosted remote server and one stdio server as reference.
+6. **Loadout `requires`** (D282) in both repos.
+7. **fleet-host credential server on the Rust crate** (D280).
+8. New integrations, each with its own short design against this interface: GCP, Kubernetes, Doppler, Azure, Twingate.
+
+## Open questions
+
+1. **Gateway TLS interception for API routes (D276).** Requires the app CA to be trusted in containers (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, …) and only for named hosts. Is that acceptable, or should API routes be explicit endpoints (e.g. `gh` configured against a gateway host) with no interception?
+2. **GraphQL policy.** `gh` uses GraphQL for most writes. A route that allows "comments only" must parse mutations. v1 could allow REST only and leave GraphQL to minted tokens.
+3. **Does the comment route ship before the gateway?** The gateway isn't built. A stopgap MCP tool (`github_comment`) in main would unblock commenting sooner; it would be rewritten onto D276 later.
+4. **Remote workspaces.** Which plugins must support remote at launch? The gateway's remote mapping (NetworkPolicy/Istio) is itself a later design.
+5. **Hosted MCP transport into the workspace.** One `claude-fleet-plugins` entry (fewer processes, one place for policy) vs one entry per hosted server (clearer names in Claude's tool list).
+6. **Azure scoping.** Is a catalog of service principals/user-assigned identities acceptable to users, or is a user-token mode with a warning needed?
+7. **Plugin settings in config.json** vs a plugin-owned file: one `plugins.<id>` key keeps today's single settings path.
+
+## Out of scope
+
+- Third-party plugins, dynamic loading, plugin signing or a plugin marketplace.
+- A Twingate client or any `NET_ADMIN` component inside workspaces.
+- Rewriting the desktop app or its main process in another language.
+- Moving git push/fetch onto the proxy; per-operation minted tokens (D208) stay.
