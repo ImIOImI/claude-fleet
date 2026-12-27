@@ -1,6 +1,6 @@
 # Integration plugins (one interface for everything that reaches into a workspace) — design
 
-Status: **draft for the owner's review (2026-12-27); every decision below is proposed, none approved.** Decisions D272–D282.
+Status: **draft for the owner's review (2026-12-27); decisions are proposed unless marked as the owner's.** Decisions D272–D284; D276, D283 and D284 decided by the owner 2026-12-27.
 Builds on: workspace AWS roles (`2026-12-22-workspace-aws-roles-design.md`, D194–D206), workspace GitHub tokens (`2026-12-23-workspace-github-tokens-design.md`, D207–D271), workspace network gateway (`2026-12-26-workspace-network-gateway-design.md`, D245–D262).
 
 ## Goal
@@ -61,6 +61,15 @@ Shared services every plugin gets from the host: plugin-scoped vault storage, th
 - **D280 — A shared Rust crate for minting, policy matching and audit records.** Used by gatekeeper's routes (D276) and, in a later phase, by a Rust rewrite of fleet-host's credential server behind its current socket protocol (`docker/host/smoke.test.sh` and `split.test.sh` unchanged as the conformance suite). TypeScript keeps sign-in, refresh, vault and UI.
 - **D281 — Migration preserves behavior.** GitHub moves onto the interface first with no user-visible change; AWS second, as the test that the interface is right (if AWS needs special cases, the interface changes before any new plugin). New integrations start only after both.
 - **D282 — Loadouts can require plugins** (cross-repo; needs the loadouts side in the same change). `loadout.md` frontmatter gains optional `requires: [{ plugin: <id>, mcp?: <server> }]`. Installing a loadout whose requirement isn't set up shows what's missing instead of merging credentials into `.mcp.json`. Loadouts stop carrying MCP credentials.
+- **D283 — Plugins declare a settings schema; the host renders it** (owner, 2026-12-27). Each plugin declares typed settings (`boolean`, `enum`, `integer` with min/max, `string` with a pattern, `duration`), each with a default, a label, help text and a scope: **global** (Settings → Integrations → `<plugin>`, stored under `config.json` `plugins.<id>`), **per workspace** (Edit workspace → `<plugin>`, stored in the manifest `plugins.<id>`), or **both** (a workspace value overrides the global one; the form shows "Using the global value: …" until overridden). The host renders the form, validates in main and the renderer from the same schema, and passes the plugin resolved values. Custom panels (D272 `ui`) stay for what a schema can't express (sign-in flows, catalogs, rule editors). Secrets are never schema settings; they go through the plugin's vault scope.
+- **D284 — `github_comment`, the first plugin-style tool, ships ahead of the interface** (owner, 2026-12-27; resolves open question 3). Built in `src/main/github/` on the D275/D283 shapes so phase 2 moves it, not rewrites it.
+  - **Tool:** `github_comment({ repo, number, body })` → `{ url }` on `claude-fleet-state` as a host-mediated tool (like `request_github_access`); moves to `claude-fleet-plugins` with D277. Issue and PR conversation comments (one endpoint). Review (line) comments, edits and deletes are later. Container workspaces only (D209).
+  - **Credential: the App sign-in first, a commenting token second.** When the App can reach the repo, the comment uses the user's token scoped to that repo, as today. Otherwise a classic `public_repo` PAT from Settings → Account → GitHub → **Commenting token**, stored in its own vault key (not the root `GITHUB_TOKEN`, which signs the desktop in and would outrank the App sign-in). Neither ever reaches the container.
+  - **Approval is configurable** (D283 settings, global and per workspace), separately for **your repos** (owners you belong to) and **other repos**: *each comment* or *per repo for a duration* (15 min / 1 h / 3 h / 8 h / 1 day). Defaults: other repos = each comment; your repos = per repo for a duration. *Never* (refuse) is also offered.
+  - **The popup shows the comment rendered as GitHub-flavored Markdown** with `MarkdownRender` (GFM, raw HTML dropped, http(s) links only, images shown as `[alt]` and never fetched, so a remote image can't track or leak on display), a **Raw** toggle showing the exact text that will be posted, the target (`owner/repo#number` and the issue/PR title), the workspace and tab, and the agent's reason when given. Approve / Deny; per-repo mode adds the duration picker.
+  - **Rate cap**, a D283 setting (global and per workspace): comments per workspace per hour, default 20, 1–500. Over the cap the tool refuses with `claude-fleet: this workspace reached its comment limit (<n>/hour). Change it under Edit workspace → GitHub.`
+  - **Attribution footer** setting, off by default: when on, appends `\n\n---\n<sub>Posted from claude-fleet workspace <name></sub>` (shown in the popup preview).
+  - **Audit:** every post, refusal and error with workspace, tab, repo, number, credential used (App or token), and the comment URL.
 
 ## Interface sketch
 
@@ -72,6 +81,7 @@ interface IntegrationPlugin {
     kinds: Partial<Record<'container' | 'local' | 'remote', Shape[]>>;
     dependsOn?: string[];             // D278
     vaultScopes: string[];            // plugin-prefixed, host-only
+    settings?: SettingsSchema;        // D283: typed, scoped global | workspace | both
   };
   activate(host: PluginHost): PluginContributions;
 }
@@ -79,6 +89,7 @@ interface IntegrationPlugin {
 interface PluginHost {
   vault(scope: string): ScopedVault;
   workspace(id: string): { manifest: PluginManifestSection; kind: WorkspaceKind };
+  settings(workspaceId?: string): ResolvedSettings;           // D283: workspace value over global over default
   grants: GrantStore;                 // rules, temporary grants, check(resource, level)
   requests: AccessRequestQueue;       // popup, deny memory, waits
   audit(event: AuditEvent): void;
@@ -126,6 +137,7 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 
 ## Delivery (separate PRs)
 
+0. **`github_comment`** (D284), with the settings schema renderer (D283) it needs. Independent of the gateway.
 1. **Interface + shared services in main:** `IntegrationPlugin`, `PluginHost`, grant store and access-request queue extracted from `github/accessRequests.ts`, audit sink. No behavior change.
 2. **GitHub onto the interface** (D281), unchanged behavior.
 3. **AWS onto the interface** — the validation step; fix the interface if it needs special cases.
@@ -139,7 +151,7 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 
 1. ~~Gateway TLS interception~~ — resolved in D276 (narrow, name-constrained, deferred).
 2. **GraphQL policy** (only once an interception route is built). `gh` uses GraphQL for most writes; a route allowing "comments only" must parse mutations. v1 of any route could allow REST only.
-3. **Does the comment route ship before the gateway?** The gateway isn't built. A stopgap MCP tool (`github_comment`) in main would unblock commenting sooner; it would be rewritten onto D276 later.
+3. ~~Does commenting ship before the gateway?~~ — resolved in D284 (a host-side tool, not a stopgap).
 4. **Remote workspaces.** Which plugins must support remote at launch? The gateway's remote mapping (NetworkPolicy/Istio) is itself a later design.
 5. **Hosted MCP transport into the workspace.** One `claude-fleet-plugins` entry (fewer processes, one place for policy) vs one entry per hosted server (clearer names in Claude's tool list).
 6. **Azure scoping.** Is a catalog of service principals/user-assigned identities acceptable to users, or is a user-token mode with a warning needed?
