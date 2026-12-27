@@ -1,6 +1,6 @@
 # Integration plugins (one interface for everything that reaches into a workspace) — design
 
-Status: **draft for the owner's review (2026-12-27); decisions are proposed unless marked as the owner's.** Decisions D272–D285; D276, D283 and D284 decided by the owner 2026-12-27.
+Status: **draft for the owner's review (2026-12-27); decisions are proposed unless marked as the owner's.** Decisions D272–D288; D276, D283, D284 and D286–D288 decided by the owner 2026-12-27.
 Builds on: workspace AWS roles (`2026-12-22-workspace-aws-roles-design.md`, D194–D206), workspace GitHub tokens (`2026-12-23-workspace-github-tokens-design.md`, D207–D271), workspace network gateway (`2026-12-26-workspace-network-gateway-design.md`, D245–D262).
 
 ## Goal
@@ -71,6 +71,9 @@ Shared services every plugin gets from the host: plugin-scoped vault storage, th
   - **Destinations and host groups** — named resources added to workspace policy (Twingate resources, the Terraform group).
   - **Plugin egress** — each plugin declares the hosts it needs (`api.linear.app`, `api.doppler.com`, …); its containers get exactly that allowlist, audited like workspace egress.
   - **Asks** — network-shaped requests use the gateway's ask flow; the D275 queue is its handler, so one popup serves both.
+- **D286 — Azure scopes through assumable identities, not user tokens** (owner, 2026-12-27). Settings → Integrations → Azure holds a catalog of narrower identities (service principals or user-assigned managed identities with federated credentials for the app), picked per workspace like AWS roles (D196). The desktop signs in once and exchanges for the chosen identity's token; a workspace never gets a token carrying the user's own RBAC. The identities are created outside the app, as D197 does for IAM. No "act as me" mode.
+- **D287 — Plugins require the workspace to be behind the gateway** (owner, 2026-12-27). A container workspace not on `ws-<id>` gets no plugin shape; it shows the existing recreate banner (the one that offers pending vault env, D200) with the reason "<plugin> needs this workspace behind the network gateway", and the plugin's listener methods, endpoints and tools refuse with `claude-fleet: recreate this workspace to use <plugin>.` until it is recreated. There is no fallback path. Consequence: once GitHub and AWS move onto the interface, their credential channel can move from listener methods (D274) to plugin endpoints (D285); whether to is decided in their migration PRs.
+- **D288 — Plugin endpoints are HTTP, always** (owner, 2026-12-27). Inside the fleet, a plugin speaks HTTP to the gateway and receives the workspace identity header (D285); that boundary is ours. How a plugin talks to its upstream (HTTPS, gRPC, a CLI, anything) is the plugin's business. A plugin that needs another protocol inward terminates it itself and emits HTTP. No TCP or UDP plugin endpoints, no PROXY protocol, no per-workspace ports.
 - **D283 — Plugins declare a settings schema; the host renders it** (owner, 2026-12-27). Each plugin declares typed settings (`boolean`, `enum`, `integer` with min/max, `string` with a pattern, `duration`), each with a default, a label, help text and a scope: **global** (Settings → Integrations → `<plugin>`, stored under `config.json` `plugins.<id>`), **per workspace** (Edit workspace → `<plugin>`, stored in the manifest `plugins.<id>`), or **both** (a workspace value overrides the global one; the form shows "Using the global value: …" until overridden). The host renders the form, validates in main and the renderer from the same schema, and passes the plugin resolved values. Custom panels (D272 `ui`) stay for what a schema can't express (sign-in flows, catalogs, rule editors). Secrets are never schema settings; they go through the plugin's vault scope.
 - **D284 — `github_comment`, the first plugin-style tool, ships ahead of the interface** (owner, 2026-12-27). Built in `src/main/github/` on the D275/D283 shapes so phase 2 moves it, not rewrites it.
   - **Tool:** `github_comment({ repo, number, body })` → `{ url }` on `claude-fleet-state` as a host-mediated tool (like `request_github_access`); moves to `claude-fleet-plugins` with D277. Issue and PR conversation comments (one endpoint). Review (line) comments, edits and deletes are later. Container workspaces only (D209).
@@ -127,7 +130,7 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 | **GitHub** | credentials, tools, network | git helper + `gh` wrapper (today); comments via the host-side `github_comment` tool (D284) | repo + level | Reference implementation. Comments use a classic PAT on the desktop only. |
 | **AWS** | credentials | `credential_process` (today) | role from catalog | Validation plugin (D281). No revocation of issued creds (D206). |
 | **GCP** | credentials | metadata emulation at a plugin endpoint (`GCE_METADATA_HOST=cf-gateway:<port>`, D285) or `external_account` executable source | service account from a catalog, via impersonation (`iamcredentials.generateAccessToken`) | Mirrors AWS chained roles. Metadata emulation covers most client libraries; pick in the plugin's design. |
-| **Azure** | credentials | managed-identity emulation at a plugin endpoint (`IDENTITY_ENDPOINT` + `IDENTITY_HEADER`, D285) | service principal / user-assigned identity from a catalog | User tokens carry the user's full RBAC, so the catalog of narrower identities is required, like AWS roles. Weakest scoping story; needs its own design. |
+| **Azure** | credentials | managed-identity emulation at a plugin endpoint (`IDENTITY_ENDPOINT` + `IDENTITY_HEADER`, D285) | assumable identity from a catalog (D286) | User tokens carry the user's full RBAC, so workspaces only ever get a catalog identity's token. |
 | **Kubernetes** | credentials | kubeconfig `exec` plugin → helper | cluster + identity | Depends on AWS/GCP/Azure (D278) for managed clusters; OIDC/static for others. |
 | **Doppler** | secrets | `fleet-secrets run -- <cmd>` helper (fetch via listener, exec with env, nothing on disk); create-time env as an opt-in | project/config | Secret values never go through MCP. Create-time mode goes stale and needs recreate; on-demand is the default. |
 | **Twingate** | network | gateway destinations / host groups | resource (from the Twingate API) | v1: relies on the host's Twingate client (corporate routes are already the gateway's "local" category, D251); the plugin names and groups the resources. A per-workspace connector needs `NET_ADMIN` and is out of scope. |
@@ -138,7 +141,7 @@ Renderer panels stay ordinary React components, registered by id; IPC stays type
 ## Security
 
 - **Root secrets stay on the desktop.** Plugin vault scopes are host-only like `identity:*`; no IPC returns them.
-- **Workspaces get short-lived, scoped credentials or proxied calls**, never the plugin's credential. Where the ecosystem can't scope (Azure user tokens, a classic PAT), the plugin must either use a narrower identity or keep the credential on the desktop behind a host-side tool, or a gateway route once D276's bar is met.
+- **Workspaces get short-lived, scoped credentials or proxied calls**, never the plugin's credential. Where a credential can't be scoped (a classic PAT, an Azure user token), the plugin must either use a narrower identity or keep the credential on the desktop behind a host-side tool, or a gateway route once D276's bar is met.
 - **Identity of the caller** comes from the channel (per-workspace listener, gateway arrival network, D249), never from a request body.
 - **Cross-workspace isolation for hosted MCP** is the default (per-workspace sessions). `shared` mode is an explicit, reviewed declaration.
 - **Prompt-injection boundary:** tool results from hosted MCP servers are untrusted content; credentials and secrets never travel as tool results (D274).
@@ -175,21 +178,10 @@ Each has options and a recommendation; none is decided.
    - (a) One `claude-fleet-plugins` entry, tools namespaced `<plugin>__<tool>`: one endpoint, one place for policy.
    - (b) One entry per hosted server (`linear`, `sentry`, …): Claude's tool list and `/mcp` read naturally; more endpoints.
    - *Recommendation:* (b), all served by the same gateway endpoint under different paths, so policy stays in one place either way.
-4. **How should the Azure plugin scope what a workspace can do?** A user's Azure token carries all of the user's RBAC.
-   - (a) A catalog of narrower identities (service principals or user-assigned managed identities with federated credentials), picked per workspace, like AWS roles; the identities are created outside the app.
-   - (b) (a) plus an opt-in "act as me" mode per workspace, with a warning.
-   - (c) User tokens only, limited by resource audience (ARM, Graph, Key Vault).
-   - *Recommendation:* (a); add (b) only if users find setting up identities too heavy.
-5. **What should plugins do for workspaces that aren't behind the gateway** (local workspaces, and containers still on `fleet-<id>` until recreated)?
-   - (a) Fall back: credentials through listener methods (D274), MCP through the stdio bridge; endpoint-only features (metadata emulation, plugin containers) are unavailable.
-   - (b) Refuse every plugin shape there and prompt to recreate behind the gateway.
-   - (c) Container workspaces get (b); local workspaces get (a).
-   - *Recommendation:* (c): the recreate prompt already exists for containers, and local workspaces can't move behind the gateway.
-6. **How does a non-HTTP plugin endpoint learn which workspace is calling?** D285's header only exists for HTTP.
-   - (a) Don't allow non-HTTP plugin endpoints until one is needed.
-   - (b) One gateway port per workspace for that endpoint.
-   - (c) PROXY protocol v2 from Envoy with a workspace TLV.
-   - *Recommendation:* (a); (c) when a need appears, since it scales without port allocation.
+4. **What do plugins do for local workspaces?** They run on the host, so they can't be behind the gateway or be recreated into it (network gateway D261), and D287 leaves no fallback.
+   - (a) Plugins don't support local workspaces; the workspace form says so per plugin.
+   - (b) A plugin may opt in to local workspaces through listener methods (D274) only, with a warning that local isn't a boundary (as D195 says for AWS).
+   - *Recommendation:* (a). Local workspaces already run as you, so a plugin there protects nothing the user's own credentials don't already expose.
 
 ## Out of scope
 
