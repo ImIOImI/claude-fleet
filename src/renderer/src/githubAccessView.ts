@@ -24,8 +24,16 @@ import { githubClientIdKind } from '../../preload/githubClientId';
 export const LEVELS: ReadonlyArray<{ value: GithubAccessLevel; label: string }> = [
   { value: 'read', label: 'Read' },
   { value: 'write', label: 'Write' },
-  { value: 'write-prs', label: 'Write + PRs' }
+  { value: 'write-prs', label: 'Write + PRs' },
+  { value: 'write-ci', label: 'Write + PRs + CI' }
 ];
+
+export const CI_LEVEL_WARNING = "Lets this workspace change CI workflows, which run with the repository's secrets.";
+
+/** Levels that get the caution style and CI_LEVEL_WARNING. */
+export function isCautionLevel(level: GithubAccessLevel): boolean {
+  return level === 'write-ci';
+}
 
 export const POLICIES: ReadonlyArray<{ value: GithubRequestPolicy; label: string }> = [
   { value: 'ask', label: 'Ask me' },

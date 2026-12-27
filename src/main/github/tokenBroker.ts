@@ -59,7 +59,9 @@ export function levelPermissions(level: GithubAccessLevel): Permissions {
   const read: Permissions = { contents: 'read', issues: 'read', metadata: 'read', pull_requests: 'read' };
   if (level === 'read') return read;
   if (level === 'write') return { ...read, contents: 'write' };
-  return { ...read, contents: 'write', pull_requests: 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' };
+  const prs: Permissions = { ...read, contents: 'write', pull_requests: 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read' };
+  if (level === 'write-prs') return prs;
+  return { ...prs, actions: 'write', workflows: 'write' };
 }
 
 export interface TokenBrokerWorkspace {

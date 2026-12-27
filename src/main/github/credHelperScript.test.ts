@@ -127,6 +127,13 @@ describe('operation rules', () => {
     expect(rules.ghOperation(['api', '--method=GET', '-f', 'q=x', 'search/issues'])).toEqual({ op: 'gh api', level: 'read' });
     expect(rules.ghOperation(['api', 'repos/a/b/labels', '-f', 'name=x'])).toEqual({ op: 'gh api', level: 'write-prs' });
   });
+
+  it('never infers write-ci', () => {
+    expect(rules.ghOperation(['run', 'rerun', '42'])).toEqual({ op: 'gh run rerun', level: 'write-prs' });
+    expect(rules.ghOperation(['workflow', 'run', 'ci.yml'])).toEqual({ op: 'gh workflow run', level: 'write-prs' });
+    expect(rules.ghOperation(['api', '-X', 'POST', 'repos/a/b/actions/runs/1/rerun'])).toEqual({ op: 'gh api', level: 'write-prs' });
+    expect(rules.gitOpFromArgv(['git', 'push', 'origin', 'HEAD'])).toEqual({ op: 'git push', level: 'write' });
+  });
 });
 
 describe('repo rules', () => {

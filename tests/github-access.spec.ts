@@ -76,7 +76,10 @@ test('Workspace form saves GitHub access rules; the rail shows them; Manage… r
     await flip('New rule private');
     await input.press('Enter');
     await input.fill('https://github.com/octo-org/api.git');
+    await field.getByLabel('New rule access').selectOption('write-ci');
+    await expect(field.locator('.gh-caution')).toHaveText("Lets this workspace change CI workflows, which run with the repository's secrets.", T);
     await field.getByLabel('New rule access').selectOption('write-prs');
+    await expect(field.locator('.gh-caution')).toHaveCount(0);
     await field.getByRole('button', { name: 'Add', exact: true }).click(T);
     await expect(field.locator('tr.gh-rule')).toHaveCount(2, T);
     await expect(field.locator('tr.gh-rule').first()).toContainText('always');
@@ -156,6 +159,10 @@ test('An agent access request pops up; Allow grants a temporary rule the form sh
     await expect(popup).toContainText('route tables for the peering change');
     await expect(popup).toContainText(/The command times out in [45]:\d\d/);
     await expect(popup.getByRole('radio', { name: '1 hour' })).toHaveAttribute('aria-checked', 'true');
+    await popup.getByRole('radio', { name: 'Write + PRs + CI' }).click(T);
+    await expect(popup.locator('.gh-caution')).toHaveText("Lets this workspace change CI workflows, which run with the repository's secrets.", T);
+    await popup.getByRole('radio', { name: 'Write', exact: true }).click(T);
+    await expect(popup.locator('.gh-caution')).toHaveCount(0);
     await popup.getByRole('radio', { name: '15 min' }).click(T);
     await popup.getByRole('button', { name: 'Allow for 15 min' }).click(T);
     await expect(popup).toBeHidden(T);

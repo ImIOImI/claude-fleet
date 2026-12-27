@@ -204,3 +204,7 @@ Owner requirements (Troy, 2026-12-26), issue #694: adding a repo must never need
 
 - Unit: pattern grammar and matching, first-match order, per-rule level, toggles and `internal`, both-off validation, migration of the old shapes; the request flow (dedupe, join, timeout, deny memory, Deny and Allow-read policies, expiry revoking tokens, Forever); visibility cache TTL, change revocation, 403/404 refusal, refusal text; owner listing pagination, cap and cache; the MCP tool and `fleet/githubAsk`; audit rows without tokens; the wiring in every container env and PAT stripping.
 - e2e (mock mode): a refused request raises the popup and Allow grants it; the form shows rules and temporary rows.
+
+## Addendum 2026-12-27 — CI level (D272)
+
+- **D272 — `write-ci` level, opt-in only.** A fourth level above write-prs, labelled "Write + PRs + CI": write-prs plus `actions` and `workflows` write. It lets a workspace push `.github/workflows/*` changes and rerun or dispatch workflows. Workflows run with the repository's secrets, so it is never a default, the git/gh helpers never infer it, and the form and popup show it with a caution and the line "Lets this workspace change CI workflows, which run with the repository's secrets." Agents may ask for it through `request_github_access`. Read-only repos (D168) still clamp to read; `workflows` has no read level and is dropped there.

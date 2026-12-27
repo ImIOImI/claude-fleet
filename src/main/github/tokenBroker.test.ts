@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GithubScopeError } from './userTokens.js';
+import { clampToRead, GithubScopeError } from './userTokens.js';
 import { auditRow } from './audit.js';
 import { createTokenJournal, type JournalVault, type TokenJournal } from './tokenJournal.js';
 import { READINESS_MESSAGES, type UserSourceResult } from './userSource.js';
@@ -101,6 +101,15 @@ describe('levelPermissions (D211)', () => {
     expect(levelPermissions('write')).toEqual({ contents: 'write', metadata: 'read', pull_requests: 'read', issues: 'read' });
     expect(levelPermissions('write-prs')).toEqual({
       contents: 'write', metadata: 'read', pull_requests: 'write', issues: 'write', checks: 'read', actions: 'read', statuses: 'read'
+    });
+    expect(levelPermissions('write-ci')).toEqual({
+      contents: 'write', metadata: 'read', pull_requests: 'write', issues: 'write', checks: 'read', actions: 'write', statuses: 'read', workflows: 'write'
+    });
+  });
+
+  it('clamps write-ci on a read-only repo to read without workflows', () => {
+    expect(clampToRead(levelPermissions('write-ci'))).toEqual({
+      contents: 'read', metadata: 'read', pull_requests: 'read', issues: 'read', checks: 'read', actions: 'read', statuses: 'read'
     });
   });
 });
@@ -243,6 +252,13 @@ describe('GithubTokenBroker rules and requests', () => {
     await expect(r.broker.tokenOrAsk(A, { repo: 'acme/web', asked: true })).rejects.toThrow(msgNotInList('acme/web'));
     // Without a level (older helpers), any coverage is enough.
     await expect(r.broker.tokenOrAsk(A, { repo: 'acme/api' })).resolves.toMatchObject({ token: expect.any(String) });
+  });
+
+  it('a write-ci rule mints write-ci for the helpers\' write-prs guess; write-prs coverage asks for write-ci', async () => {
+    const r = rig({ access: { [A]: { rules: [rule('acme/api', { level: 'write-ci' }), rule('acme/web', { level: 'write-prs' })] } }, denied: new Set() });
+    await r.broker.tokenOrAsk(A, { repo: 'acme/api', level: 'write-prs' });
+    expect(r.mint).toHaveBeenLastCalledWith('acme/api', levelPermissions('write-ci'));
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/web', level: 'write-ci' })).resolves.toEqual({ ask: true });
   });
 
   it('a recent denial or the deny policy refuses without asking', async () => {

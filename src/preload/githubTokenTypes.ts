@@ -2,8 +2,9 @@
 // GitHub access rules, access requests, the rail) and the pure rule matching
 // main and the renderer share. The client secret and tokens never appear here.
 
-export type GithubAccessLevel = 'read' | 'write' | 'write-prs';
-export const GITHUB_ACCESS_LEVELS: readonly GithubAccessLevel[] = ['read', 'write', 'write-prs'];
+/** `write-ci` is opt-in only: never a default and never inferred from a command. */
+export type GithubAccessLevel = 'read' | 'write' | 'write-prs' | 'write-ci';
+export const GITHUB_ACCESS_LEVELS: readonly GithubAccessLevel[] = ['read', 'write', 'write-prs', 'write-ci'];
 export const DEFAULT_GITHUB_ACCESS_LEVEL: GithubAccessLevel = 'write';
 export const MAX_GITHUB_RULES = 100;
 
@@ -173,7 +174,7 @@ export function isWildcardPattern(pattern: string): boolean {
   return pattern.endsWith('*');
 }
 
-const LEVEL_RANK: Record<GithubAccessLevel, number> = { read: 0, write: 1, 'write-prs': 2 };
+const LEVEL_RANK: Record<GithubAccessLevel, number> = { read: 0, write: 1, 'write-prs': 2, 'write-ci': 3 };
 
 export function githubLevelRank(level: GithubAccessLevel): number {
   return LEVEL_RANK[level];
@@ -248,7 +249,7 @@ export function validateGithubRule(raw: unknown): GithubRule {
   if (!pattern) throw new Error(`${PATTERN_RULE}: ${String(o.pattern ?? '').slice(0, 120)}`);
   if (typeof o.public !== 'boolean' || typeof o.private !== 'boolean') throw new Error(`Public and Private must be on or off for ${pattern}`);
   if (!o.public && !o.private) throw new Error(`Turn on Public or Private for ${pattern}`);
-  if (!isLevel(o.level)) throw new Error('GitHub access level must be read, write or write-prs');
+  if (!isLevel(o.level)) throw new Error('GitHub access level must be read, write, write-prs or write-ci');
   const expiresAt = o.expiresAt === undefined ? null : o.expiresAt;
   if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt))) throw new Error(`Bad expiry for ${pattern}`);
   const rule: GithubRule = { pattern, public: o.public, private: o.private, level: o.level, expiresAt };

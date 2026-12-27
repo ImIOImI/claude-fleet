@@ -221,6 +221,27 @@ describe('GithubAccessRequests.ask', () => {
     expect(r.access[A]).toEqual({ rules: [rule('acme/web', { level: 'write-prs' }), rule('acme/api')] });
   });
 
+  it('accepts a write-ci request and answer; an unknown level is refused', async () => {
+    const r = rig();
+    const p = r.svc.ask(A, { repo: 'acme/web', level: 'write-ci' });
+    await r.flush();
+    const id = r.svc.pending()[0].id;
+    expect(r.svc.pending()[0].level).toBe('write-ci');
+    await expect(r.svc.answer(id, { allow: true, duration: 'forever', level: 'admin', scope: 'repo' } as never)).rejects.toThrow('Unknown level');
+    await r.svc.answer(id, { allow: true, duration: 'forever', level: 'write-ci', scope: 'repo' });
+    await expect(p).resolves.toEqual({ granted: true, level: 'write-ci', expiresAt: null });
+    expect(r.access[A]).toEqual({ rules: [rule('acme/web', { level: 'write-ci' }), rule('acme/api')] });
+  });
+
+  it('a write-prs rule does not cover a write-ci ask; an unknown asked level reads as read', async () => {
+    const r = rig();
+    r.access[A] = { rules: [rule('acme/web', { level: 'write-prs' })] };
+    void r.svc.ask(A, { repo: 'acme/web', level: 'write-ci' });
+    await r.flush();
+    expect(r.svc.pending().map((x) => x.level)).toEqual(['write-ci']);
+    await expect(r.svc.ask(A, { repo: 'acme/web', level: 'admin' })).resolves.toMatchObject({ granted: true, level: 'write-prs' });
+  });
+
   it('Forever on a workspace with no rules creates them', async () => {
     const r = rig();
     const p = r.svc.ask(B, { repo: 'octo/x', level: 'read' });

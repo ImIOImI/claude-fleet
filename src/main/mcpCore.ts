@@ -1100,12 +1100,12 @@ export const TOOLS: Tool[] = [
     description:
       "Ask the user for GitHub access to a repository THIS container workspace's rules don't cover, before git or gh needs it. " +
       'Raises a popup in the app and blocks until the user answers (up to 5 min). Args: repo (required, owner/repo), ' +
-      'level (read | write | write-prs; default read), reason (≤300 chars, shown to the user). ' +
+      'level (read | write | write-prs | write-ci; default read; write-ci adds Actions and workflow-file write, ask only when you must change .github/workflows or rerun/dispatch workflows), reason (≤300 chars, shown to the user). ' +
       'Returns { granted, expiresAt? } (expiresAt ISO; absent when permanent) or { granted: false, message }. ' +
       'Covered repos return granted at once. git and gh ask by themselves too; use this to ask ahead of time.',
     inputSchema: {
       type: 'object',
-      properties: { repo: { type: 'string' }, level: { type: 'string', enum: ['read', 'write', 'write-prs'] }, reason: { type: 'string' } },
+      properties: { repo: { type: 'string' }, level: { type: 'string', enum: ['read', 'write', 'write-prs', 'write-ci'] }, reason: { type: 'string' } },
       required: ['repo']
     },
     run: async (_rs, a, ctx) => {

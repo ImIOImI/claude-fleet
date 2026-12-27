@@ -7,6 +7,7 @@ import type { GithubAccessLevel, GithubReadiness, GithubRequestPolicy, GithubRul
 import { isWildcardPattern, togglesAllow } from '../../../preload/githubTokenTypes';
 import {
   ALLOW_READ_HINT,
+  CI_LEVEL_WARNING,
   EMPTY_DRAFT,
   LEVELS,
   POLICIES,
@@ -16,6 +17,7 @@ import {
   coverParts,
   coverTotal,
   expiresLabel,
+  isCautionLevel,
   normalizePattern,
   readinessBlock,
   removeRule,
@@ -207,7 +209,7 @@ export function GithubAccessField({ workspaceId, rules, requests, onChange, disa
                     </td>
                     <td>
                       <select
-                        className="gh-lv"
+                        className={isCautionLevel(r.level) ? 'gh-lv caution' : 'gh-lv'}
                         aria-label={`${r.pattern} access`}
                         value={r.level}
                         disabled={disabled || temp}
@@ -300,7 +302,7 @@ export function GithubAccessField({ workspaceId, rules, requests, onChange, disa
                 <Toggle on={draft.private} priv label="New rule private" disabled={disabled} onToggle={() => setDraft({ ...draft, private: !draft.private })} />
               </td>
               <td>
-                <select className="gh-lv" aria-label="New rule access" value={draft.level} disabled={disabled} onChange={(e) => setDraft({ ...draft, level: e.target.value as GithubAccessLevel })}>
+                <select className={isCautionLevel(draft.level) ? 'gh-lv caution' : 'gh-lv'} aria-label="New rule access" value={draft.level} disabled={disabled} onChange={(e) => setDraft({ ...draft, level: e.target.value as GithubAccessLevel })}>
                   {LEVELS.map((l) => (
                     <option key={l.value} value={l.value}>
                       {l.label}
@@ -321,6 +323,7 @@ export function GithubAccessField({ workspaceId, rules, requests, onChange, disa
         </table>
       </div>
       {(error || bothOff) && <span className="form-hint error-text">{error ?? bothOff}</span>}
+      {(isCautionLevel(draft.level) || rules.some((r) => isCautionLevel(r.level))) && <span className="gh-caution">{CI_LEVEL_WARNING}</span>}
       <div className="gh-legend">
         <span>
           <span className="gh-vis public">public</span> anyone can see it
