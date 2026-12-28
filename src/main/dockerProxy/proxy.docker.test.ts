@@ -14,7 +14,7 @@ import { ImageStore } from './images';
 import { removeOwnedObjects, type OwnedDocker } from './lifecycle';
 import { PORTS_WARNING } from './policy';
 import { DockerProxy } from './server';
-import { ensureCa, ensureServerCert, issueClientCert } from './certs';
+import { ensureCa, ensureServerCert, issueClientCert, type CertPair } from './certs';
 import { DockerTlsListener } from './tls';
 import type { AddressInfo } from 'node:net';
 import '../gateway/networks.dockerIt';
@@ -62,6 +62,27 @@ async function execOut(container: string, cmd: string[]): Promise<string> {
   stream.on('data', (c: Buffer) => chunks.push(c));
   await new Promise((r) => stream.on('end', r));
   return Buffer.concat(chunks).toString('utf8');
+}
+
+/** A Windows-style mTLS listener in front of the proxy, with the CLI env that reaches it. */
+async function withTls(fn: (t: { listener: DockerTlsListener; ca: CertPair; env: NodeJS.ProcessEnv }) => Promise<void>): Promise<void> {
+  const certDir = mkdtempSync(join(dir, 'certs-'));
+  const caDir = join(dir, 'docker-ca');
+  const ca = await ensureCa(caDir);
+  const server = await ensureServerCert(caDir, ca);
+  const client = await issueClientCert(ca, WS);
+  writeFileSync(join(certDir, 'ca.pem'), ca.certPem);
+  writeFileSync(join(certDir, 'cert.pem'), client.certPem);
+  writeFileSync(join(certDir, 'key.pem'), client.keyPem, { mode: 0o600 });
+  const listener = new DockerTlsListener({ route: (id) => (id === WS ? proxy : undefined) });
+  await listener.start({ host: '127.0.0.1', port: 0, server, caPem: ca.certPem });
+  listener.pin(WS, client.fingerprint);
+  try {
+    const port = (listener.address() as AddressInfo).port;
+    await fn({ listener, ca, env: { ...process.env, DOCKER_HOST: `tcp://127.0.0.1:${port}`, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: certDir, DOCKER_BUILDKIT: '0' } });
+  } finally {
+    listener.close();
+  }
 }
 
 const owned: OwnedDocker = {
@@ -163,21 +184,7 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
   }, 180_000);
 
   it('serves the docker CLI over the Windows mTLS transport: run, build and exec', async () => {
-    const caDir = join(dir, 'docker-ca');
-    const certDir = join(dir, 'certs');
-    mkdirSync(certDir, { recursive: true });
-    const ca = await ensureCa(caDir);
-    const server = await ensureServerCert(caDir, ca);
-    const client = await issueClientCert(ca, WS);
-    writeFileSync(join(certDir, 'ca.pem'), ca.certPem);
-    writeFileSync(join(certDir, 'cert.pem'), client.certPem);
-    writeFileSync(join(certDir, 'key.pem'), client.keyPem, { mode: 0o600 });
-    const listener = new DockerTlsListener({ route: (id) => (id === WS ? proxy : undefined) });
-    await listener.start({ host: '127.0.0.1', port: 0, server, caPem: ca.certPem });
-    listener.pin(WS, client.fingerprint);
-    try {
-      const port = (listener.address() as AddressInfo).port;
-      const env = { ...process.env, DOCKER_HOST: `tcp://127.0.0.1:${port}`, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: certDir, DOCKER_BUILDKIT: '0' };
+    await withTls(async ({ listener, ca, env }) => {
       const ctx = join(dir, 'tls-ctx');
       mkdirSync(ctx, { recursive: true });
       writeFileSync(join(ctx, 'Dockerfile'), `FROM ${IMAGE}\nRUN echo tls > /tls\n`);
@@ -195,10 +202,23 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
 
       listener.pin(WS, (await issueClientCert(ca, WS)).fingerprint);
       await expect(run(['ps'])).rejects.toThrow();
-    } finally {
-      listener.close();
-    }
+    });
   }, 240_000);
+
+  it('prints run and exec output though the CLI half-closes the hijacked stream (no stdin)', async () => {
+    const name = `hc-${WS.toLowerCase()}`;
+    await call('POST', `/v1.43/containers/create?name=${name}`, { Image: IMAGE, Cmd: ['sleep', '300'] });
+    expect((await call('POST', `/v1.43/containers/${name}/start`)).status).toBe(204);
+    const check = async (transport: string, env: NodeJS.ProcessEnv) => {
+      const run = async (args: string[]) => (await promisify(execFile)('docker', args, { env, timeout: 60_000 })).stdout;
+      for (let i = 0; i < 10; i++) {
+        expect(await run(['run', '--rm', IMAGE, 'echo', `run-${i}`]), `${transport} run #${i}`).toBe(`run-${i}\n`);
+        expect(await run(['exec', name, 'echo', `exec-${i}`]), `${transport} exec #${i}`).toBe(`exec-${i}\n`);
+      }
+    };
+    await check('unix', { ...process.env, DOCKER_HOST: `unix://${sock}` });
+    await withTls(({ env }) => check('tls', env));
+  }, 300_000);
 
   it('refuses the known escapes', async () => {
     const refused = async (body: Record<string, unknown>) => {
