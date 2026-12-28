@@ -119,7 +119,7 @@ fn header(key: &str, value: String) -> core::HeaderValueOption {
     }
 }
 
-/// Request headers the proxy route config reads (`xds::TLS_CHECK` etc.).
+/// Request headers only gatekeeper sets; `xds::header_guard` strips them from clients.
 pub const TLS_CHECK: &str = "x-fleet-tls-check";
 pub const DEST_HOST: &str = "x-fleet-host";
 pub const DEST_PORT: &str = "x-fleet-port";

@@ -155,11 +155,14 @@ fn unix_http(sock: &Path, method: &str, path: &str, body: Option<&Value>) -> (u1
     (code, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
+/// 0 when the admin can't answer (Envoy busy loading or restarting); callers poll.
 fn admin_stat(port: u16, name: &str) -> u64 {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(s, "GET /stats?filter=^{name}$ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").unwrap();
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return 0 };
     let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
+    let asked = write!(s, "GET /stats?filter=^{name}$ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+    if asked.is_err() || s.read_to_string(&mut out).is_err() {
+        return 0;
+    }
     out.lines().find_map(|l| l.strip_prefix(&format!("{name}: "))).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
