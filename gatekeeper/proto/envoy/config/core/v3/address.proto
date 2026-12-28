@@ -1,0 +1,24 @@
+// Trimmed from envoyproxy/envoy v1.40.2 (Apache-2.0): only the fields
+// fleet-gatekeeper reads or writes. Field numbers are unchanged.
+syntax = "proto3";
+
+package envoy.config.core.v3;
+
+message SocketAddress {
+  enum Protocol {
+    TCP = 0;
+    UDP = 1;
+  }
+  Protocol protocol = 1;
+  string address = 2;
+  oneof port_specifier {
+    uint32 port_value = 3;
+    string named_port = 4;
+  }
+}
+
+message Address {
+  oneof address {
+    SocketAddress socket_address = 1;
+  }
+}

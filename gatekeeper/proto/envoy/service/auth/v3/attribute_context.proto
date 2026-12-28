@@ -1,0 +1,39 @@
+// Trimmed from envoyproxy/envoy v1.40.2 (Apache-2.0): only the fields
+// fleet-gatekeeper reads or writes. Field numbers are unchanged.
+syntax = "proto3";
+
+package envoy.service.auth.v3;
+
+import "envoy/config/core/v3/address.proto";
+import "envoy/config/core/v3/base.proto";
+
+message AttributeContext {
+  message Peer {
+    config.core.v3.Address address = 1;
+    string service = 2;
+    map<string, string> labels = 3;
+    string principal = 4;
+    string certificate = 5;
+  }
+
+  message Request {
+    HttpRequest http = 2;
+  }
+
+  message HttpRequest {
+    string id = 1;
+    string method = 2;
+    map<string, string> headers = 3;
+    string path = 4;
+    string host = 5;
+    string scheme = 6;
+    string protocol = 10;
+  }
+
+  Peer source = 1;
+  Peer destination = 2;
+  Request request = 4;
+  map<string, string> context_extensions = 10;
+  config.core.v3.Metadata metadata_context = 11;
+  config.core.v3.Metadata route_metadata_context = 13;
+}

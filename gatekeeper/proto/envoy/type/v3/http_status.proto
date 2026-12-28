@@ -1,0 +1,15 @@
+// Trimmed from envoyproxy/envoy v1.40.2 (Apache-2.0): only the fields
+// fleet-gatekeeper reads or writes. Field numbers are unchanged.
+syntax = "proto3";
+
+package envoy.type.v3;
+
+enum StatusCode {
+  Empty = 0;
+  OK = 200;
+  Forbidden = 403;
+}
+
+message HttpStatus {
+  StatusCode code = 1;
+}
