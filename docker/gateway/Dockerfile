@@ -13,10 +13,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
 COPY --from=build /out/fleet-gatekeeper /usr/local/bin/fleet-gatekeeper
-# Writable at runtime: tmpfs /var/lib/gatekeeper and /tmp; /run/gatekeeper is the
-# app's bind-mounted control dir. Pre-created so a plain `docker run` works too.
-RUN mkdir -p /var/lib/gatekeeper /run/gatekeeper /etc/gatekeeper/tls \
-    && chown 101:101 /var/lib/gatekeeper /run/gatekeeper
+# The app runs this as the host user's uid (not 101) with a tmpfs over
+# /var/lib/gatekeeper. The tmpfs takes the mount point's owner and mode (seen with
+# Docker 28), so the state dirs are world-writable (sticky) for any uid, with or
+# without the tmpfs. /run/gatekeeper is the app's bind-mounted control dir.
+RUN mkdir -p /var/lib/gatekeeper/xds /run/gatekeeper /etc/gatekeeper/tls \
+    && chown 1000:1000 /var/lib/gatekeeper /var/lib/gatekeeper/xds /run/gatekeeper \
+    && chmod 1777 /var/lib/gatekeeper /var/lib/gatekeeper/xds /run/gatekeeper
 USER 101:101
 ENV GATEKEEPER_ENVOY=/usr/local/bin/envoy
 ENTRYPOINT ["/usr/local/bin/fleet-gatekeeper"]
