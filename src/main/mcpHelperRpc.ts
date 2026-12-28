@@ -38,7 +38,11 @@ const RPC_FAILED = ${JSON.stringify(o.failedMessage)};
 const rpcTimeoutMs = Number(process.env[${JSON.stringify(o.timeoutEnv)}]) || 30000;
 const rpcConnectMs = Number(process.env[${JSON.stringify(o.connectEnv)}]) || 2000;
 const tokenFile = process.env.CLAUDE_FLEET_MCP_TOKEN_FILE || path.join(__dirname, 'token');
-const tcp = process.env.CLAUDE_FLEET_MCP_TCP || (fs.existsSync(tokenFile) ? 'host.docker.internal:${o.tcpPort}' : '');
+// Without an explicit address, try the network gateway first (a workspace behind it can't reach the host directly), then the host.
+const tcpTargets = process.env.CLAUDE_FLEET_MCP_TCP
+  ? [process.env.CLAUDE_FLEET_MCP_TCP]
+  : fs.existsSync(tokenFile) ? ['cf-gateway:${o.tcpPort}', 'host.docker.internal:${o.tcpPort}'] : [];
+const tcp = tcpTargets.length > 0;
 const unix = process.env.CLAUDE_FLEET_MCP_UNIX || path.join(__dirname, 'mcp.sock');
 
 function mcpRpc(method, params, timeoutMs) {
@@ -54,14 +58,16 @@ function mcpRpc(method, params, timeoutMs) {
       if (err) reject(new Error(err)); else resolve(val);
     };
     const deadline = setTimeout(() => finish(RPC_TIMEOUT), timeoutMs || rpcTimeoutMs);
+    let target = 0;
     function attempt() {
       if (done) return;
+      const addr = tcp ? tcpTargets[target % tcpTargets.length] : '';
       let token = '';
       if (tcp) {
         try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch { /* retried below */ }
       }
       const s = tcp
-        ? net.connect(Number(tcp.slice(tcp.lastIndexOf(':') + 1)), tcp.slice(0, tcp.lastIndexOf(':')))
+        ? net.connect(Number(addr.slice(addr.lastIndexOf(':') + 1)), addr.slice(0, addr.lastIndexOf(':')))
         : net.connect(unix);
       sock = s;
       let connected = false;
@@ -91,7 +97,8 @@ function mcpRpc(method, params, timeoutMs) {
       s.on('close', () => {
         if (done) return;
         if (connected || Date.now() - startedAt >= rpcConnectMs) { finish(UNREACHABLE); return; }
-        setTimeout(attempt, 200);
+        target++;
+        setTimeout(attempt, target % Math.max(tcpTargets.length, 1) === 0 ? 200 : 0);
       });
     }
     attempt();

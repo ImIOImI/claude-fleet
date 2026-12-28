@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appEndpointHost, gatewayProxyEnv, withLaunchedProxyEnv } from './containerEnv';
+import { appEndpointHost, gatewayProxyEnv, gatewayWorkspaceEnv, withLaunchedProxyEnv } from './containerEnv';
 
 describe('gatewayProxyEnv', () => {
   it('sets both cases of the proxy vars to the gateway', () => {
@@ -44,5 +44,13 @@ describe('withLaunchedProxyEnv', () => {
     expect(env.filter((e) => /^https?_proxy=|^HTTPS?_PROXY=/i.test(e))).toEqual(['https_proxy=http://corp:8080', 'HTTP_PROXY=http://cf-gateway:3128', 'http_proxy=http://cf-gateway:3128']);
     expect(env.filter((e) => /^no_proxy=/i.test(e))).toEqual(['NO_PROXY=*']);
     expect(withLaunchedProxyEnv(null, []).length).toBe(6);
+  });
+});
+
+describe('gatewayWorkspaceEnv', () => {
+  it('adds the MCP address on Windows only', () => {
+    expect(gatewayWorkspaceEnv('win32').CLAUDE_FLEET_MCP_TCP).toBe('cf-gateway:7071');
+    expect(gatewayWorkspaceEnv('linux').CLAUDE_FLEET_MCP_TCP).toBeUndefined();
+    expect(gatewayWorkspaceEnv('win32').HTTPS_PROXY).toBe('http://cf-gateway:3128');
   });
 });

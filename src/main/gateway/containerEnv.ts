@@ -2,6 +2,7 @@
 // policy changes never touch it.
 
 import { GATEWAY_ALIAS, PROXY_PORT } from './constants.js';
+import { MCP_TCP_PORT } from '../mcpSocket.js';
 
 // No `.internal`: a model endpoint on `host.docker.internal` must go through the proxy, the only route to it.
 const BASE_NO_PROXY = ['localhost', '127.0.0.1', GATEWAY_ALIAS];
@@ -28,6 +29,11 @@ export function gatewayProxyEnv(peers: readonly string[] = []): Record<string, s
     NO_PROXY: noProxy,
     no_proxy: noProxy
   };
+}
+
+/** Proxy env plus, on Windows, the MCP address for helpers outside the MCP bridge (gh-cred, aws-cred). */
+export function gatewayWorkspaceEnv(platform: NodeJS.Platform = process.platform): Record<string, string> {
+  return { ...gatewayProxyEnv(), ...(platform === 'win32' ? { CLAUDE_FLEET_MCP_TCP: `${GATEWAY_ALIAS}:${MCP_TCP_PORT}` } : {}) };
 }
 
 /** Host an in-container client uses for an app endpoint on Windows (MCP 7071, Docker proxy 7072). */

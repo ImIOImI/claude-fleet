@@ -14,7 +14,7 @@ import {
   wsNetworkName
 } from './constants.js';
 import { GatekeeperClient, subscribeEvents, type EventsSubscription, type GatekeeperEvent } from './control.js';
-import { gatewayProxyEnv } from './containerEnv.js';
+import { gatewayWorkspaceEnv } from './containerEnv.js';
 import { ensureGatewayContainer, ensureGatewayImage, type GatewayDocker } from './lifecycle.js';
 import {
   attachGateway,
@@ -135,7 +135,7 @@ export class GatewayManager {
   async prepareWorkspace(id: string): Promise<{ network: string; env: Record<string, string> }> {
     const r = await this.ensureRunning();
     const { network } = await ensureWorkspaceGatewayNetwork(this.deps.docker, id, { id: r.gatewayId, name: GATEWAY_CONTAINER });
-    return { network, env: gatewayProxyEnv() };
+    return { network, env: gatewayWorkspaceEnv() };
   }
 
   /** After a workspace container is created or started: apply direct mode, sync service aliases and push state. */
