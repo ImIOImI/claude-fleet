@@ -5,7 +5,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { callTestIpc, launch } from './_helpers.js';
+import { activePane, callTestIpc, launch } from './_helpers.js';
 
 const T = { timeout: 10_000 };
 
@@ -112,6 +112,19 @@ test('A network ask pops up; Allow stores a grant the form counts down and revok
     await field.getByRole('radio', { name: 'Direct' }).click(T);
     await expect(field.locator('.gh-caution')).toContainText('Direct gives this workspace full network access', T);
     await expect.poll(() => (manifestOf(userDataDir, 'net-ws').network as { mode: string; allow: unknown[] }), T).toMatchObject({ mode: 'direct', allow: [{ pattern: '10.0.20.0/24' }] });
+    await field.getByRole('radio', { name: 'Filtered' }).click(T);
+    await expect.poll(() => (manifestOf(userDataDir, 'net-ws').network as { mode: string }).mode, T).toBe('filtered');
+    await window.getByRole('button', { name: 'Cancel' }).click(T);
+    await expect(field).toBeHidden(T);
+
+    // The browser tab's status line shows the gateway policy and opens the form at Network access.
+    await window.locator('.ws-chip', { hasText: 'net-ws' }).click(T);
+    const pane = activePane(window);
+    await pane.locator('.session-tab-strip').getByRole('button', { name: 'New tab menu' }).click(T);
+    await window.getByRole('menuitem', { name: /New browser tab/ }).click(T);
+    await expect(pane.locator('.browser-status-policy')).toHaveText(/network policy: internet ask · local ask · 1 allowed destination\s*Network access…/, T);
+    await pane.getByRole('button', { name: 'Network access…' }).click(T);
+    await expect(window.locator('.net-access-field')).toBeVisible(T);
   } finally {
     await app.close();
   }

@@ -1,8 +1,8 @@
 // Pure rules for the network access popup and the form's Network access section.
 import type { AccessGrantDuration } from '../../preload/accessRequests';
 import { clockLeft } from '../../preload/accessRequests';
-import { grantPatterns, type NetworkAccessRequestView, type NetworkScope } from '../../preload/networkAccess';
-import { isValidNetworkPattern, type NetworkAllowEntry, type NetworkSubject } from '../../preload/networkPolicy';
+import { grantPatterns, type NetworkAccessRequestView, type NetworkGrant, type NetworkScope } from '../../preload/networkAccess';
+import { isValidNetworkPattern, type NetworkAllowEntry, type NetworkSubject, type WorkspaceNetwork } from '../../preload/networkPolicy';
 
 export const LOCAL_WARNING_LEAD = "This is outside the container's network.";
 export const LOCAL_WARNING_REST = 'Allowing it lets code here reach a machine on your local or corporate network, as you.';
@@ -77,3 +77,10 @@ export function allowPatternError(input: string, subject: NetworkSubject | undef
   return null;
 }
 
+
+/** The browser status line for a workspace behind the gateway: the workspace subject's policy, as the form names it. */
+export function browserPolicyLine(net: Pick<WorkspaceNetwork, 'mode' | 'workspace' | 'allow'>, grants: readonly Pick<NetworkGrant, 'subject' | 'expiresAt'>[], now: number): string {
+  if (net.mode === 'direct') return 'network: direct (not filtered)';
+  const n = net.allow.filter((e) => e.subject !== 'containers').length + grants.filter((g) => g.subject === 'workspace' && g.expiresAt > now).length;
+  return `network policy: internet ${net.workspace.internet} · local ${net.workspace.local} · ${n} allowed ${n === 1 ? 'destination' : 'destinations'}`;
+}

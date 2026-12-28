@@ -203,7 +203,7 @@ interface Props {
   /** Create mode: offers the Remote kind; called with the bookmarked workspace id. */
   onRemoteAdded?: (id: string) => void;
   /** Scroll to a section on open. */
-  focusSection?: 'aws' | 'github';
+  focusSection?: 'aws' | 'github' | 'network';
 }
 
 export function WorkspaceForm({
@@ -261,6 +261,7 @@ export function WorkspaceForm({
   useEffect(() => {
     if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
     if (focusSection === 'github') githubRef.current?.scrollIntoView({ block: 'center' });
+    if (focusSection === 'network') document.getElementById('ws-network-access')?.scrollIntoView({ block: 'start' });
   }, [focusSection]);
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
   const [dockerEnabled, setDockerEnabled] = useState<boolean>(() => initial?.docker?.enabled === true);

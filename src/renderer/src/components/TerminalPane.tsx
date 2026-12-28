@@ -208,6 +208,10 @@ interface Props {
   browserRequest?: { url: string; newTab: boolean; token: number } | null;
   onBrowserRequestConsumed?: () => void;
   onBrowserError?: (message: string) => void;
+  /** The container is on `ws-<id>` behind the network gateway. */
+  behindGateway?: boolean;
+  /** Opens the workspace form at Network access (browser status line). */
+  onManageNetwork?: () => void;
   /** This workspace's Serving ports, for the browser address dropdown. */
   servingPorts?: ServingPort[];
   workspaceName?: string;
@@ -303,6 +307,8 @@ export function TerminalPane({
   browserRequest,
   onBrowserRequestConsumed,
   onBrowserError,
+  behindGateway = false,
+  onManageNetwork,
   servingPorts = NO_PORTS,
   workspaceName = '',
   windows,
@@ -1584,6 +1590,8 @@ export function TerminalPane({
                 servingPorts={servingPorts}
                 onUrl={handleBrowserUrl}
                 onError={(m) => onBrowserError?.(m)}
+                behindGateway={behindGateway}
+                onManageNetwork={onManageNetwork}
               />
             </div>
           ) : (

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { allowPatternError, defaultDuration, destinationDetail, scopeOptions, waitsLine } from './networkAccessView';
+import { allowPatternError, browserPolicyLine, defaultDuration, destinationDetail, scopeOptions, waitsLine } from './networkAccessView';
+import { normalizeNetwork } from '../../preload/networkPolicy';
 import { hostGroupFor } from '../../preload/networkAccess';
 
 describe('network access popup rules', () => {
@@ -30,5 +31,13 @@ describe('network access popup rules', () => {
     expect(allowPatternError('10.0.20.0/24', 'containers', [])).toBeNull();
     expect(allowPatternError('10.0.20.0/33', undefined, [])).toMatch(/CIDR/);
     expect(allowPatternError('PyPI.org:443', 'workspace', [{ pattern: 'pypi.org:443', subject: 'workspace' }])).toBe('pypi.org:443 is already allowed.');
+  });
+
+  it('names the workspace policy and its allowed destinations for the browser status line', () => {
+    const net = normalizeNetwork({ workspace: { internet: 'ask', local: 'deny' }, allow: [{ pattern: 'a.com:443' }, { pattern: 'b.com:443', subject: 'containers' }] });
+    const grants = [{ subject: 'workspace' as const, expiresAt: 10 }, { subject: 'workspace' as const, expiresAt: 1 }, { subject: 'containers' as const, expiresAt: 10 }];
+    expect(browserPolicyLine(net, grants, 5)).toBe('network policy: internet ask · local deny · 2 allowed destinations');
+    expect(browserPolicyLine(normalizeNetwork({}), [], 0)).toBe('network policy: internet allow · local deny · 0 allowed destinations');
+    expect(browserPolicyLine(normalizeNetwork({ mode: 'direct' }), [], 0)).toBe('network: direct (not filtered)');
   });
 });

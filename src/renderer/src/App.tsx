@@ -456,7 +456,7 @@ export function App() {
   const [closeTargetId, setCloseTargetId] = useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
-  const [editFocus, setEditFocus] = useState<'aws' | 'github' | undefined>(undefined);
+  const [editFocus, setEditFocus] = useState<'aws' | 'github' | 'network' | undefined>(undefined);
   const [renameRemoteId, setRenameRemoteId] = useState<string | null>(null);
   // When the user clicks Clone (Saved-row footer, chip menu, or
   // EditWorkspaceModal), the source spec lands here and the modal
@@ -2000,6 +2000,11 @@ export function App() {
                   browserRequest={browserRequest?.workspaceId === w.id ? browserRequest : null}
                   onBrowserRequestConsumed={() => setBrowserRequest(null)}
                   onBrowserError={(m) => pushToast(m, 'Browser', 10_000, 'error')}
+                  behindGateway={w.kind === 'container' && w.gatewayMissing !== true}
+                  onManageNetwork={() => {
+                    setEditFocus('network');
+                    setEditTargetId(w.id);
+                  }}
                   servingPorts={servingPorts[w.id]}
                   workspaceName={w.name}
                   mirrorDefault={w.mirror.default}

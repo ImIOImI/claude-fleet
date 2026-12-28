@@ -2742,6 +2742,9 @@ label.setting-title { display: block; cursor: pointer; }
 }
 .browser-status b { color: var(--ink-1); font-weight: 500; }
 .browser-status-load { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.browser-status-policy { display: inline-flex; align-items: center; gap: 8px; }
+.browser-status-link { background: none; border: 0; padding: 1px 4px; border-radius: var(--r-sm); color: var(--info); font: inherit; cursor: pointer; }
+.browser-status-link:hover { background: var(--bg-hover); color: var(--ink); }
 .browser-addr-menu { min-width: 236px; }
 .browser-addr-port { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink); }
 .browser-addr-empty { padding: 6px 9px; color: var(--ink-2); font-size: 12px; }
