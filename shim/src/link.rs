@@ -45,8 +45,7 @@ impl std::fmt::Display for OpenError {
 
 /// Opens one CONNECT stream for `authority` on the link.
 pub async fn open(link: &LinkHandle, authority: &str) -> Result<(SendStream<Bytes>, RecvStream), OpenError> {
-    let send = link.send.clone().ready().await.map_err(|e| OpenError::Link(e.to_string()))?;
-    let mut send = send;
+    let mut send = link.send.clone().ready().await.map_err(|e| OpenError::Link(e.to_string()))?;
     let req = Request::builder().method(Method::CONNECT).uri(authority).body(()).expect("static CONNECT request");
     let (resp, tx) = send.send_request(req, false).map_err(|e| OpenError::Link(e.to_string()))?;
     let resp = resp.await.map_err(|e| OpenError::Link(e.to_string()))?;
