@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="IBM Plex Mono, ui-monospace, Consolas, monospace" viewBox="0 0 1204 660" width="1204" height="660">
+        <defs>
+          <marker id="a-enc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4fcf7f"/></marker>
+          <marker id="a-tok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b84b"/></marker>
+          <marker id="a-plain" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8f97a8"/></marker>
+          <marker id="a-enc-lg" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4fcf7f"/></marker>
+        </defs>
+        <rect x="0" y="0" width="1204" height="660" fill="#0f1117"/>
+
+        <!-- Windows host -->
+        <rect x="16" y="40" width="296" height="550" rx="10" fill="#121620" stroke="#2a3142"/>
+        <text x="32" y="64" font-size="12.5" fill="#858c9c" letter-spacing="1.2">YOUR WINDOWS PC</text>
+        <rect x="32" y="84" width="264" height="332" rx="8" fill="#1b2030" stroke="#3a4358"/>
+        <text x="48" y="108" font-size="14" font-weight="600" fill="#eef0f5" font-family="IBM Plex Sans, sans-serif">claude-fleet app</text>
+        <g font-size="12" fill="#b9bfcc">
+          <rect x="48" y="124" width="232" height="36" rx="6" fill="#151922" stroke="#2a3142"/><text x="60" y="147">Broker client</text>
+          <rect x="48" y="184" width="232" height="36" rx="6" fill="#151922" stroke="#2a3142"/><text x="60" y="207">Gateway control</text>
+          <rect x="48" y="244" width="232" height="36" rx="6" fill="#151922" stroke="#2a3142"/><text x="60" y="267">MCP listener (TLS)</text>
+          <rect x="48" y="304" width="232" height="36" rx="6" fill="#151922" stroke="#2a3142"/><text x="60" y="327">Docker proxy (TLS)</text>
+          <rect x="48" y="364" width="232" height="36" rx="6" fill="#151922" stroke="#2a3142"/><text x="60" y="381">Browser tab + local proxy</text><text x="60" y="395" font-size="10.5" fill="#858c9c">rides the broker link</text>
+        </g>
+        <rect x="32" y="460" width="264" height="60" rx="8" fill="#151922" stroke="#2a3142"/>
+        <text x="48" y="484" font-size="12.5" fill="#eef0f5">Docker Desktop engine</text>
+        <text x="48" y="503" font-size="11" fill="#858c9c">named pipe, local only</text>
+        <line x1="164" y1="416" x2="164" y2="460" stroke="#8f97a8" stroke-width="1.5"/>
+
+        <!-- VM -->
+        <rect x="336" y="40" width="676" height="550" rx="10" fill="#121620" stroke="#2a3142"/>
+        <text x="352" y="64" font-size="12.5" fill="#858c9c" letter-spacing="1.2">DOCKER DESKTOP VM</text>
+        <rect x="356" y="100" width="636" height="210" rx="8" fill="none" stroke="#6aa8ff" stroke-opacity=".45" stroke-dasharray="5 5"/>
+        <text x="612" y="302" font-size="11.5" fill="#6aa8ff">ws-&lt;id&gt; · internal network</text>
+        <rect x="356" y="338" width="636" height="236" rx="8" fill="none" stroke="#6aa8ff" stroke-opacity=".45" stroke-dasharray="5 5"/>
+        <text x="372" y="566" font-size="11.5" fill="#6aa8ff">back-&lt;id&gt; · internal network</text>
+
+        <!-- Gateway -->
+        <rect x="420" y="124" width="180" height="420" rx="8" fill="#1b2030" stroke="#4fcf7f" stroke-opacity=".7" stroke-width="1.5"/>
+        <g text-anchor="middle">
+          <text x="510" y="150" font-size="14" font-weight="600" fill="#eef0f5" font-family="IBM Plex Sans, sans-serif">cf-gateway</text>
+          <text x="510" y="168" font-size="11" fill="#b9bfcc">Envoy + fleet-gatekeeper</text>
+          <text x="510" y="250" font-size="10.5" fill="#858c9c" letter-spacing="1">IDENTITY</text>
+          <text x="510" y="268" font-size="11.5" fill="#b9bfcc">workspace certificate</text>
+          <text x="510" y="284" font-size="11.5" fill="#b9bfcc">+ arrival network</text>
+          <text x="510" y="316" font-size="10.5" fill="#858c9c" letter-spacing="1">EVERY NEW DESTINATION</text>
+          <text x="510" y="334" font-size="11.5" fill="#b9bfcc">allowed, denied, or</text>
+          <text x="510" y="350" font-size="11.5" fill="#b9bfcc">held while you're asked</text>
+          <text x="510" y="364" font-size="10.5" fill="#b9bfcc">Require TLS refuses plain</text>
+        </g>
+
+        <!-- Host ↔ gateway -->
+        <g font-size="11" text-anchor="middle">
+          <line x1="280" y1="142" x2="418" y2="142" stroke="#4fcf7f" stroke-width="2.5" marker-end="url(#a-enc)"/>
+          <text x="350" y="136" fill="#4fcf7f">TLS · :7073</text>
+          <line x1="280" y1="202" x2="418" y2="202" stroke="#4fcf7f" stroke-width="2.5" marker-end="url(#a-enc)"/>
+          <text x="350" y="196" fill="#4fcf7f">mTLS · :7074</text>
+          <line x1="420" y1="262" x2="282" y2="262" stroke="#4fcf7f" stroke-width="2.5" marker-end="url(#a-enc)"/>
+          <text x="350" y="256" fill="#4fcf7f">mTLS · :7075</text>
+          <line x1="420" y1="322" x2="282" y2="322" stroke="#4fcf7f" stroke-width="2.5" marker-end="url(#a-enc)"/>
+          <text x="350" y="316" fill="#4fcf7f">mTLS · :7072</text>
+        </g>
+
+        <!-- Workspace -->
+        <rect x="704" y="124" width="248" height="164" rx="8" fill="#1b2030" stroke="#3a4358"/>
+        <text x="720" y="148" font-size="14" font-weight="600" fill="#eef0f5" font-family="IBM Plex Sans, sans-serif">Workspace container</text>
+        <text x="720" y="168" font-size="11.5" fill="#b9bfcc">Claude · shell · git · docker</text>
+        <rect x="720" y="182" width="216" height="44" rx="6" fill="#151922" stroke="#4fcf7f" stroke-opacity=".7"/>
+        <text x="732" y="200" font-size="12" font-weight="600" fill="#4fcf7f">fleet-shim</text>
+        <text x="732" y="216" font-size="10.5" fill="#858c9c">127.0.0.1 :3128 :7071 :7072</text>
+        <text x="720" y="248" font-size="11.5" fill="#b9bfcc">broker on 127.0.0.1 only</text>
+        <text x="720" y="266" font-size="10.5" fill="#858c9c">plain hops never leave localhost</text>
+
+        <!-- The one link -->
+        <line x1="602" y1="204" x2="718" y2="204" stroke="#4fcf7f" stroke-width="5" marker-start="url(#a-enc-lg)" marker-end="url(#a-enc-lg)"/>
+        <text x="660" y="188" font-size="10.5" fill="#4fcf7f" text-anchor="middle">one mTLS link</text>
+        <text x="660" y="224" font-size="10" fill="#858c9c" text-anchor="middle">proxy · MCP</text>
+        <text x="660" y="237" font-size="10" fill="#858c9c" text-anchor="middle">Docker · broker</text>
+        <text x="660" y="250" font-size="10" fill="#4fcf7f" text-anchor="middle">to :7443</text>
+
+        <!-- Companion: TLS-speaking -->
+        <rect x="704" y="354" width="248" height="86" rx="8" fill="#1b2030" stroke="#3a4358"/>
+        <text x="720" y="378" font-size="13.5" font-weight="600" fill="#eef0f5" font-family="IBM Plex Sans, sans-serif">api · serves HTTPS</text>
+        <text x="720" y="396" font-size="11" fill="#b9bfcc">its own certificate, :8443</text>
+        <text x="720" y="413" font-size="10.5" fill="#858c9c">decrypts in the app itself</text>
+        <line x1="600" y1="380" x2="702" y2="380" stroke="#4fcf7f" stroke-width="2.5" marker-end="url(#a-enc)"/>
+        <text x="652" y="374" font-size="10.5" fill="#4fcf7f" text-anchor="middle">your TLS</text>
+        <line x1="704" y1="422" x2="602" y2="422" stroke="#8f97a8" stroke-width="2" stroke-dasharray="2 4" marker-end="url(#a-plain)"/>
+        <text x="652" y="416" font-size="10.5" fill="#8f97a8" text-anchor="middle">proxy :3128</text>
+
+        <!-- Companion: HTTP-only -->
+        <rect x="704" y="462" width="248" height="86" rx="8" fill="#1b2030" stroke="#3a4358"/>
+        <text x="720" y="486" font-size="13.5" font-weight="600" fill="#eef0f5" font-family="IBM Plex Sans, sans-serif">app · HTTP only</text>
+        <text x="720" y="504" font-size="11" fill="#b9bfcc">listens on :3000</text>
+        <text x="720" y="521" font-size="10.5" fill="#858c9c">NET_RAW dropped</text>
+        <line x1="600" y1="488" x2="702" y2="488" stroke="#8f97a8" stroke-width="2.5" stroke-dasharray="2 4" marker-end="url(#a-plain)"/>
+        <text x="652" y="482" font-size="10.5" fill="#8f97a8" text-anchor="middle">plain</text>
+        <line x1="704" y1="530" x2="602" y2="530" stroke="#8f97a8" stroke-width="2" stroke-dasharray="2 4" marker-end="url(#a-plain)"/>
+        <text x="652" y="524" font-size="10.5" fill="#8f97a8" text-anchor="middle">proxy :3128</text>
+
+        <!-- siblings -->
+        <line x1="930" y1="442" x2="930" y2="460" stroke="#8f97a8" stroke-width="2" stroke-dasharray="2 3" marker-start="url(#a-plain)" marker-end="url(#a-plain)"/>
+        <text x="962" y="455" font-size="10" fill="#858c9c">siblings</text>
+
+        <!-- companions -> workspace blocked -->
+        <line x1="840" y1="352" x2="840" y2="290" stroke="#f06a5a" stroke-width="2" stroke-dasharray="6 5"/>
+        <circle cx="840" cy="321" r="10" fill="#121620" stroke="#f06a5a" stroke-width="1.5"/>
+        <text x="840" y="325.5" font-size="13" font-weight="700" fill="#f06a5a" text-anchor="middle">✕</text>
+        <text x="856" y="325" font-size="11" fill="#f06a5a">no route</text>
+
+        <!-- Egress -->
+        <polyline points="560,124 560,80 1030,80" fill="none" stroke="#4fcf7f" stroke-width="2.5" marker-end="url(#a-enc)"/>
+        <text x="600" y="74" font-size="11" fill="#4fcf7f">HTTPS: the site's TLS end to end · gateway sees host:port</text>
+        <polyline points="582,124 582,94 1030,94" fill="none" stroke="#8f97a8" stroke-width="2" stroke-dasharray="2 4" marker-end="url(#a-plain)"/>
+        <text x="600" y="112" font-size="11" fill="#8f97a8">http:// stays plain · refused when Require TLS is on</text>
+
+        <rect x="1032" y="40" width="156" height="120" rx="10" fill="#151922" stroke="#2a3142"/>
+        <text x="1110" y="98" font-size="14" font-weight="600" fill="#eef0f5" text-anchor="middle" font-family="IBM Plex Sans, sans-serif">Internet</text>
+        <text x="1110" y="118" font-size="11" fill="#858c9c" text-anchor="middle">public addresses</text>
+
+        <rect x="1032" y="410" width="156" height="150" rx="10" fill="#151922" stroke="#2a3142"/>
+        <g text-anchor="middle" font-family="IBM Plex Sans, sans-serif">
+          <text x="1110" y="440" font-size="13" font-weight="600" fill="#eef0f5">Your LAN,</text>
+          <text x="1110" y="458" font-size="13" font-weight="600" fill="#eef0f5">Twingate, PC ports</text>
+          <text x="1110" y="488" font-size="11" fill="#858c9c">only through the</text>
+          <text x="1110" y="504" font-size="11" fill="#858c9c">gateway, by IP,</text>
+          <text x="1110" y="520" font-size="11" fill="#858c9c">when you grant it</text>
+        </g>
+        <line x1="952" y1="256" x2="1030" y2="430" stroke="#f06a5a" stroke-width="2" stroke-dasharray="6 5"/>
+        <circle cx="991" cy="343" r="10" fill="#121620" stroke="#f06a5a" stroke-width="1.5"/>
+        <text x="991" y="347.5" font-size="13" font-weight="700" fill="#f06a5a" text-anchor="middle">✕</text>
+        <line x1="952" y1="505" x2="1030" y2="505" stroke="#f06a5a" stroke-width="2" stroke-dasharray="6 5"/>
+        <circle cx="991" cy="505" r="10" fill="#121620" stroke="#f06a5a" stroke-width="1.5"/>
+        <text x="991" y="509.5" font-size="13" font-weight="700" fill="#f06a5a" text-anchor="middle">✕</text>
+      
+        <g font-size="12" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif">
+          <line x1="20" y1="630" x2="56" y2="630" stroke="#4fcf7f" stroke-width="3"/><text x="64" y="634" fill="#b9bfcc">Encrypted (TLS / mTLS)</text>
+          <line x1="250" y1="630" x2="286" y2="630" stroke="#f2b84b" stroke-width="3" stroke-dasharray="7 5"/><text x="294" y="634" fill="#b9bfcc">Not encrypted, needs a token</text>
+          <line x1="520" y1="630" x2="556" y2="630" stroke="#8f97a8" stroke-width="3" stroke-dasharray="2 4"/><text x="564" y="634" fill="#b9bfcc">Not encrypted (HTTPS inside still is)</text>
+          <line x1="830" y1="630" x2="866" y2="630" stroke="#f06a5a" stroke-width="3" stroke-dasharray="6 5"/><text x="874" y="634" fill="#b9bfcc">No route</text>
+          <text x="1184" y="634" fill="#858c9c" text-anchor="end">Windows + Docker Desktop · approved design</text>
+        </g>
+      </svg>
