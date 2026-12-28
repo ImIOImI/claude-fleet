@@ -16,6 +16,8 @@ export interface GithubClientIdDeps {
   getConfig(): Promise<string | null>;
   setConfig(value: string | null): Promise<void>;
   builtin: string;
+  /** Runs before a save that changes the client ID in effect, given the one being replaced (#736). */
+  beforeChange?(previous: string): Promise<void>;
 }
 
 /** Reads config on every call, so a saved value applies to the next sign-in. */
@@ -31,9 +33,12 @@ export function registerGithubClientIdIpc(ipc: IpcHandleLike, d: GithubClientIdD
     if (v !== null && !isValidGithubClientId(v)) {
       throw new Error("Invalid GitHub App client ID: use 1-100 letters, digits, '.', '_' or '-'");
     }
-    if ((await readGithubClientId(d)).source === 'env') {
+    const before = await readGithubClientId(d);
+    if (before.source === 'env') {
       throw new Error(`The GitHub App client ID is set by ${GITHUB_CLIENT_ID_ENV}; the environment variable takes precedence`);
     }
+    const after = resolveGithubClientId({ env: d.env(), config: v, builtin: d.builtin }).value;
+    if (before.value !== null && after !== before.value) await d.beforeChange?.(before.value);
     await d.setConfig(v);
     return readGithubClientId(d);
   });

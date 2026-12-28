@@ -51,6 +51,7 @@ function setup(
   } = {}
 ) {
   let t = 0;
+  let clientId = o.clientId === undefined ? 'Iv1.testclient' : o.clientId;
   const polls = [...(o.polls ?? [])];
   const refreshes = [...(o.refreshes ?? [])];
   let probe: GithubProbe | Error = o.probe ?? PROBE;
@@ -76,7 +77,7 @@ function setup(
   };
   const svc = new IdentityService({
     vault: vault.api,
-    clientId: async () => (o.clientId === undefined ? 'Iv1.testclient' : o.clientId),
+    clientId: async () => clientId,
     github,
     now: () => t,
     patToken: o.patToken,
@@ -91,6 +92,9 @@ function setup(
     },
     setProbe: (p: GithubProbe | Error) => {
       probe = p;
+    },
+    setClientId: (id: string | null) => {
+      clientId = id;
     }
   };
 }
@@ -1550,12 +1554,12 @@ describe('IdentityService expiring tokens', () => {
     expect(timers).toHaveLength(3);
   });
 
-  it('a non-expiring token schedules nothing and stores no refresh record', async () => {
+  it('a non-expiring token schedules nothing and records only the issuing client ID', async () => {
     const timers: number[] = [];
     const s = setup({ polls: [DONE], schedule: (_fn, ms) => (timers.push(ms), () => undefined) });
     await signIn(s);
     expect(timers).toEqual([]);
-    expect(s.vault.store.get('identity:github|REFRESH')).toBe('');
+    expect(JSON.parse(s.vault.store.get('identity:github|REFRESH') ?? '')).toEqual({ clientId: 'Iv1.testclient' });
   });
 
   it('a non-expiring token has nothing to refresh', async () => {
@@ -1751,3 +1755,71 @@ describe('IdentityService workspaceToken (D219)', () => {
   });
 });
 
+
+describe('IdentityService sign-in belongs to the App that issued it (#736)', () => {
+  const HOUR = 3_600_000;
+  const EXPIRING: PollResult = { status: 'done', token: 'ghu_first', scopes: [], expiresAt: 5000 + 8 * HOUR, refreshToken: 'ghr_first' };
+  const OTHER_APP = /different GitHub App/;
+
+  it('treats a sign-in from another client ID as signed out, and says why', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    s.setClientId('Iv1.otherapp');
+    const st = await s.svc.status();
+    expect(st.signedIn).toBe(false);
+    expect(st.notice).toMatch(OTHER_APP);
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'signed-out' });
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'signed-out', login: null });
+    expect(await s.svc.bearerToken()).toBeNull();
+  });
+
+  it('restores the sign-in when the client ID is switched back', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    s.setClientId('Iv1.otherapp');
+    expect((await s.svc.status()).signedIn).toBe(false);
+    s.setClientId('Iv1.testclient');
+    const st = await s.svc.status();
+    expect(st.signedIn).toBe(true);
+    expect(st.notice).toBeNull();
+    expect(await s.svc.workspaceToken()).toMatchObject({ ok: true, token: 'ghu_first' });
+  });
+
+  it("a new sign-in under the new client ID replaces the old App's sign-in", async () => {
+    const s = setup({ polls: [EXPIRING, { ...EXPIRING, token: 'ghu_new' }] });
+    await signIn(s);
+    s.setClientId('Iv1.otherapp');
+    await signIn(s);
+    expect(s.github.requestDeviceCode).toHaveBeenLastCalledWith('Iv1.otherapp');
+    expect(await s.svc.workspaceToken()).toMatchObject({ ok: true, token: 'ghu_new' });
+    expect((await s.svc.status()).notice).toBeNull();
+  });
+
+  it('a refreshed sign-in keeps the client ID that issued it', async () => {
+    const s = setup({ polls: [EXPIRING], refreshes: [{ token: 'ghu_2', scopes: [], expiresAt: 16 * HOUR, refreshToken: 'ghr_2' }] });
+    await signIn(s);
+    s.advance(8 * HOUR);
+    expect(await s.svc.bearerToken()).toBe('ghu_2');
+    s.setClientId('Iv1.otherapp');
+    expect(await s.svc.bearerToken()).toBeNull();
+  });
+
+  it('a sign-in saved before client IDs were recorded is bound to the previous ID on a change', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    const key = 'identity:github|REFRESH';
+    const legacy = JSON.parse(s.vault.store.get(key) ?? '{}') as Record<string, unknown>;
+    delete legacy.clientId;
+    s.vault.store.set(key, JSON.stringify(legacy));
+    await s.svc.bindLegacySignIn('Iv1.testclient');
+    s.setClientId('Iv1.otherapp');
+    expect((await s.svc.status()).signedIn).toBe(false);
+  });
+
+  it('binding leaves a sign-in that already records its client ID alone', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    await s.svc.bindLegacySignIn('Iv1.somethingelse');
+    expect((await s.svc.status()).signedIn).toBe(true);
+  });
+});

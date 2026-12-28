@@ -9,7 +9,8 @@ function harness(o: { env?: string; config?: string | null; builtin?: string } =
     setConfig: vi.fn(async (v: string | null) => {
       config = v;
     }),
-    builtin: o.builtin ?? ''
+    builtin: o.builtin ?? '',
+    beforeChange: vi.fn(async () => undefined)
   };
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   registerGithubClientIdIpc({ handle: (ch, fn) => void handlers.set(ch, fn as (...args: unknown[]) => unknown) }, deps);
@@ -71,5 +72,29 @@ describe('config:*GithubClientId IPC', () => {
     expect((await readGithubClientId(h.deps)).value).toBeNull();
     await h.deps.setConfig('Iv1.later');
     expect((await readGithubClientId(h.deps)).value).toBe('Iv1.later');
+  });
+
+  it('tells beforeChange the client ID in effect before a change (#736), and not on a no-op save', async () => {
+    const h = harness({ config: 'Iv1.old', builtin: 'Iv1.bi' });
+    await h.call('config:setGithubClientId', 'Iv1.new');
+    expect(h.deps.beforeChange).toHaveBeenCalledWith('Iv1.old');
+    await h.call('config:setGithubClientId', ' Iv1.new ');
+    expect(h.deps.beforeChange).toHaveBeenCalledTimes(1);
+    await h.call('config:setGithubClientId', null);
+    expect(h.deps.beforeChange).toHaveBeenLastCalledWith('Iv1.new');
+  });
+
+  it('runs beforeChange before the write, and skips it when no client ID was in effect', async () => {
+    const order: string[] = [];
+    const h = harness();
+    (h.deps.beforeChange as ReturnType<typeof vi.fn>).mockImplementation(async () => void order.push('before'));
+    (h.deps.setConfig as ReturnType<typeof vi.fn>).mockImplementation(async () => void order.push('set'));
+    await h.call('config:setGithubClientId', 'Iv1.first');
+    expect(h.deps.beforeChange).not.toHaveBeenCalled();
+    const h2 = harness({ config: 'Iv1.a' });
+    (h2.deps.beforeChange as ReturnType<typeof vi.fn>).mockImplementation(async () => void order.push('before'));
+    (h2.deps.setConfig as ReturnType<typeof vi.fn>).mockImplementation(async () => void order.push('set'));
+    await h2.call('config:setGithubClientId', 'Iv1.b');
+    expect(order).toEqual(['set', 'before', 'set']);
   });
 });

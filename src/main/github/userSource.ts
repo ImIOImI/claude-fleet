@@ -5,7 +5,7 @@
 import { githubClientIdKind } from '../../preload/githubClientId.js';
 import type { GithubReadiness, GithubReadinessReason } from '../../preload/githubTokenTypes.js';
 import type { Permissions } from '../../host/appToken.js';
-import { revokeUserToken, scopeUserToken, type GithubAppCredentials, type UserTokenHttp } from './userTokens.js';
+import { fetchInstallationPermissions, revokeUserToken, scopeUserToken, type GithubAppCredentials, type UserTokenHttp } from './userTokens.js';
 
 export const READINESS_MESSAGES: Record<Exclude<GithubReadinessReason, 'ready'>, string> = {
   'no-client-id': "GitHub sign-in isn't set up. Enter the GitHub App's client ID in Settings → Account.",
@@ -46,6 +46,8 @@ export interface IssuedUserToken {
 export interface UserMinter {
   login: string;
   mint(repo: string, permissions: Permissions): Promise<IssuedUserToken>;
+  /** The permissions this App's installation on `owner` has accepted; null when it isn't installed there (#737). */
+  installationPermissions?(owner: string): Promise<Permissions | null>;
 }
 
 export type UserSourceResult = { ok: true; minter: UserMinter } | { ok: false; reason: Exclude<GithubReadinessReason, 'ready'>; message: string };
@@ -100,7 +102,8 @@ export function createUserSource(deps: UserSourceDeps) {
           async mint(repo, permissions) {
             const t = await scopeUserToken(c, { baseToken: w.token, repo, permissions, ...deps.http });
             return { ...t, clientId: c.clientId, revoke: () => revokeUserToken(c, t.token, deps.http) };
-          }
+          },
+          installationPermissions: (owner) => fetchInstallationPermissions(w.token, owner, deps.http)
         }
       };
     }

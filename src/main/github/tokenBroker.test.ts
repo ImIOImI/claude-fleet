@@ -11,6 +11,7 @@ import {
   MSG_NOT_JOURNALED,
   msgNoAccess,
   msgPermissions,
+  msgMissingPermissions,
   msgNotInList,
   msgNotReady,
   msgDenied,
@@ -55,7 +56,7 @@ function memVault(o: { jitter?: boolean } = {}) {
   return { vault, setOk: (v: boolean) => (ok = v) };
 }
 
-function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string> } = {}) {
+function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string>; installed?: Record<string, 'read' | 'write'> | null | Error } = {}) {
   let now = 1_000_000;
   let n = 0;
   const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: acc('write', ['acme/api', 'acme/web']), [B]: acc('read', ['acme/api']) };
@@ -72,6 +73,14 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
   const revoke = vi.fn(async (_t: string) => undefined);
   const minted = (token: string, expiresAt: number) => ({ token, clientId: CLIENT, expiresAt, revoke: () => revoke(token) });
   const mint = vi.fn(async (_repo: string, _p: unknown) => minted(`ghu_tok${++n}`, now + HOUR));
+  const installed = o.installed;
+  const installationPermissions =
+    installed === undefined
+      ? undefined
+      : vi.fn(async (_owner: string) => {
+          if (installed instanceof Error) throw installed;
+          return installed;
+        });
   const logs: TokenBrokerLogEntry[] = [];
   const changed = vi.fn();
   const vault = o.vault ?? memVault();
@@ -80,7 +89,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
     journal,
     readWorkspace: async (id): Promise<TokenBrokerWorkspace | null> =>
       id === 'GONE' ? null : { id, kind: kinds[id] ?? 'container', githubAccess: access[id] },
-    source: async () => (notReady ?? { ok: true, minter: { login, mint } }),
+    source: async () => (notReady ?? { ok: true, minter: { login, mint, ...(installationPermissions ? { installationPermissions } : {}) } }),
     now: () => now,
     log: (e) => logs.push(e),
     onTokensChanged: changed,
@@ -88,7 +97,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
     ...(o.denied ? { requests: { recentlyDenied: (ws: string, repo: string) => o.denied!.has(`${ws} ${repo}`) } } : {})
   });
   return {
-    broker, mint, revoke, logs, changed, access, vis, visLookup, minted, vault, journal,
+    broker, mint, revoke, installationPermissions, logs, changed, access, vis, visLookup, minted, vault, journal,
     journaled: async () => (await journal.list()).map(([, e]) => e.token).sort(),
     tick: (ms: number) => (now += ms),
     setNotReady: (v: NotReady | null) => (notReady = v),
@@ -218,6 +227,51 @@ describe('GithubTokenBroker.token', () => {
     expect(r.logs.map((l) => [l.code, l.githubMessage])).toEqual([
       ['403', 'The GitHub App is not installed on this account.'], ['422', 'Invalid target.']
     ]);
+  });
+
+  describe('names what the installation is missing (#737)', () => {
+    const NO_STATUSES = { contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write', checks: 'read', actions: 'read' } as const;
+
+    it('a refused write-prs token names only the permission the installation lacks', async () => {
+      const r = rig({ access: { [A]: acc('write-prs', ['acme/api']) }, installed: { ...NO_STATUSES } });
+      for (const gm of ['The permissions requested are not granted to this installation.', undefined]) {
+        r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', gm));
+        await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgMissingPermissions('acme/api', 'write-prs', { statuses: 'read' }));
+      }
+      expect(r.installationPermissions).toHaveBeenCalledWith('acme');
+      expect(msgMissingPermissions('acme/api', 'write-prs', { statuses: 'read' })).toBe(
+        "claude-fleet: the GitHub App's installation on acme doesn't grant statuses: read, which a write-prs token for acme/api needs. " +
+          "Add it under the App's Permissions & events, then accept the change on the installation (GitHub → Settings → Applications → Installed GitHub Apps → Configure)."
+      );
+      expect(msgMissingPermissions('acme/api', 'write', { contents: 'write', issues: 'read' })).toMatch(/grant contents: write, issues: read, which .* Add them under/);
+    });
+
+    it('says the App is not installed when the lookup finds no installation on the owner', async () => {
+      const r = rig({ installed: null });
+      r.mint.mockRejectedValueOnce(new GithubScopeError(403, 'the token scope request', 'Resource not accessible by integration'));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
+    });
+
+    it("falls back to GitHub's refusal when nothing is missing or the lookup fails", async () => {
+      const full = rig({ installed: { contents: 'write', issues: 'read', metadata: 'read', pull_requests: 'read' } });
+      full.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', 'Invalid target.'));
+      await expect(full.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub refused a token for acme/api: 422 (Invalid target).');
+      const broken = rig({ installed: new GithubScopeError(500, 'the installation listing') });
+      broken.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', 'Invalid target.'));
+      await expect(broken.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub refused a token for acme/api: 422 (Invalid target).');
+    });
+
+    it('never looks up permissions for a 401 or 404, and clamps a read-only repo before comparing', async () => {
+      const r = rig({ installed: {} });
+      r.mint.mockRejectedValueOnce(new GithubScopeError(401, 'the token scope request'));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgUnauthorized('acme/api'));
+      r.mint.mockRejectedValueOnce(new GithubScopeError(404, 'the token scope request'));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
+      expect(r.installationPermissions).not.toHaveBeenCalled();
+      const ro = rig({ access: { [A]: acc('write-ci', ['SumerSports/claude-fleet-loadouts']) }, installed: { contents: 'read', issues: 'read', metadata: 'read', pull_requests: 'read', checks: 'read', actions: 'read' } });
+      ro.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request'));
+      await expect(ro.broker.token(A, { repo: 'SumerSports/claude-fleet-loadouts' })).rejects.toThrow(msgMissingPermissions('sumersports/claude-fleet-loadouts', 'write-ci', { statuses: 'read' }));
+    });
   });
 
   it('audits issue and revoke with workspace, repo, level, login and times, never the token', async () => {

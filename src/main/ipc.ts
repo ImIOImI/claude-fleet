@@ -2565,7 +2565,9 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       await setGithubClientIdConfig(v);
       if ((await getGithubClientIdConfig()) !== before) githubSignInChanged('client-id');
     },
-    builtin: BUILTIN_GITHUB_CLIENT_ID
+    builtin: BUILTIN_GITHUB_CLIENT_ID,
+    // A sign-in saved before client IDs were recorded is bound to the one it came from, so the change signs it out (#736).
+    beforeChange: (previous) => identity.bindLegacySignIn(previous)
   };
   const identity = new IdentityService({
     vault,

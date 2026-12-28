@@ -26,7 +26,7 @@ import {
 } from '../../preload/githubTokenTypes.js';
 import { maskGithubTokens, msgDenied, msgPolicyDeny, msgVisibility } from './accessRequests.js';
 import type { Permissions } from '../../host/appToken.js';
-import { DESKTOP_READ_ONLY_REPOS, clampToRead } from './userTokens.js';
+import { DESKTOP_READ_ONLY_REPOS, clampToRead, missingPermissions } from './userTokens.js';
 import type { UserMinter, UserSourceResult } from './userSource.js';
 import type { JournalEntry, TokenJournal } from './tokenJournal.js';
 
@@ -58,6 +58,14 @@ export const msgRefused = (repo: string, status: number, githubMessage?: string)
 export const msgPermissions = (repo: string, level: GithubAccessLevel, permissions: Permissions): string =>
   `claude-fleet: GitHub refused a ${level} token for ${repo}: the GitHub App installation on ${repo.slice(0, repo.indexOf('/'))} or your sign-in doesn't grant ${formatPermissions(permissions)}. ` +
   'Accept the app\'s updated permissions on the installation, or sign in again in Settings → Account.';
+
+export const msgMissingPermissions = (repo: string, level: GithubAccessLevel, missing: Permissions): string => {
+  const it = Object.keys(missing).length === 1 ? 'it' : 'them';
+  return (
+    `claude-fleet: the GitHub App's installation on ${repo.slice(0, repo.indexOf('/'))} doesn't grant ${formatPermissions(missing)}, which a ${level} token for ${repo} needs. ` +
+    `Add ${it} under the App's Permissions & events, then accept the change on the installation (GitHub → Settings → Applications → Installed GitHub Apps → Configure).`
+  );
+};
 
 const formatPermissions = (p: Permissions): string =>
   Object.entries(p)
@@ -224,6 +232,28 @@ export class GithubTokenBroker {
     return this.issue(callerId, params, true);
   }
 
+  /** A 403/422 scope refusal explained from the installation's accepted permissions; null to keep `refusal`'s line (#737). */
+  private async installationRefusal(
+    err: unknown,
+    repo: string,
+    login: string,
+    level: GithubAccessLevel,
+    minter: UserMinter
+  ): Promise<ReturnType<typeof refusal> | null> {
+    const gs = (err as { githubStatus?: unknown })?.githubStatus;
+    if ((gs !== 403 && gs !== 422) || !minter.installationPermissions || !repo.includes('/')) return null;
+    const base = refusal(err, repo, login, { level });
+    let granted: Permissions | null;
+    try {
+      granted = await minter.installationPermissions(repo.slice(0, repo.indexOf('/')));
+    } catch {
+      return null;
+    }
+    if (granted === null) return { ...base, message: msgNoAccess(repo, login) };
+    const missing = missingPermissions(requested(repo, level), granted);
+    return Object.keys(missing).length ? { ...base, message: msgMissingPermissions(repo, level, missing) } : null;
+  }
+
   private async issue(callerId: string, params: unknown, canAsk: boolean): Promise<GithubTokenReply | GithubAskReply> {
     const p = params as { repo?: unknown; level?: unknown; asked?: unknown } | null;
     const raw = p?.repo;
@@ -246,7 +276,7 @@ export class GithubTokenBroker {
       try {
         t = await minter.mint(repo!, levelPermissions(level));
       } catch (err) {
-        const r = refusal(err, shown, login, { level });
+        const r = (await this.installationRefusal(err, shown, login, level, minter)) ?? refusal(err, shown, login, { level });
         this.log({ workspaceId: callerId, repo: shown, outcome: r.refused ? 'refused' : 'error', code: r.code, login, level, ...(r.githubMessage ? { githubMessage: r.githubMessage } : {}) });
         throw new GithubTokenError(r.message);
       }

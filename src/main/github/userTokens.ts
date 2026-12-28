@@ -112,3 +112,50 @@ export async function revokeUserToken(c: GithubAppCredentials, token: string, o:
   });
   if (res.status !== 204) throw new GithubScopeError(res.status, 'the token revoke request');
 }
+
+/** Installations listed per page; GitHub's maximum. */
+const INSTALLATIONS_PAGE = 100;
+const MAX_INSTALLATION_PAGES = 10;
+
+/**
+ * The permissions the installation of this App on `owner` has accepted, read with the
+ * signed-in user's base token (GET /user/installations lists only this App's installations
+ * the user can see). Null when the App isn't installed on `owner` (#737).
+ */
+export async function fetchInstallationPermissions(baseToken: string, owner: string, o: UserTokenHttp = {}): Promise<Permissions | null> {
+  const want = owner.toLowerCase();
+  for (let page = 1; page <= MAX_INSTALLATION_PAGES; page++) {
+    const res = await (o.fetch ?? fetch)(`${o.apiBase ?? GITHUB_API}/user/installations?per_page=${INSTALLATIONS_PAGE}&page=${page}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': USER_AGENT,
+        Authorization: `Bearer ${baseToken}`
+      },
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (res.status !== 200) throw new GithubScopeError(res.status, 'the installation listing');
+    let j: { installations?: unknown };
+    try {
+      j = (await res.json()) as typeof j;
+    } catch {
+      throw new GithubScopeError(res.status, 'the installation listing with a non-JSON body');
+    }
+    if (!Array.isArray(j.installations)) throw new GithubScopeError(res.status, 'the installation listing with an unexpected body');
+    for (const i of j.installations as Array<{ account?: { login?: unknown }; permissions?: unknown }>) {
+      if (typeof i?.account?.login !== 'string' || i.account.login.toLowerCase() !== want) continue;
+      const perms = i.permissions && typeof i.permissions === 'object' ? (i.permissions as Record<string, unknown>) : {};
+      return Object.fromEntries(Object.entries(perms).filter(([, v]) => v === 'read' || v === 'write')) as Permissions;
+    }
+    if (j.installations.length < INSTALLATIONS_PAGE) return null;
+  }
+  return null;
+}
+
+/** What `requested` asks for that `granted` lacks; write covers read. */
+export function missingPermissions(requested: Permissions, granted: Permissions): Permissions {
+  return Object.fromEntries(
+    Object.entries(requested).filter(([k, v]) => granted[k] !== 'write' && !(v === 'read' && granted[k] === 'read'))
+  ) as Permissions;
+}

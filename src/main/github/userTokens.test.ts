@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampToRead, GithubScopeError, revokeUserToken, scopeUserToken } from './userTokens.js';
+import { clampToRead, fetchInstallationPermissions, GithubScopeError, missingPermissions, revokeUserToken, scopeUserToken } from './userTokens.js';
 
 const CREDS = { clientId: 'Iv23liTEST', clientSecret: 's3cr3t_value_0123456789' };
 const BASIC = `Basic ${Buffer.from('Iv23liTEST:s3cr3t_value_0123456789').toString('base64')}`;
@@ -15,7 +15,7 @@ interface Req {
 function fakeGithub(reply: (r: Req) => { status: number; body?: unknown }) {
   const reqs: Req[] = [];
   const f = (async (url: string, init: RequestInit) => {
-    const r: Req = { method: String(init.method), url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) };
+    const r: Req = { method: String(init.method), url, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(String(init.body)) : undefined };
     reqs.push(r);
     const { status, body } = reply(r);
     return new Response(status === 204 ? null : JSON.stringify(body ?? {}), { status });
@@ -95,5 +95,45 @@ describe('revokeUserToken', () => {
       const gh = fakeGithub(() => ({ status }));
       await expect(revokeUserToken(CREDS, 'ghu_scoped', gh)).rejects.toMatchObject({ githubStatus: status });
     }
+  });
+});
+
+describe('fetchInstallationPermissions (#737)', () => {
+  const inst = (login: string, permissions: Record<string, string>) => ({ account: { login }, permissions });
+
+  it("GETs the user's installations of this App with the base token and returns the owner's permissions", async () => {
+    const gh = fakeGithub(() => ({ status: 200, body: { total_count: 2, installations: [inst('other', {}), inst('Acme', { contents: 'write', metadata: 'read' })] } }));
+    expect(await fetchInstallationPermissions('ghu_base', 'acme', gh)).toEqual({ contents: 'write', metadata: 'read' });
+    const [r] = gh.reqs;
+    expect(r.method).toBe('GET');
+    expect(r.url).toBe('https://gh.test/user/installations?per_page=100&page=1');
+    expect(r.headers.Authorization).toBe('Bearer ghu_base');
+  });
+
+  it('follows pages until the owner is found, and answers null when the App is not installed there', async () => {
+    const full = Array.from({ length: 100 }, (_, i) => inst(`o${i}`, {}));
+    const gh = fakeGithub((r) => ({ status: 200, body: { installations: r.url.endsWith('page=1') ? full : [inst('acme', { issues: 'read' })] } }));
+    expect(await fetchInstallationPermissions('ghu_base', 'acme', gh)).toEqual({ issues: 'read' });
+    expect(gh.reqs).toHaveLength(2);
+    const none = fakeGithub(() => ({ status: 200, body: { installations: [inst('other', {})] } }));
+    expect(await fetchInstallationPermissions('ghu_base', 'acme', none)).toBeNull();
+  });
+
+  it('throws GithubScopeError on a non-200, never echoing the token', async () => {
+    const gh = fakeGithub(() => ({ status: 403, body: { message: 'nope ghu_base' } }));
+    const err = await fetchInstallationPermissions('ghu_base', 'acme', gh).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GithubScopeError);
+    expect(String((err as Error).message)).not.toContain('ghu_base');
+  });
+});
+
+describe('missingPermissions (#737)', () => {
+  it('lists what is absent or only granted at read when write was asked', () => {
+    expect(missingPermissions({ contents: 'write', statuses: 'read', metadata: 'read', issues: 'write' }, { contents: 'write', metadata: 'read', issues: 'read' }))
+      .toEqual({ statuses: 'read', issues: 'write' });
+  });
+
+  it('treats write as covering read, and answers {} when everything is granted', () => {
+    expect(missingPermissions({ contents: 'read', metadata: 'read' }, { contents: 'write', metadata: 'read' })).toEqual({});
   });
 });

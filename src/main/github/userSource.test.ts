@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createUserSource, READINESS_MESSAGES, type UserSourceDeps, type WorkspaceTokenResult, type WorkspaceTokenState } from './userSource.js';
 
 function rig(o: { clientId?: string | null; secretFor?: string | null; state?: WorkspaceTokenState; token?: WorkspaceTokenResult; vault?: boolean } = {}) {
-  const reqs: Array<{ url: string; method: string; body: unknown }> = [];
+  const reqs: Array<{ url: string; method: string; body: unknown; auth?: string }> = [];
   const fetch = (async (url: string, init: RequestInit) => {
+    if (init.method === 'GET') {
+      reqs.push({ url, method: 'GET', body: undefined, auth: (init.headers as Record<string, string>).Authorization });
+      return new Response(JSON.stringify({ installations: [{ account: { login: 'acme' }, permissions: { contents: 'write', metadata: 'read' } }] }), { status: 200 });
+    }
     reqs.push({ url, method: String(init.method), body: JSON.parse(String(init.body)) });
     return init.method === 'DELETE'
       ? new Response(null, { status: 204 })
@@ -80,6 +84,17 @@ describe('createUserSource minter', () => {
       { url: 'https://gh.test/applications/Iv23liAAZlpUnK5QwwCB/token/scoped', method: 'POST', body: { access_token: 'ghu_base', target: 'acme', repositories: ['api'], permissions: { contents: 'read' } } },
       { url: 'https://gh.test/applications/Iv23liAAZlpUnK5QwwCB/token', method: 'DELETE', body: { access_token: 'ghu_scoped' } }
     ]);
+  });
+});
+
+describe('createUserSource minter installation lookup (#737)', () => {
+  it("reads the owner's installation permissions with the base token", async () => {
+    const r = rig();
+    const s = await r.src.source();
+    if (!s.ok) throw new Error('not ready');
+    expect(await s.minter.installationPermissions?.('acme')).toEqual({ contents: 'write', metadata: 'read' });
+    expect(await s.minter.installationPermissions?.('other')).toBeNull();
+    expect(r.reqs[0]).toEqual({ url: 'https://gh.test/user/installations?per_page=100&page=1', method: 'GET', body: undefined, auth: 'Bearer ghu_base' });
   });
 });
 
