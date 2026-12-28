@@ -20,9 +20,9 @@ On GitHub: **Settings → Developer settings → GitHub Apps → New GitHub App*
 
 ### Repository permissions
 
-A workspace token asks GitHub for a fixed set of permissions that depends on the access level of the rule that matched (Edit workspace → GitHub access). **If the App lacks any one of them, GitHub refuses the whole token** — and claude-fleet currently reports that as "isn't installed" (see Troubleshooting). Grant at least the column for the highest level you use:
+A workspace token asks GitHub for a fixed set of permissions that depends on the access level of the rule that matched (Edit workspace → GitHub access). **If the App's installation lacks any one of them, GitHub refuses the whole token.** claude-fleet then reads what the installation does grant and names exactly what's missing (see Troubleshooting). Grant at least the column for the highest level you use:
 
-| Permission | `read` | `write` | `write-prs` | `workflows` |
+| Permission | `read` | `write` | `write-prs` | `write-ci` |
 |---|---|---|---|---|
 | Metadata | Read | Read | Read | Read |
 | Contents | Read | **Write** | **Write** | **Write** |
@@ -33,7 +33,7 @@ A workspace token asks GitHub for a fixed set of permissions that depends on the
 | Actions | | | Read | **Write** |
 | Workflows | | | | **Write** |
 
-The simplest choice is the whole `workflows` column. The source of truth is `levelPermissions` in `src/main/github/tokenBroker.ts`.
+The simplest choice is the whole `write-ci` column. The source of truth is `levelPermissions` in `src/main/github/tokenBroker.ts`.
 
 Create the App. On its General page, note the **Client ID** (it starts with `Iv`) and click **Generate a new client secret**. Copy the secret now; GitHub shows it once.
 
@@ -54,12 +54,12 @@ In claude-fleet: **Settings → Account → GitHub**.
 
 1. **GitHub App client ID**: paste the `Iv…` ID and **Save**.
 2. **Client secret**: paste the secret and **Save**. It's kept in this computer's secret storage and never sent to a workspace. "Saved for a different client ID" means it belongs to another App.
-3. **Sign out**, then **Sign in with GitHub**. The device-code page on github.com must name **your** App. If you were signed in before changing the client ID, you are still signed in through the old App until you do this (see Troubleshooting).
+3. **Sign in with GitHub.** A sign-in belongs to the App that issued it, so after a client ID change the account shows as signed out with *"Your GitHub sign-in is from a different GitHub App…"*. Sign in again; the device-code page on github.com must name **your** App. (Switching the client ID back restores the earlier sign-in.)
 4. The readiness line should read: *Workspace git and gh act as @&lt;login&gt;*.
 
 ## 4. Give each workspace access
 
-Each container workspace has its own rules: **Edit workspace → GitHub access**. A rule is a repo pattern (`owner/repo`, `owner/*` or `owner/prefix*`), Public/Private toggles, a level (`read`, `write`, `write-prs`, `workflows`) and an optional expiry. Rules apply immediately, without recreating the container.
+Each container workspace has its own rules: **Edit workspace → GitHub access**. A rule is a repo pattern (`owner/repo`, `owner/*` or `owner/prefix*`), Public/Private toggles, a level (`read`, `write`, `write-prs`, `write-ci`) and an optional expiry. Rules apply immediately, without recreating the container.
 
 Requests: with *Ask*, an agent that needs a repo outside its rules raises a popup in the app; you can grant it for a while or deny it.
 
@@ -71,7 +71,10 @@ Messages come from the desktop and appear in the output of the `git` or `gh` com
 
 | Message | Cause and fix |
 |---|---|
-| `the GitHub App isn't installed on <owner>, or <login> doesn't have access to <owner/repo>` | GitHub refused to narrow the token (HTTP 403/404/422). Check, in order: **(1)** you signed in again after changing the client ID; **(2)** the App is installed on `<owner>` and that repo is selected; **(3)** the App has every permission in the table above for the rule's level (a missing *Commit statuses* or *Checks* is the usual one), and the installation has **accepted** any permission change (Settings → Applications → Installed GitHub Apps → Configure → review the request); **(4)** your account can access the repo. |
+| `the GitHub App's installation on <owner> doesn't grant <permissions>, which a <level> token for <owner/repo> needs` | Add those permissions under the App's **Permissions & events**, then accept the change on the installation (GitHub → Settings → Applications → Installed GitHub Apps → **Configure** → review the request). The installation keeps the old permissions until you accept. |
+| `the GitHub App isn't installed on <owner>, or <login> doesn't have access to <owner/repo>` | The App has no installation on `<owner>`, or the repo isn't selected in it, or your account can't access the repo. Install the App on `<owner>` (step 2) and select the repo. |
+| `Your GitHub sign-in is from a different GitHub App than the client ID in Settings → Account.` | The client ID changed since you signed in. Sign in again. |
+| `GitHub refused a <level> token for <owner/repo>: …` | Any other refusal, with GitHub's own message. If it mentions permissions, check the table above and accept pending permission changes on the installation. |
 | `GitHub refused the client secret or your sign-in (401)` | The client secret doesn't match the App, or the sign-in was revoked. Generate a new secret and save it, or sign in again. |
 | `Add the GitHub App's client secret in Settings → Account.` | No secret saved for the current client ID. |
 | `The client ID in Settings → Account isn't a GitHub App's (Iv…)` | An OAuth App's client ID. Desktop sign-in works with it; workspace tokens don't. |
