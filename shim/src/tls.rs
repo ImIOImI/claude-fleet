@@ -16,7 +16,8 @@ pub struct CertSet {
 impl CertSet {
     pub fn read(dir: &Path) -> io::Result<Self> {
         let read = |name: &str| {
-            std::fs::read(dir.join(name)).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.join(name).display())))
+            std::fs::read(dir.join(name))
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.join(name).display())))
         };
         Ok(Self { cert: read("cert.pem")?, key: read("key.pem")?, ca: read("ca.pem")? })
     }

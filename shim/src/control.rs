@@ -171,7 +171,10 @@ mod tests {
 
     #[test]
     fn frames_encode_as_contract() {
-        assert_eq!(&Out::Hello { v: 1, idle: 2, active: 0 }.line()[..], b"{\"t\":\"hello\",\"v\":1,\"idle\":2,\"active\":0}\n");
+        assert_eq!(
+            &Out::Hello { v: 1, idle: 2, active: 0 }.line()[..],
+            b"{\"t\":\"hello\",\"v\":1,\"idle\":2,\"active\":0}\n"
+        );
         assert_eq!(&Out::Pool { idle: 1, active: 3 }.line()[..], b"{\"t\":\"pool\",\"idle\":1,\"active\":3}\n");
     }
 

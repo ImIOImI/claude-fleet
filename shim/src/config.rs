@@ -98,7 +98,8 @@ impl Config {
     /// Reads `FLEET_SHIM_*`. `FLEET_SHIM_LISTEN` entries may carry `=addr` to override the bind address.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let gateway = get("FLEET_SHIM_GATEWAY").filter(|s| !s.is_empty()).ok_or("FLEET_SHIM_GATEWAY is not set")?;
-        let server_name = host_of(&gateway).ok_or_else(|| format!("FLEET_SHIM_GATEWAY must be host:port, got {gateway:?}"))?;
+        let server_name =
+            host_of(&gateway).ok_or_else(|| format!("FLEET_SHIM_GATEWAY must be host:port, got {gateway:?}"))?;
         let cert_dir = get("FLEET_SHIM_CERT_DIR").filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_CERT_DIR.into());
         let listeners = parse_listen(&get("FLEET_SHIM_LISTEN").unwrap_or_default())?;
         let broker = match get("FLEET_SHIM_BROKER").filter(|s| !s.is_empty()) {
@@ -195,7 +196,9 @@ mod tests {
         assert!(Config::from_env(env(&[("FLEET_SHIM_GATEWAY", "cf-gateway")])).is_err());
         assert!(Config::from_env(env(&[("FLEET_SHIM_GATEWAY", "a:1"), ("FLEET_SHIM_LISTEN", "proxy,ftp")])).is_err());
         assert!(Config::from_env(env(&[("FLEET_SHIM_GATEWAY", "a:1"), ("FLEET_SHIM_LISTEN", "mcp,mcp")])).is_err());
-        assert!(Config::from_env(env(&[("FLEET_SHIM_GATEWAY", "a:1"), ("FLEET_SHIM_BROKER", "localhost:7070")])).is_err());
+        assert!(
+            Config::from_env(env(&[("FLEET_SHIM_GATEWAY", "a:1"), ("FLEET_SHIM_BROKER", "localhost:7070")])).is_err()
+        );
     }
 
     #[test]

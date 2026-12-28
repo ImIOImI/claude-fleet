@@ -10,7 +10,8 @@ use crate::link::{self, LinkRx, OpenError};
 use crate::log;
 use crate::splice::splice;
 
-const BAD_GATEWAY_BODY: &str = "claude-fleet: the network gateway isn't reachable; it restarts on its own, try again shortly\n";
+const BAD_GATEWAY_BODY: &str =
+    "claude-fleet: the network gateway isn't reachable; it restarts on its own, try again shortly\n";
 
 pub fn bad_gateway_response() -> String {
     format!(
@@ -71,10 +72,8 @@ async fn refuse_proxy(mut sock: TcpStream) {
     let _ = sock.shutdown().await;
     // Read what the client sent so the close is a FIN, not a RST that could discard the 502.
     let mut sink = [0u8; 4096];
-    let _ = timeout(Duration::from_secs(1), async {
-        while matches!(sock.read(&mut sink).await, Ok(n) if n > 0) {}
-    })
-    .await;
+    let _ =
+        timeout(Duration::from_secs(1), async { while matches!(sock.read(&mut sink).await, Ok(n) if n > 0) {} }).await;
 }
 
 pub fn looks_like_http_request(b: &[u8]) -> bool {

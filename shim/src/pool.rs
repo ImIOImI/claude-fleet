@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,6 +52,7 @@ pub struct Pool {
     report: watch::Sender<(u32, u32)>,
     kick: Notify,
     backoff: Mutex<Backoff>,
+    logged: AtomicBool,
     link: LinkRx,
     broker: SocketAddr,
     timing: Timing,
@@ -63,6 +65,7 @@ impl Pool {
             report: watch::channel((0, 0)).0,
             kick: Notify::new(),
             backoff: Mutex::new(Backoff::new(timing.backoff_min, timing.backoff_max)),
+            logged: AtomicBool::new(false),
             link,
             broker,
             timing,
@@ -136,8 +139,8 @@ impl Pool {
             }
             Err(e) => {
                 let delay = self.failed();
-                if delay >= self.timing.backoff_max {
-                    log!("broker stream: {e}");
+                if delay >= self.timing.backoff_max && !self.logged.swap(true, Ordering::Relaxed) {
+                    log!("broker streams failing: {e}");
                 }
                 // Holding the opening slot through the delay is what throttles the floor refill.
                 sleep(delay).await;
@@ -167,6 +170,7 @@ impl Pool {
             return;
         };
         self.backoff.lock().unwrap().reset();
+        self.logged.store(false, Ordering::Relaxed);
         let accepted = self.update(|c| {
             c.idle -= 1;
             let ok = c.active < ACTIVE_CAP;
