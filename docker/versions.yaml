@@ -33,7 +33,7 @@ kustomize: latest
 helm: latest
 
 # Dev image toolchains (docker/dev/Dockerfile).
-rust: 1.84.0          # Rust — rustup toolchain (cargo/rustc/clippy)
+rust: "1.91"          # Rust — rustup toolchain; = the channel in gatekeeper/, shim/, embedder/ rust-toolchain.toml
 uv: 0.5.14            # uv — fast Python package/venv manager
 
 # AWS RDS CA bundle for sslmode=verify-full (docker/scripts/rds-ca-bundle.sh).

@@ -16,7 +16,7 @@ FROM ${BASE_IMAGE}
 # --build-arg from that file so there's one source of truth.
 ARG GH_VERSION=2.87.3
 ARG GO_VERSION=1.27.4
-ARG RUST_VERSION=1.84.0
+ARG RUST_VERSION=1.91
 ARG UV_VERSION=0.5.14
 
 # Capability metadata — claude-fleet surfaces image labels as searchable chips
@@ -26,8 +26,9 @@ LABEL org.opencontainers.image.title="claude-fleet runner · dev" \
       com.claude-fleet.variant="dev" \
       com.claude-fleet.capabilities="gh gcc g++ make pkg-config python3 pip uv go rust cargo playwright-deps electron-rebuild xvfb electron-ui"
 
-# World-readable toolchain roots so any container UID (docker run --user) can
-# use them; PATH picks up each toolchain's bin.
+# Toolchain roots any container UID (docker run --user) can use; PATH picks up
+# each toolchain's bin (/etc/profile.d repeats it, since /etc/profile resets
+# PATH in login shells).
 ENV GOTOOLCHAIN=local \
     CARGO_HOME=/opt/cargo \
     RUSTUP_HOME=/opt/rustup \
@@ -48,7 +49,8 @@ RUN --mount=type=secret,id=github_token set -eux; \
     bash go.sh; \
     bash rust.sh; \
     bash uv.sh; \
-    rm -rf /opt/install-scripts
+    rm -rf /opt/install-scripts; \
+    printf 'export PATH="/usr/local/go/bin:/opt/cargo/bin:$PATH"\n' > /etc/profile.d/dev-toolchains.sh
 
 # Back to the unprivileged fleet user. ENTRYPOINT (tini) + CMD (broker) are
 # inherited from the base — still a fleet runner, just with a dev toolchain.
