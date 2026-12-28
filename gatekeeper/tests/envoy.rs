@@ -163,6 +163,17 @@ fn admin_stat(port: u16, name: &str) -> u64 {
     out.lines().find_map(|l| l.strip_prefix(&format!("{name}: "))).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
+/// Envoy's live heap allocation (admin `/memory`).
+fn admin_memory(port: u16) -> u64 {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(s, "GET /memory HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let (i, j) = (out.find('{').unwrap(), out.rfind('}').unwrap());
+    let body: Value = serde_json::from_str(&out[i..=j]).unwrap();
+    body["allocated"].as_str().unwrap().parse().unwrap()
+}
+
 /// Status line and body of one request through the proxy.
 fn proxy_get(proxy: SocketAddr, url: &str) -> (u16, String) {
     let host = url.trim_start_matches("http://").split('/').next().unwrap();
@@ -1131,4 +1142,264 @@ fn require_tls() {
     wait_for("lds retry", || admin_stat(gk.admin, "listener_manager.lds.update_success") > lds);
     assert_eq!(listener_stats(), after, "switching to allow-plain touched a listener");
     assert_eq!(unix_http(&gk.sock, "GET", "/v1/health", None).1["envoy"]["pid"].as_u64().unwrap(), envoy_pid);
+}
+
+/// The workspace id from a PROXY v2 header's TLV 0xE0.
+fn read_proxy_tlv(s: &mut TcpStream) -> Option<String> {
+    let mut head = [0u8; 16];
+    s.read_exact(&mut head).ok()?;
+    if &head[..12] != b"\r\n\r\n\0\r\nQUIT\n" {
+        return None;
+    }
+    let mut body = vec![0u8; u16::from_be_bytes([head[14], head[15]]) as usize];
+    s.read_exact(&mut body).ok()?;
+    let mut b = &body[match head[13] >> 4 {
+        1 => 12,
+        2 => 36,
+        _ => 0,
+    }..];
+    while b.len() >= 3 {
+        let len = u16::from_be_bytes([b[1], b[2]]) as usize;
+        if b[0] == 0xE0 {
+            return String::from_utf8(b[3..3 + len].to_vec()).ok();
+        }
+        b = &b[3 + len..];
+    }
+    None
+}
+
+/// The app's MCP TLS listener stand-in: PROXY v2 header, then TLS requiring a
+/// gateway client cert; reports each connection's TLV and echoes.
+fn mcp_tls_server(cert: link::Leaf, client_ca: String) -> (u16, mpsc::Receiver<String>) {
+    let cfg = std::sync::Arc::new(link::server_config(&cert, Some(&client_ca)));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (cfg, tx) = (cfg.clone(), tx.clone());
+            thread::spawn(move || {
+                let mut s = s;
+                let Some(ws) = read_proxy_tlv(&mut s) else { return };
+                let mut conn = rustls::ServerConnection::new(cfg).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut s);
+                let mut buf = [0u8; 256];
+                let mut first = true;
+                while let Ok(n) = tls.read(&mut buf) {
+                    if first {
+                        let _ = tx.send(ws.clone());
+                        first = false;
+                    }
+                    if n == 0 || tls.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+fn echo_once(addr: SocketAddr, msg: &[u8]) -> Result<Vec<u8>, String> {
+    let mut s = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(msg).map_err(|e| e.to_string())?;
+    let mut b = vec![0u8; msg.len()];
+    s.read_exact(&mut b).map_err(|e| e.to_string())?;
+    Ok(b)
+}
+
+/// MCP over the link reaches the app over mTLS behind a PROXY v2 header
+/// naming the workspace (D280); Docker passes through as raw TCP (D281).
+#[test]
+fn link_app_endpoints() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let pki = link::Pki::new();
+    let (mcp, tlvs) =
+        mcp_tls_server(pki.gateway_ca.leaf(&["host.docker.internal", "127.0.0.1"], None), pki.gateway_ca.pem());
+    // A listener whose cert doesn't name host.docker.internal gets nothing.
+    let (rogue, rogue_tlvs) = mcp_tls_server(pki.gateway_ca.leaf(&["rogue.example"], None), pki.gateway_ca.pem());
+    let docker = echo_server(IpAddr::from([127, 0, 0, 1]));
+    let gk = start_with(&envoy, "", &[pki.env()]);
+    let (lp, pp) = (free_port(), free_port());
+    let ws = |id: &str, addr: &str, mcp_port: u16| {
+        linked_ws(
+            id,
+            addr,
+            lp,
+            pp,
+            json!({ "appEndpoints": [
+                { "port": 7071, "target": format!("127.0.0.1:{mcp_port}"), "tls": true, "proxyTlv": true },
+                { "port": 7072, "target": format!("127.0.0.1:{docker}") }
+            ] }),
+        )
+    };
+    put_state(
+        &gk,
+        &json!({ "revision": 1, "workspaces": [ws("01KWAPP", "127.0.0.31", mcp), ws("01KWROGUE", "127.0.0.32", rogue)] }),
+    );
+    let link_addr = SocketAddr::from(([127, 0, 0, 31], lp));
+    wait_for("link listener", || TcpStream::connect(link_addr).is_ok());
+    assert!(TcpStream::connect(("127.0.0.31", 7071)).is_err(), "no plain app endpoint forward for a linked workspace");
+    let shim = link::Shim::connect(link_addr, &pki.link_ca.pem(), &pki.workspace("01KWAPP")).unwrap();
+
+    let m = shim.forward("mcp.fleet.internal:7071");
+    assert_eq!(echo_once(m, b"token-for-01KWAPP\n").unwrap(), b"token-for-01KWAPP\n");
+    assert_eq!(tlvs.recv_timeout(Duration::from_secs(5)).unwrap(), "01KWAPP");
+    let d = shim.forward("docker.fleet.internal:7072");
+    assert_eq!(echo_once(d, b"docker").unwrap(), b"docker");
+
+    let rogue_link = SocketAddr::from(([127, 0, 0, 32], lp));
+    wait_for("rogue link listener", || TcpStream::connect(rogue_link).is_ok());
+    let shim2 = link::Shim::connect(rogue_link, &pki.link_ca.pem(), &pki.workspace("01KWROGUE")).unwrap();
+    assert!(echo_once(shim2.forward("mcp.fleet.internal:7071"), b"token\n").is_err(), "server cert not checked");
+    assert!(rogue_tlvs.try_recv().is_err(), "the rogue listener read a request");
+}
+
+/// The app's BrokerClient stand-in: TLS to the broker listener with SNI
+/// `<id>.broker.fleet` and the app's client cert, then one echo round trip.
+fn broker_round_trip(port: u16, id: &str, pki: &link::Pki, client: &link::Leaf, msg: &[u8]) -> Result<(), String> {
+    let cfg = std::sync::Arc::new(link::client_config(&pki.gateway_ca.pem(), Some(client), &[]));
+    let name = rustls::pki_types::ServerName::try_from(format!("{}.broker.fleet", id.to_ascii_lowercase())).unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut conn = rustls::ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
+    let mut tls = rustls::Stream::new(&mut conn, &mut s);
+    tls.write_all(msg).map_err(|e| e.to_string())?;
+    let mut b = vec![0u8; msg.len()];
+    tls.read_exact(&mut b).map_err(|e| e.to_string())?;
+    (b == msg).then_some(()).ok_or_else(|| "bad echo".into())
+}
+
+/// App → broker listener (7073) → rendezvous → an idle shim stream → the
+/// workspace's loopback broker (`cat` here), with the demand-driven pool.
+#[test]
+fn broker_rendezvous() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let pki = link::Pki::new();
+    let app_cert = pki.gateway_ca.leaf(&["claude-fleet-app"], None);
+    let broker = echo_server(IpAddr::from([127, 0, 0, 1]));
+    let gk = start_with(&envoy, "", &[pki.env(), ("GATEKEEPER_RDV_SHRINK_MS", "1500".into())]);
+    let (lp, pp, bp) = (free_port(), free_port(), free_port());
+    put_state(
+        &gk,
+        &json!({ "revision": 1, "broker": { "port": bp }, "workspaces": [linked_ws("01KWBRK", "127.0.0.41", lp, pp, json!({}))] }),
+    );
+    let link_addr = SocketAddr::from(([127, 0, 0, 41], lp));
+    wait_for("listeners", || TcpStream::connect(link_addr).is_ok() && TcpStream::connect(("127.0.0.1", bp)).is_ok());
+    let rdv = |k: &str| unix_http(&gk.sock, "GET", "/v1/health", None).1["rendezvous"]["01KWBRK"][k].as_u64().unwrap();
+
+    // With no shim, an app connection gives up after 5 s.
+    let t = Instant::now();
+    assert!(broker_round_trip(bp, "01KWBRK", &pki, &app_cert, b"x").is_err());
+    let waited = t.elapsed();
+    assert!(waited >= Duration::from_millis(4500) && waited < Duration::from_secs(8), "gave up after {waited:?}");
+
+    let shim = link::Shim::connect(link_addr, &pki.link_ca.pem(), &pki.workspace("01KWBRK")).unwrap();
+    shim.broker_pool(2, SocketAddr::from(([127, 0, 0, 1], broker)));
+    wait_for("floor", || rdv("idle") == 2);
+
+    broker_round_trip(bp, "01KWBRK", &pki, &app_cert, b"hello broker").unwrap();
+    // A cert from another CA never reaches the rendezvous.
+    let other = link::Ca::new("other").leaf(&["claude-fleet-app"], None);
+    assert!(broker_round_trip(bp, "01KWBRK", &pki, &other, b"x").is_err());
+
+    // App start: a burst of 10 against the floor-2 pool all pair after `want`.
+    wait_for("floor again", || rdv("idle") == 2);
+    let wants = rdv("wants");
+    let t = Instant::now();
+    let handles: Vec<_> = (0..10)
+        .map(|i| {
+            let (ca, c) = (pki.gateway_ca.pem(), link::Leaf { cert: app_cert.cert.clone(), key: app_cert.key.clone() });
+            thread::spawn(move || {
+                let msg = format!("burst {i}");
+                let cfg = std::sync::Arc::new(link::client_config(&ca, Some(&c), &[]));
+                let name = rustls::pki_types::ServerName::try_from("01kwbrk.broker.fleet").unwrap();
+                let mut s = TcpStream::connect(("127.0.0.1", bp)).map_err(|e| e.to_string())?;
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut conn = rustls::ClientConnection::new(cfg, name).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut s);
+                tls.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
+                let mut b = vec![0u8; msg.len()];
+                tls.read_exact(&mut b).map_err(|e| e.to_string())?;
+                // Hold the session open so all ten are active together.
+                thread::sleep(Duration::from_millis(500));
+                (b == msg.as_bytes()).then_some(()).ok_or_else(|| "bad echo".to_string())
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap().expect("every burst connection paired");
+    }
+    assert!(t.elapsed() < Duration::from_secs(5), "burst took {:?}", t.elapsed());
+    assert!(rdv("wants") > wants, "the burst asked for more streams");
+
+    // Idle streams above the floor close after the shrink delay (1.5 s here).
+    wait_for("shrink to floor", || rdv("idle") == 2 && rdv("active") == 0);
+    assert_eq!(rdv("waiting"), 0);
+
+    // When the link goes, its idle streams leave the pool.
+    drop(shim);
+    wait_for("pool emptied", || rdv("idle") == 0);
+}
+
+/// Envoy's allocated heap (admin `/memory`) with `N` workspaces of one
+/// shape, less the same gateway with none, per workspace.
+fn memory_per_workspace(envoy: &Path, linked: bool) -> u64 {
+    const N: usize = 20;
+    let pki = link::Pki::new();
+    let gk = start_with(envoy, "", &[pki.env()]);
+    let (lp, pp, bp) = (free_port(), free_port(), free_port());
+    let settle = |listeners: u64| {
+        wait_for("listeners active", || admin_stat(gk.admin, "listener_manager.total_listeners_active") == listeners);
+        thread::sleep(Duration::from_secs(1));
+        admin_memory(gk.admin)
+    };
+    put_state(&gk, &json!({ "revision": 1, "broker": { "port": bp }, "workspaces": [] }));
+    let base = settle(0);
+    let workspaces: Vec<Value> = (0..N)
+        .map(|i| {
+            let extra = json!({
+                "listeners": { "workspace": { "address": format!("127.0.3.{}", i + 1) }, "containers": { "address": format!("127.0.4.{}", i + 1) } },
+                "appEndpoints": [
+                    { "port": 7071, "target": "127.0.0.1:7075", "tls": linked, "proxyTlv": linked },
+                    { "port": 7072, "target": "127.0.0.1:7072" }
+                ],
+                "services": [{ "port": 5432, "target": "127.0.5.1:5432" }]
+            });
+            let mut w = linked_ws(&format!("01KWMEM{i:02}"), &format!("127.0.3.{}", i + 1), lp, pp, extra);
+            if !linked {
+                w.as_object_mut().unwrap().remove("link");
+            }
+            w
+        })
+        .collect();
+    put_state(&gk, &json!({ "revision": 2, "broker": { "port": bp }, "workspaces": workspaces }));
+    // Linked: link, its internal proxy, two tls_*, the containers proxy and a
+    // service forward, plus the shared broker listener. Unlinked: two proxies,
+    // two tls_*, two app forwards, a service forward.
+    let listeners = if linked { 6 * N as u64 + 1 } else { 7 * N as u64 };
+    settle(listeners).saturating_sub(base) / N as u64
+}
+
+/// Envoy memory per linked workspace (D288: the link's own listener, its
+/// internal listeners and clusters ≲ 0.5 MB), against an unlinked workspace
+/// of the same shape.
+#[test]
+fn envoy_memory_per_linked_workspace() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let linked = memory_per_workspace(&envoy, true);
+    let unlinked = memory_per_workspace(&envoy, false);
+    let link = linked.saturating_sub(unlinked);
+    eprintln!("envoy memory per workspace: linked {linked} B, unlinked {unlinked} B; the link adds {link} B");
+    assert!(link < 512 << 10, "the link adds {link} B of Envoy memory per workspace");
 }

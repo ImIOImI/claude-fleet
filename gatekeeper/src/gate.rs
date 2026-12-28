@@ -52,6 +52,8 @@ pub enum Outcome {
 }
 
 type AskKey = (String, Subject, String);
+/// (workspace, subject, destination, decision, source, reason)
+type DecisionKey = (String, Subject, String, Decision, &'static str, Option<&'static str>);
 
 struct Pending {
     key: AskKey,
@@ -81,7 +83,7 @@ struct Inner {
     deny_cache: HashMap<AskKey, u64>,
     once: Vec<OnceAllow>,
     streams: HashMap<String, Stream>,
-    recent: HashMap<(String, Subject, String, Decision, &'static str, Option<&'static str>), u64>,
+    recent: HashMap<DecisionKey, u64>,
 }
 
 pub struct Gate {

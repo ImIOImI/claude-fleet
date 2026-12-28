@@ -164,6 +164,10 @@ async fn run() -> Result<(), String> {
                 "250",
                 "--log-level",
                 "warn",
+                // Each listener and cluster is instantiated per worker; the
+                // gateway's traffic needs few, and the machine may have many cores.
+                "--concurrency",
+                &var("GATEKEEPER_ENVOY_CONCURRENCY", "2"),
             ]
             .iter()
             .map(|s| s.to_string())
