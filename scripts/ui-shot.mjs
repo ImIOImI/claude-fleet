@@ -133,7 +133,8 @@ async function capture(opts, outDir, userDataDir, scratch, saved) {
       console.log(file);
       // Embedded WebContentsViews (browser tabs) aren't in the page screenshot.
       const views = await app.evaluate(async ({ BrowserWindow }) => {
-        const win = BrowserWindow.getAllWindows()[0];
+        // getAllWindows() is not creation order; pop-out windows carry ?popout=.
+        const win = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('popout='));
         const out = [];
         for (const v of win?.contentView.children ?? []) {
           if (!v.webContents || !v.getVisible()) continue;

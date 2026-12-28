@@ -40,3 +40,7 @@ uv: 0.5.14            # uv — fast Python package/venv manager
 # AWS rotates it; bump the sha256 deliberately.
 rds_ca_bundle_url: https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
 rds_ca_bundle_sha256: 90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b
+
+# Network gateway image (docker/gateway/Dockerfile pins both by digest; bump together).
+envoy: 1.40.2         # envoyproxy/envoy base image
+gatekeeper_rust: 1.91 # rust:<v>-alpine build stage; matches gatekeeper/rust-toolchain.toml

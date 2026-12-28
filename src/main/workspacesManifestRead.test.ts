@@ -97,17 +97,19 @@ it('a manifest write holding a stale read keeps the on-disk awsRoles', async () 
   expect(m?.lastUsedAt).toBe(2);
 });
 
-it('keeps githubAccess on a container manifest, drops it elsewhere and reads an invalid one as none', async () => {
+it('migrates githubAccess on a container manifest, drops it elsewhere and reads an invalid one as none', async () => {
   await writeRaw('H', { ...spec('H'), githubAccess: { repositories: ['Acme/Api', 'acme/api.git', 'acme/web'], level: 'write-prs' } });
-  expect((await readWorkspaceManifest('H'))?.githubAccess).toEqual({ repositories: ['acme/api', 'acme/web'], level: 'write-prs' });
+  const r = (pattern: string) => ({ pattern, public: true, private: true, level: 'write-prs', expiresAt: null });
+  expect((await readWorkspaceManifest('H'))?.githubAccess).toEqual({ rules: [r('acme/api'), r('acme/web')] });
   await writeRaw('I', { ...spec('I'), kind: 'local', githubAccess: { repositories: ['acme/api'], level: 'read' } });
   expect((await readWorkspaceManifest('I'))?.githubAccess).toBeUndefined();
-  await writeRaw('J', { ...spec('J'), githubAccess: { repositories: ['acme/*'], level: 'read' } });
+  await writeRaw('J', { ...spec('J'), githubAccess: { repositories: ['a*/x'], level: 'read' } });
   expect((await readWorkspaceManifest('J'))?.githubAccess).toBeUndefined();
 });
 
 it('a manifest write holding a stale read keeps the on-disk githubAccess', async () => {
-  const stale = { ...spec('K'), githubAccess: { repositories: ['acme/api', 'acme/secret'], level: 'write' as const } };
+  const rule = (pattern: string) => ({ pattern, public: true, private: true, level: 'write' as const, expiresAt: null });
+  const stale = { ...spec('K'), githubAccess: { rules: [rule('acme/api'), rule('acme/secret')] } };
   await writeWorkspaceManifestAwsRoles(stale);
   await writeWorkspaceManifestAwsRoles({ ...spec('K'), githubAccess: undefined });
   await writeWorkspaceManifest({ ...stale, lastUsedAt: 2 });

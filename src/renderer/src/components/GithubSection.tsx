@@ -1,8 +1,9 @@
-// Observability rail → GitHub: a container workspace's repositories, level, the
-// GitHub user its tokens act as, and token usage. Read-only; Manage… opens the edit form.
+// Observability rail → GitHub: a container workspace's access rules, the GitHub
+// user its tokens act as, and token usage. Read-only; Manage… opens the edit form.
 import { useEffect, useState } from 'react';
 import type { GithubAccess, GithubReadiness, GithubWorkspaceAccessView } from '../../../preload';
-import { RAIL_REFRESH_MS, actingAsLine, lastUsedLine, levelLabel, outstandingLine, railAccess, readinessBlock, tokensLine } from '../githubAccessView';
+import { liveRules } from '../../../preload/githubTokenTypes';
+import { RAIL_REFRESH_MS, actingAsLine, expiresLabel, lastUsedLine, levelLabel, outstandingLine, railAccess, readinessBlock, tokensLine } from '../githubAccessView';
 
 interface Props {
   workspaceId: string;
@@ -16,7 +17,7 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
   const [loaded, setLoaded] = useState<{ workspaceId: string; view: GithubWorkspaceAccessView | null } | null>(null);
   const [readiness, setReadiness] = useState<GithubReadiness | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const accessKey = `${access.level}\n${access.repositories.join('\n')}`;
+  const accessKey = JSON.stringify(access);
 
   useEffect(() => {
     let current = true;
@@ -54,8 +55,7 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
   }, [workspaceId, accessKey]);
 
   const view = railAccess(loaded, workspaceId);
-  const repos = view?.repositories ?? access.repositories;
-  const level = view?.level ?? access.level;
+  const rules = view?.rules ?? liveRules(access, now);
   const blocked = readinessBlock(readiness);
   const actingAs = actingAsLine(readiness);
   const outstanding = view ? outstandingLine(view.outstanding) : null;
@@ -64,7 +64,6 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
     <section className="obs-section gh-section">
       <div className="obs-section-title aws-title">
         <span>GitHub</span>
-        <span className="gh-level">{levelLabel(level)}</span>
       </div>
       <div className="obs-ws-card">
         {blocked && (
@@ -77,9 +76,13 @@ export function GithubSection({ workspaceId, access, onManage, onOpenSettings }:
         )}
         {actingAs && <div className="gh-acting-as">{actingAs}</div>}
         <ul className="gh-repo-list" aria-label="GitHub repositories">
-          {repos.map((r) => (
-            <li key={r} className="gh-repo">
-              {r}
+          {rules.map((r, i) => (
+            <li key={`${r.pattern}-${i}`} className="gh-repo">
+              <span>{r.pattern}</span>
+              <span className="gh-repo-meta">
+                {[r.public && 'public', r.private && 'private'].filter(Boolean).join('+')} · {levelLabel(r.level)}
+                {r.expiresAt !== null && <span className="gh-exp tmp"> · {expiresLabel(r, now)}</span>}
+              </span>
             </li>
           ))}
         </ul>

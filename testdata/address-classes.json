@@ -1,0 +1,225 @@
+{
+  "_comment": "Address classes shared by fleet-gatekeeper (gatekeeper/src/classify.rs) and the broker's dialpolicy (broker/internal/dialpolicy). Both test suites read this file. class: internet = public unicast, local = everything else. kind: the rule that decided it; dialpolicy allows exactly kind=loopback or class=internet.",
+  "vectors": [
+    {
+      "addr": "127.0.0.1",
+      "class": "local",
+      "kind": "loopback"
+    },
+    {
+      "addr": "127.255.255.254",
+      "class": "local",
+      "kind": "loopback"
+    },
+    {
+      "addr": "::1",
+      "class": "local",
+      "kind": "loopback"
+    },
+    {
+      "addr": "::ffff:127.0.0.1",
+      "class": "local",
+      "kind": "loopback"
+    },
+    {
+      "addr": "0.0.0.0",
+      "class": "local",
+      "kind": "unspecified"
+    },
+    {
+      "addr": "::",
+      "class": "local",
+      "kind": "unspecified"
+    },
+    {
+      "addr": "224.0.0.1",
+      "class": "local",
+      "kind": "multicast"
+    },
+    {
+      "addr": "239.255.255.250",
+      "class": "local",
+      "kind": "multicast"
+    },
+    {
+      "addr": "ff02::1",
+      "class": "local",
+      "kind": "multicast"
+    },
+    {
+      "addr": "169.254.169.254",
+      "class": "local",
+      "kind": "link-local"
+    },
+    {
+      "addr": "fe80::1",
+      "class": "local",
+      "kind": "link-local"
+    },
+    {
+      "addr": "10.0.0.1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "172.16.0.1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "172.31.255.255",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "172.29.3.2",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "192.168.1.1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "192.168.65.254",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "fc00::1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "fd12:3456::1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "::ffff:10.0.0.1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "100.64.0.1",
+      "class": "local",
+      "kind": "cgnat"
+    },
+    {
+      "addr": "100.127.255.255",
+      "class": "local",
+      "kind": "cgnat"
+    },
+    {
+      "addr": "0.1.2.3",
+      "class": "local",
+      "kind": "this-network"
+    },
+    {
+      "addr": "192.0.0.8",
+      "class": "local",
+      "kind": "ietf-protocol"
+    },
+    {
+      "addr": "198.18.0.1",
+      "class": "local",
+      "kind": "benchmark"
+    },
+    {
+      "addr": "198.19.255.255",
+      "class": "local",
+      "kind": "benchmark"
+    },
+    {
+      "addr": "240.0.0.1",
+      "class": "local",
+      "kind": "reserved"
+    },
+    {
+      "addr": "255.255.255.255",
+      "class": "local",
+      "kind": "broadcast"
+    },
+    {
+      "addr": "2002:c000:204::1",
+      "class": "local",
+      "kind": "6to4"
+    },
+    {
+      "addr": "64:ff9b::a00:1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "64:ff9b::7f00:1",
+      "class": "local",
+      "kind": "loopback"
+    },
+    {
+      "addr": "::a00:1",
+      "class": "local",
+      "kind": "private"
+    },
+    {
+      "addr": "172.32.0.1",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "100.128.0.1",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "8.8.8.8",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "1.1.1.1",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "93.184.216.34",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "192.0.2.1",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "2606:4700:4700::1111",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "2001:db8::1",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "fec0::1",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "::ffff:8.8.8.8",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "64:ff9b::808:808",
+      "class": "internet",
+      "kind": "public"
+    },
+    {
+      "addr": "::808:808",
+      "class": "internet",
+      "kind": "public"
+    }
+  ]
+}

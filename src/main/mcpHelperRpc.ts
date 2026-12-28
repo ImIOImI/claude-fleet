@@ -22,7 +22,7 @@ export interface McpRpcJsOptions {
 }
 
 /**
- * JS source defining `mcpRpc(method, params) → Promise<result>`. It rejects
+ * JS source defining `mcpRpc(method, params, timeoutMs?) → Promise<result>`. It rejects
  * with an Error whose message is one printable line: the listener's error,
  * MCP_HELPER_UNREACHABLE, or `timeoutMessage`.
  */
@@ -41,7 +41,7 @@ const tokenFile = process.env.CLAUDE_FLEET_MCP_TOKEN_FILE || path.join(__dirname
 const tcp = process.env.CLAUDE_FLEET_MCP_TCP || (fs.existsSync(tokenFile) ? 'host.docker.internal:${o.tcpPort}' : '');
 const unix = process.env.CLAUDE_FLEET_MCP_UNIX || path.join(__dirname, 'mcp.sock');
 
-function mcpRpc(method, params) {
+function mcpRpc(method, params, timeoutMs) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     let done = false;
@@ -53,7 +53,7 @@ function mcpRpc(method, params) {
       if (sock) sock.destroy();
       if (err) reject(new Error(err)); else resolve(val);
     };
-    const deadline = setTimeout(() => finish(RPC_TIMEOUT), rpcTimeoutMs);
+    const deadline = setTimeout(() => finish(RPC_TIMEOUT), timeoutMs || rpcTimeoutMs);
     function attempt() {
       if (done) return;
       let token = '';

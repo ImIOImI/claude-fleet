@@ -117,6 +117,8 @@ export class BrowserService {
       const existing = this.tabs.get(tabId);
       if (existing) {
         if (existing.workspaceId !== workspaceId) throw new Error('tab belongs to another workspace');
+        // Renderers mount only the tabs main placed in their window.
+        if (existing.win !== win) this.moveToWindow(tabId, win);
         this.sendState(existing);
         return { tabId };
       }
@@ -161,10 +163,28 @@ export class BrowserService {
     this.tabs.set(id, tab);
     this.viewOwners.set(tab.wcId, workspaceId);
     this.wire(tab);
-    win.once('closed', () => this.drop(id));
+    this.dropWithWindow(tab, win);
     const start = url && (isBrowsableUrl(url) || url === 'about:blank') ? url : 'about:blank';
     void view.webContents.loadURL(start).catch(() => undefined);
     return { tabId: id };
+  }
+
+  private dropWithWindow(tab: Tab, win: BrowserWindow): void {
+    win.once('closed', () => {
+      if (tab.win === win) this.drop(tab.id);
+    });
+  }
+
+  /** Re-parent a tab's view (pop-out windows, D235); hidden until the new window reports bounds. */
+  moveToWindow(tabId: string, win: BrowserWindow): void {
+    const t = this.tabs.get(tabId);
+    if (!t || t.win === win || win.isDestroyed()) return;
+    t.view.setVisible(false);
+    if (!t.win.isDestroyed()) t.win.contentView.removeChildView(t.view);
+    win.contentView.addChildView(t.view);
+    t.win = win;
+    this.dropWithWindow(t, win);
+    this.sendState(t);
   }
 
   private wire(tab: Tab): void {
@@ -244,10 +264,10 @@ export class BrowserService {
     this.tab(tabId).view.webContents.openDevTools({ mode: 'detach' });
   }
 
-  /** Renderer CSS px within the window; null hides the view. */
-  setBounds(tabId: string, rect: BrowserBounds | null): void {
+  /** Renderer CSS px within the window; null hides the view. A window that no longer holds the tab is ignored. */
+  setBounds(tabId: string, rect: BrowserBounds | null, from?: BrowserWindow | null): void {
     const t = this.tabs.get(tabId);
-    if (!t || t.win.isDestroyed()) return;
+    if (!t || t.win.isDestroyed() || (from && from !== t.win)) return;
     if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 1 || rect.height < 1) {
       t.view.setVisible(false);
       return;
@@ -262,7 +282,10 @@ export class BrowserService {
     t.view.setVisible(true);
   }
 
-  close(tabId: string): void {
+  /** `from`: the requesting window; a close from a window the tab has moved out of is ignored. */
+  close(tabId: string, from?: BrowserWindow | null): void {
+    const t = this.tabs.get(tabId);
+    if (t && from && from !== t.win) return;
     const p = this.pending.get(tabId);
     if (p) p.closed = true;
     this.drop(tabId);

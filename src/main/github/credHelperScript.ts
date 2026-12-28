@@ -2,7 +2,9 @@
 // git's credential helper for github.com and the gh wrapper, each getting one
 // fresh repo-scoped user token per operation over `fleet/githubToken` and
 // handing it back through `fleet/githubRevoke` when the operation ends (D208,
-// D214–D217, D219).
+// D214–D217, D219). A repo no rule covers gets `{ ask: true }`: the helper
+// asks the user in the app over `fleet/githubAsk`, waits, then retries once
+// with `asked: true` (D267).
 //
 // git calls `store` after its first authenticated request succeeds, while the
 // transport (git-remote-https) is still running; revoking then would break the
@@ -13,6 +15,9 @@ import { MCP_HELPER_UNREACHABLE, renderMcpRpcJs } from '../mcpHelperRpc.js';
 
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
 export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
+export const GITHUB_ASK_METHOD = 'fleet/githubAsk';
+/** Longer than the host's 5-minute ask timeout, so the host's answer arrives first. */
+export const ASK_RPC_TIMEOUT_MS = 5 * 60_000 + 30_000;
 export const GH_CRED_UNREACHABLE = MCP_HELPER_UNREACHABLE;
 export const GH_CRED_TIMEOUT = 'claude-fleet: claude-fleet did not answer the GitHub token request within 30 s.';
 /** Longer than this, the host's 15-minute sweep has revoked it anyway. */
@@ -83,6 +88,40 @@ function repoFromGhArgs(all, env, cwdRemotes) {
 }
 `;
 
+/**
+ * The operation shown in the access popup and the level it needs: `git push`
+ * writes, `gh` subcommands that change PRs, issues and the like need
+ * write-prs, everything else reads. A heuristic: a wrong guess only changes
+ * whether the user is asked.
+ */
+export const GH_OP_RULES_JS = `const GIT_OPTS_WITH_VALUE = ['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--exec-path'];
+function gitOpFromArgv(argv) {
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (GIT_OPTS_WITH_VALUE.includes(a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    return { op: 'git ' + a, level: a === 'push' || a === 'send-pack' ? 'write' : 'read' };
+  }
+  return { op: 'git', level: 'read' };
+}
+const GH_WRITE_VERBS = new Set(['create', 'edit', 'merge', 'close', 'reopen', 'comment', 'review', 'ready', 'delete', 'lock', 'unlock', 'transfer', 'pin', 'unpin', 'develop', 'upload', 'rerun', 'cancel', 'run', 'enable', 'disable', 'set', 'remove', 'archive', 'rename', 'sync', 'add']);
+const GH_API_WRITE_FLAGS = ['-f', '-F', '--field', '--raw-field', '--input'];
+function ghOperation(all) {
+  const args = withoutTextValues(all);
+  const words = args.filter((a) => !a.startsWith('-'));
+  const op = ['gh'].concat(words.slice(0, words[0] === 'api' ? 1 : 2)).join(' ');
+  if (words[0] === 'api') {
+    for (let i = 0; i < all.length; i++) {
+      const a = all[i];
+      const m = a === '-X' || a === '--method' ? (all[i + 1] || '') : a.startsWith('--method=') ? a.slice(9) : a.startsWith('-X') && a.length > 2 ? a.slice(2) : null;
+      if (m !== null) return { op, level: m.toUpperCase() === 'GET' ? 'read' : 'write-prs' };
+    }
+    return { op, level: all.some((a) => GH_API_WRITE_FLAGS.includes(a) || GH_API_WRITE_FLAGS.some((f) => f.startsWith('--') && a.startsWith(f + '='))) ? 'write-prs' : 'read' };
+  }
+  return { op, level: GH_WRITE_VERBS.has(words[1] || '') ? (words[0] === 'release' || words[0] === 'repo' ? 'write' : 'write-prs') : 'read' };
+}
+`;
+
 export function renderGhCredScript(tcpPort: number): string {
   const rpc = renderMcpRpcJs({
     tcpPort,
@@ -95,11 +134,15 @@ export function renderGhCredScript(tcpPort: number): string {
 // claude-fleet GitHub credential helper and gh shim (see github/credHelperScript.ts). Written by claude-fleet.
 ${rpc}
 ${GH_REPO_RULES_JS}
+${GH_OP_RULES_JS}
 const { spawn, execFileSync } = require('node:child_process');
 const os = require('node:os');
 
 const TOKEN_METHOD = ${JSON.stringify(GITHUB_TOKEN_METHOD)};
 const REVOKE_METHOD = ${JSON.stringify(GITHUB_REVOKE_METHOD)};
+const ASK_METHOD = ${JSON.stringify(GITHUB_ASK_METHOD)};
+const askRpcMs = Number(process.env.CLAUDE_FLEET_GH_ASK_TIMEOUT_MS) || ${ASK_RPC_TIMEOUT_MS};
+const SESSION = process.env.CLAUDE_FLEET_BROKER_SESSION_ID || undefined;
 const REVOKE_WAIT_MAX_MS = ${REVOKE_WAIT_MAX_MS};
 const USAGE = 'claude-fleet: usage: gh-cred.cjs git-credential <get|store|erase> | gh -- <gh args>';
 const SHELLS = new Set(['sh', 'dash', 'bash']);
@@ -160,6 +203,37 @@ function gitToWatch() {
   return last;
 }
 
+/** argv of the nearest git above us (git-remote-http*'s parent for a transport), or null off Linux. */
+function gitArgv() {
+  let pid = process.ppid;
+  for (let i = 0; i < 32 && pid > 1; i++) {
+    const st = procStat(pid);
+    if (!st) return null;
+    if (st.comm === 'git') {
+      try { return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\\0').filter(Boolean); } catch { return null; }
+    }
+    pid = st.ppid;
+  }
+  return null;
+}
+
+/** A token for repo, asking the user in the app first when the host says so. Prints why not and returns null. */
+async function obtainToken(repo, need) {
+  const base = { repo, level: need.level, op: need.op, session: SESSION };
+  const first = await mcpRpc(TOKEN_METHOD, base).catch((e) => ({ error: e.message }));
+  if (first.error) { say(first.error); return null; }
+  if (!first.ask) return first.token;
+  say('claude-fleet: ' + repo + " isn't in this workspace's access. Asking you in the app… (waits up to 5 min)");
+  const answer = await mcpRpc(ASK_METHOD, base, askRpcMs).catch((e) => ({ granted: false, message: e.message }));
+  if (!answer.granted && answer.message) say(answer.message);
+  const again = await mcpRpc(TOKEN_METHOD, Object.assign({ asked: true }, base)).catch((e) => ({ error: e.message }));
+  if (again.error) {
+    if (answer.granted || !answer.message) say(again.error);
+    return null;
+  }
+  return again.token || null;
+}
+
 function deferRevoke(token) {
   const target = gitToWatch();
   if (!target) return revoke(token);
@@ -195,14 +269,11 @@ async function gitCredential(op) {
     if (process.stdout.isTTY) { say('claude-fleet: refusing to print a token to a terminal'); return 1; }
     const repo = kv.get('path') ? ownerRepo(kv.get('path')) : null;
     if (!repo) return 0;
-    try {
-      const r = await mcpRpc(TOKEN_METHOD, { repo });
-      process.stdout.write('username=x-access-token\\npassword=' + r.token + '\\n');
-      return 0;
-    } catch (e) {
-      say(e.message);
-      return 1;
-    }
+    const argv = gitArgv();
+    const token = await obtainToken(repo, argv ? gitOpFromArgv(argv) : { op: 'git', level: undefined });
+    if (!token) return 1;
+    process.stdout.write('username=x-access-token\\npassword=' + token + '\\n');
+    return 0;
   }
   const token = kv.get('password');
   if (!token || !/^gh[us]_/.test(token)) return 0;
@@ -275,12 +346,8 @@ async function gh(args) {
   if (!env.GH_TOKEN && !env.GITHUB_TOKEN) {
     const repo = repoFromGhArgs(args, process.env, cwdRemotes);
     if (repo) {
-      try {
-        token = (await mcpRpc(TOKEN_METHOD, { repo })).token;
-        env.GH_TOKEN = token;
-      } catch (e) {
-        say(e.message);
-      }
+      token = await obtainToken(repo, ghOperation(args));
+      if (token) env.GH_TOKEN = token;
     }
   }
   const code = await execInherit(real, args, env);

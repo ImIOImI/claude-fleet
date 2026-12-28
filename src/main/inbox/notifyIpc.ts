@@ -2,6 +2,7 @@
 // the window is focused, OS notification otherwise), `notifications:*` IPC,
 // the 30 s quiet/digest ticker, daily retention prune, and the input-wait hook.
 import { BrowserWindow, ipcMain, Notification } from 'electron';
+import { windowManager } from '../windows.js';
 import type {
   Downtime, NotificationRow, NotifyLevel, PauseState, RuleScopeKind, TodoPriority, TodoSource
 } from '../../preload/inboxTypes.js';
@@ -28,7 +29,7 @@ function send(channel: string, payload: unknown): void {
 }
 
 function focusMain(): BrowserWindow | null {
-  const w = BrowserWindow.getAllWindows()[0] ?? null;
+  const w = windowManager.mainWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
   if (!w) return null;
   if (w.isMinimized()) w.restore();
   w.show();

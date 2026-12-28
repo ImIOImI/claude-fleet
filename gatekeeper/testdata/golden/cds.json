@@ -1,0 +1,216 @@
+{
+  "resources": [
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "cluster_type": {
+        "name": "envoy.clusters.dynamic_forward_proxy",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+          "dns_cache_config": {
+            "dns_lookup_family": "V4_ONLY",
+            "dns_refresh_rate": "10s",
+            "host_ttl": "60s",
+            "max_hosts": 256,
+            "name": "dfp_01KWABC_containers",
+            "typed_dns_resolver_config": {
+              "name": "envoy.network.dns_resolver.cares",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                "dns_resolver_options": {
+                  "no_default_search_domain": true
+                },
+                "resolvers": [
+                  {
+                    "socket_address": {
+                      "address": "127.53.0.2",
+                      "port_value": 5353
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "connect_timeout": "10s",
+      "lb_policy": "CLUSTER_PROVIDED",
+      "name": "dfp_01KWABC_containers"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "cluster_type": {
+        "name": "envoy.clusters.dynamic_forward_proxy",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+          "dns_cache_config": {
+            "dns_lookup_family": "V4_ONLY",
+            "dns_refresh_rate": "10s",
+            "host_ttl": "60s",
+            "max_hosts": 256,
+            "name": "dfp_01KWABC_workspace",
+            "typed_dns_resolver_config": {
+              "name": "envoy.network.dns_resolver.cares",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                "dns_resolver_options": {
+                  "no_default_search_domain": true
+                },
+                "resolvers": [
+                  {
+                    "socket_address": {
+                      "address": "127.53.0.1",
+                      "port_value": 5353
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "connect_timeout": "10s",
+      "lb_policy": "CLUSTER_PROVIDED",
+      "name": "dfp_01KWABC_workspace"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "cluster_type": {
+        "name": "envoy.clusters.dynamic_forward_proxy",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+          "dns_cache_config": {
+            "dns_lookup_family": "V4_ONLY",
+            "dns_refresh_rate": "10s",
+            "host_ttl": "60s",
+            "max_hosts": 256,
+            "name": "dfp_01KWDEF_workspace",
+            "typed_dns_resolver_config": {
+              "name": "envoy.network.dns_resolver.cares",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                "dns_resolver_options": {
+                  "no_default_search_domain": true
+                },
+                "resolvers": [
+                  {
+                    "socket_address": {
+                      "address": "127.53.0.3",
+                      "port_value": 5353
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "connect_timeout": "10s",
+      "lb_policy": "CLUSTER_PROVIDED",
+      "name": "dfp_01KWDEF_workspace"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "svc_01KWABC_3000",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "172.29.4.5",
+                      "port_value": 3000
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "svc_01KWABC_3000",
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "svc_01KWABC_80",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "172.29.4.6",
+                      "port_value": 80
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "svc_01KWABC_80",
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "t_172.29.3.3_7070",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "172.29.3.3",
+                      "port_value": 7070
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "t_172.29.3.3_7070",
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "t_host.docker.internal_7071",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "host.docker.internal",
+                      "port_value": 7071
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "t_host.docker.internal_7071",
+      "type": "STRICT_DNS"
+    }
+  ]
+}

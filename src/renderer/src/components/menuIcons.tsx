@@ -83,3 +83,18 @@ export function IconChapters(): JSX.Element {
     </svg>
   );
 }
+export function IconNewWindow(): JSX.Element {
+  return (
+    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+      <rect x="1.5" y="3.5" width="6.5" height="6.5" rx="0.8" />
+      <path d="M4 3.5 V2.3 a0.8 0.8 0 0 1 0.8 -0.8 H9.7 a0.8 0.8 0 0 1 0.8 0.8 V7.2 a0.8 0.8 0 0 1 -0.8 0.8 H8" />
+    </svg>
+  );
+}
+export function IconBackToMain(): JSX.Element {
+  return (
+    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <path d="M3 3 L9 9 M9 4.5 V9 H4.5" />
+    </svg>
+  );
+}

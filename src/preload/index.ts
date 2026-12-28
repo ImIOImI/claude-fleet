@@ -11,11 +11,37 @@ export type {
   Automation, AutomationDef, ParamDef, ParamType, ParamValue, RunRow, RunStatus, StepRunRow, TriggerDef, StepDef,
   Proposal, ProposalItem, ProposalKind, ProposalStatus, ItemDecision, LoadoutAutomationPreview, ScriptStepDef, PromptStepDef, HostShell, ScriptShell
 } from './inboxTypes';
+import type { ScreenPoint, TabRef, WindowRect, WindowsState } from './windowTypes';
+export type { PopoutWindowInfo, ScreenPoint, TabRef, WindowRect, WindowsState } from './windowTypes';
 import type { AccountStatus, IdentityChange, SignInStart, SignInPoll } from './identityTypes';
 import type { GithubClientIdSetting } from './githubClientId';
-import type { GithubAccess, GithubChange, GithubClientSecretStatus, GithubReadiness, GithubWorkspaceAccessView } from './githubTokenTypes';
+import type {
+  GithubAccess,
+  GithubAccessAnswer,
+  GithubAccessRequestView,
+  GithubChange,
+  GithubClientSecretStatus,
+  GithubReadiness,
+  GithubRuleCoverage,
+  GithubWorkspaceAccessView
+} from './githubTokenTypes';
 import type { WorkspaceNetwork } from './networkPolicy';
-export type { GithubAccess, GithubAccessLevel, GithubChange, GithubClientSecretStatus, GithubReadiness, GithubReadinessReason, GithubWorkspaceAccessView } from './githubTokenTypes';
+export type {
+  GithubAccess,
+  GithubAccessAnswer,
+  GithubAccessLevel,
+  GithubAccessRequestView,
+  GithubChange,
+  GithubClientSecretStatus,
+  GithubGrantDuration,
+  GithubReadiness,
+  GithubReadinessReason,
+  GithubRequestPolicy,
+  GithubRule,
+  GithubRuleCoverage,
+  GithubWorkspaceAccessView,
+  RepoVisibility
+} from './githubTokenTypes';
 import type { AwsChange, AwsRoleUsageView, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus, AwsWorkspaceRoleView } from './awsTypes';
 export type { AwsChange, AwsRoleUsageView, AwsRoleView, AwsSettingsView, AwsSignInPoll, AwsSignInSettings, AwsSignInStart, AwsStatus, AwsWorkspaceRoleView } from './awsTypes';
 export type { GithubClientIdSetting, GithubClientIdSource } from './githubClientId';
@@ -559,6 +585,12 @@ const api = {
       ipcRenderer.invoke('sessions:read', workspaceId),
     write: (workspaceId: string, inventory: SessionInventory): Promise<void> =>
       ipcRenderer.invoke('sessions:write', workspaceId, inventory),
+    /** Another window wrote a workspace's inventory (pop-out windows share it). */
+    onChanged: (cb: (workspaceId: string, inventory: SessionInventory) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, workspaceId: string, inventory: SessionInventory): void => cb(workspaceId, inventory);
+      ipcRenderer.on('sessions:changed', handler);
+      return () => ipcRenderer.removeListener('sessions:changed', handler);
+    },
     /** A new shell tab id for a container workspace; rejects for other kinds or a runner image without shell support. */
     createShell: (workspaceId: string): Promise<{ id: string }> =>
       ipcRenderer.invoke('sessions:createShell', workspaceId),
@@ -906,12 +938,28 @@ const api = {
     }
   },
   github: {
-    /** A container workspace's GitHub access; null clears it. Takes effect for the container after a recreate. */
-    setWorkspaceAccess: (workspaceId: string, access: GithubAccess | null): Promise<void> =>
-      ipcRenderer.invoke('github:setWorkspaceAccess', workspaceId, access),
-    /** The rail's view; null when the workspace has no GitHub access. */
+    /**
+     * A container workspace's permanent rules and request policy; null clears them. Temporary rows are kept. Applies at once.
+     * `opened`: what the edit form loaded, so rules approved while it was open survive the save.
+     */
+    setWorkspaceAccess: (workspaceId: string, access: GithubAccess | null, opened?: GithubAccess | null): Promise<void> =>
+      ipcRenderer.invoke('github:setWorkspaceAccess', workspaceId, access, opened),
+    /** Live rules, policy and token counts; null when the workspace isn't a container. */
     workspaceAccess: (workspaceId: string): Promise<GithubWorkspaceAccessView | null> =>
       ipcRenderer.invoke('github:workspaceAccess', workspaceId),
+    /** Agent access requests waiting for an answer. */
+    accessRequests: (): Promise<GithubAccessRequestView[]> => ipcRenderer.invoke('github:accessRequests'),
+    answerAccessRequest: (requestId: string, answer: GithubAccessAnswer): Promise<void> =>
+      ipcRenderer.invoke('github:answerAccessRequest', requestId, answer),
+    /** Removes a temporary row now and revokes its tokens. */
+    revokeGrant: (workspaceId: string, grantId: string): Promise<void> => ipcRenderer.invoke('github:revokeGrant', workspaceId, grantId),
+    /** The repositories the signed-in user can see that match `pattern`; names and visibility only. */
+    ruleCoverage: (pattern: string): Promise<GithubRuleCoverage> => ipcRenderer.invoke('github:ruleCoverage', pattern),
+    onAccessRequests: (cb: (pending: GithubAccessRequestView[]) => void): (() => void) => {
+      const h = (_e: unknown, l: GithubAccessRequestView[]): void => cb(l);
+      ipcRenderer.on('github:accessRequests', h);
+      return () => ipcRenderer.removeListener('github:accessRequests', h);
+    },
     /** Whether workspaces can get tokens now, and as which GitHub user. */
     readiness: (): Promise<GithubReadiness> => ipcRenderer.invoke('github:readiness'),
     /** Whether a client secret is saved; never the secret. */
@@ -1294,6 +1342,25 @@ const api = {
       ): void => cb(payload.statuses);
       ipcRenderer.on(channel, handler);
       return () => ipcRenderer.removeListener(channel, handler);
+    }
+  },
+  /** Pop-out windows (D234, D235): main owns which window shows each tab. */
+  windows: {
+    /** No `at`: open the tab in a new window. With `at` (a drag release): main hit-tests every window's tab strip. */
+    popOut: (tab: TabRef, at?: ScreenPoint): Promise<void> => ipcRenderer.invoke('windows:popOut', tab, at),
+    returnTab: (tab: TabRef): Promise<void> => ipcRenderer.invoke('windows:returnTab', tab),
+    /** `windowId`: a popout of the same workspace, its own included, or the main window. */
+    moveTab: (tab: TabRef, windowId: number): Promise<void> => ipcRenderer.invoke('windows:moveTab', tab, windowId),
+    focus: (windowId: number): Promise<void> => ipcRenderer.invoke('windows:focus', windowId),
+    list: (): Promise<WindowsState> => ipcRenderer.invoke('windows:list'),
+    /** Synchronous placement snapshot for a renderer's first render. */
+    initial: (): WindowsState => ipcRenderer.sendSync('windows:initial'),
+    /** Fire-and-forget: this window's tab-strip rect in CSS px, for drop hit-testing; null when none is showing. */
+    reportStrip: (rect: WindowRect | null): void => ipcRenderer.send('windows:reportStrip', rect),
+    onChanged: (cb: (state: WindowsState) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, state: WindowsState): void => cb(state);
+      ipcRenderer.on('windows:changed', handler);
+      return () => ipcRenderer.removeListener('windows:changed', handler);
     }
   },
   tabs: {

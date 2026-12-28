@@ -12,14 +12,14 @@ const row = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('createGithubEnvProbe', () => {
-  it('flags access without the wiring, and wiring without access', async () => {
-    const probe = createGithubEnvProbe(async (c) => c === 'c2');
-    const out = await probe([row(), row({ id: 'w2', containerId: 'c2', githubAccess: undefined })]);
-    expect(out.map((w) => w.githubEnvMissing)).toEqual([true, true]);
+  it('flags every container without the wiring, with or without access', async () => {
+    const probe = createGithubEnvProbe(async (c) => c === 'c3');
+    const out = await probe([row(), row({ id: 'w2', containerId: 'c2', githubAccess: undefined }), row({ id: 'w3', containerId: 'c3', githubAccess: undefined })]);
+    expect(out.map((w) => w.githubEnvMissing)).toEqual([true, true, false]);
   });
 
-  it('is false when they match, for other kinds and deleted rows', async () => {
-    const hasEnv = vi.fn(async (c: string, key: string) => key === 'CLAUDE_FLEET_GH_CRED' && c === 'c1');
+  it('is false for wired containers, other kinds and deleted rows', async () => {
+    const hasEnv = vi.fn(async (c: string, key: string) => key === 'CLAUDE_FLEET_GH_CRED' && (c === 'c1' || c === 'c2'));
     const probe = createGithubEnvProbe(hasEnv);
     const out = await probe([
       row(),

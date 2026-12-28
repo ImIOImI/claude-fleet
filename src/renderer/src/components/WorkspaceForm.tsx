@@ -12,8 +12,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AwsRolesPicker } from './AwsRolesPicker';
 import { formAwsRoles } from '../awsWorkspaceView';
 import { GithubAccessField } from './GithubAccessField';
-import { DEFAULT_LEVEL, accessFrom, formGithubAccess } from '../githubAccessView';
-import type { GithubAccess, GithubAccessLevel } from '../../../preload';
+import { accessFrom, formGithubAccess, rulesError } from '../githubAccessView';
+import type { GithubAccess, GithubRequestPolicy, GithubRule } from '../../../preload';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
 import type {
   AuthMode,
@@ -103,6 +103,8 @@ export interface WorkspaceFormSubmit {
   awsRoles?: string[];
   /** Container kind only: undefined leaves it as is, null clears. Saved via github:setWorkspaceAccess. */
   githubAccess?: GithubAccess | null;
+  /** Edit forms only: the permanent rules and policy the form loaded, so main keeps rules approved while it was open. */
+  githubAccessOpened?: GithubAccess | null;
   /** Container kind only: Docker API proxy access; undefined ⇒ off. */
   docker?: { enabled: boolean };
   /** Durable-transcript-mirror defaults for this workspace. */
@@ -247,8 +249,8 @@ export function WorkspaceForm({
   const [awsRoles, setAwsRoles] = useState<string[]>(awsRolesOpened);
   const awsRef = useRef<HTMLDivElement>(null);
   const [githubOpened] = useState<GithubAccess | null>(() => initial?.githubAccess ?? null);
-  const [githubRepos, setGithubRepos] = useState<string[]>(() => githubOpened?.repositories ?? []);
-  const [githubLevel, setGithubLevel] = useState<GithubAccessLevel>(() => githubOpened?.level ?? DEFAULT_LEVEL);
+  const [githubRules, setGithubRules] = useState<GithubRule[]>(() => githubOpened?.rules ?? []);
+  const [githubPolicy, setGithubPolicy] = useState<GithubRequestPolicy>(() => githubOpened?.requests ?? 'ask');
   const githubRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
@@ -492,6 +494,11 @@ export function WorkspaceForm({
       setError(cap.error);
       return null;
     }
+    const ghError = kind === 'container' && !isRemote ? rulesError(githubRules) : null;
+    if (ghError) {
+      setError(ghError);
+      return null;
+    }
 
     return {
       id: initial?.id,
@@ -527,7 +534,9 @@ export function WorkspaceForm({
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
       docker: kind === 'container' && !isRemote && dockerEnabled ? { enabled: true } : undefined,
       awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
-      githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRepos, githubLevel)) : undefined,
+      githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRules, githubPolicy)) : undefined,
+      githubAccessOpened:
+        kind === 'container' && !isRemote && mode === 'edit' ? accessFrom(githubOpened?.rules ?? [], githubOpened?.requests ?? 'ask') : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,
@@ -568,7 +577,7 @@ export function WorkspaceForm({
     setError(null);
     try {
       // A clone is a create: it carries the full role list and GitHub access, changed or not.
-      await onClone(kind === 'container' && !isRemote ? { ...payload, awsRoles, githubAccess: accessFrom(githubRepos, githubLevel) } : payload);
+      await onClone(kind === 'container' && !isRemote ? { ...payload, awsRoles, githubAccess: accessFrom(githubRules, githubPolicy) } : payload);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -1116,11 +1125,12 @@ export function WorkspaceForm({
       {kind === 'container' && !isRemote && (
         <div ref={githubRef}>
           <GithubAccessField
-            repositories={githubRepos}
-            level={githubLevel}
-            onChange={(repos, level) => {
-              setGithubRepos(repos);
-              setGithubLevel(level);
+            workspaceId={mode === 'edit' ? (initial?.id ?? null) : null}
+            rules={githubRules}
+            requests={githubPolicy}
+            onChange={(rules, requests) => {
+              setGithubRules(rules);
+              setGithubPolicy(requests);
             }}
             disabled={busy}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('account') : undefined}
@@ -1582,7 +1592,7 @@ export function WorkspaceForm({
         <button
           className="btn primary"
           onClick={submit}
-          disabled={busy || (kind === 'container' && dockerUp === false)}
+          disabled={busy || (kind === 'container' && (dockerUp === false || (!isRemote && !!rulesError(githubRules))))}
           title={kind === 'container' && dockerUp === false ? 'Docker daemon unreachable' : undefined}
         >
           {busy ? 'Working…' : primaryLabel}

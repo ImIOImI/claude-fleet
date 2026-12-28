@@ -1,5 +1,6 @@
-// Container env for per-operation GitHub tokens (D215/D216): the gh shim first
-// on PATH, git's credential helper for github.com via GIT_CONFIG_*, and no PAT.
+// Container env for per-operation GitHub tokens (D215/D216, D263): every
+// container gets the gh shim first on PATH and git's credential helper for
+// github.com via GIT_CONFIG_*; PATs are stripped once a GitHub App sign-in is set up.
 // Docker's create Env replaces the image's PATH, so the base PATH comes from the
 // workspace env, else the image config, else Debian's default.
 
@@ -8,7 +9,7 @@ import { join } from 'node:path';
 export const CONTAINER_GH_CRED_HELPER = '/fleet/mcp/gh-cred.cjs';
 export const CONTAINER_GH_SHIM_DIR = '/fleet/mcp/bin';
 
-/** Host dir holding the gh shim, shared by every container with GitHub access. */
+/** Host dir holding the gh shim, shared by every container. */
 export function githubShimDir(userDataDir: string): string {
   return join(userDataDir, 'github-bin');
 }
@@ -36,11 +37,10 @@ export function pathFromImageEnv(env: readonly string[] | null | undefined): str
   return e ? e.slice('PATH='.length) : null;
 }
 
-/** `env` with the GitHub wiring applied; a copy, unchanged when the workspace has no GitHub access. */
-export function applyGithubEnv(env: Record<string, string>, o: { access: boolean; imagePath: string | null }): Record<string, string> {
+/** `env` with the GitHub wiring applied, as a copy. `stripPat`: the desktop's client ID is a GitHub App's (D225). */
+export function applyGithubEnv(env: Record<string, string>, o: { stripPat: boolean; imagePath: string | null }): Record<string, string> {
   const out = { ...env };
-  if (!o.access) return out;
-  for (const k of STRIPPED_GITHUB_ENV) delete out[k];
+  if (o.stripPat) for (const k of STRIPPED_GITHUB_ENV) delete out[k];
   const base = (out.PATH ?? o.imagePath ?? DEFAULT_CONTAINER_PATH).split(':').filter((d) => d && d !== CONTAINER_GH_SHIM_DIR);
   out.PATH = [CONTAINER_GH_SHIM_DIR, ...base].join(':');
   // Appended after the workspace's own GIT_CONFIG_* entries; a malformed count would make every git command fail, so it restarts at 0.

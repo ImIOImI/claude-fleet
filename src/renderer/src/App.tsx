@@ -29,6 +29,7 @@ import {
 import { contextBarSummary } from './contextBarSource';
 import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, credsRecreateCopy, undismissEnv } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
+import { GithubAccessRequestModal } from './components/GithubAccessRequestModal';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
 import {
@@ -63,11 +64,13 @@ import { InboxChip } from './components/InboxChip';
 import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
-import type { AwsStatus } from '../../preload';
+import type { AwsStatus, GithubAccess, GithubAccessRequestView } from '../../preload';
 import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
 import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
+import { windowOfTabs, type WindowsState } from '../../preload/windowTypes';
+import { initialWindowsState, poppedOutCounts } from './popoutWindows';
 
 /** Outcome of the stale-env start prompt; 'cancelled' = superseded by a newer prompt. */
 type StartOutcome = 'start' | 'recreated' | 'cancelled' | 'failed';
@@ -188,8 +191,8 @@ export interface WorkspaceSummary {
   docker?: { enabled: boolean };
   /** kind 'container' only: AWS catalog profile names; index 0 is the default. */
   awsRoles?: string[];
-  /** kind 'container' only: repositories and level for per-operation GitHub App tokens. */
-  githubAccess?: { repositories: string[]; level: 'read' | 'write' | 'write-prs' };
+  /** kind 'container' only: GitHub access rules and the request policy. */
+  githubAccess?: GithubAccess;
   /** Local and container only: remote workspaces this one publishes to (main sets `since`). */
   publish?: WorkspacePublish;
   mirror: WorkspaceMirror;
@@ -273,6 +276,19 @@ export function App() {
   const [vaultAvailable, setVaultAvailable] = useState<boolean | null>(null);
   const [mockMode, setMockMode] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [githubRequests, setGithubRequests] = useState<GithubAccessRequestView[]>([]);
+  useEffect(() => {
+    let live = true;
+    window.api.github.accessRequests().then(
+      (l) => live && setGithubRequests(l),
+      () => undefined
+    );
+    const off = window.api.github.onAccessRequests(setGithubRequests);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
   // Latest workspace list, readable from stable callbacks without re-binding.
   const workspacesRef = useRef<WorkspaceSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -490,6 +506,31 @@ export function App() {
   const [openSessions, setOpenSessions] = useState<Map<string, OpenTabRef>>(new Map());
   const openSessionsRef = useRef(openSessions);
   useEffect(() => { openSessionsRef.current = openSessions; }, [openSessions]);
+  // Pop-out windows (D235): known before the first render, so no pane mounts a tab another window holds.
+  const [windowsState, setWindowsState] = useState<WindowsState | null>(() => initialWindowsState());
+  const windowsStateRef = useRef(windowsState);
+  windowsStateRef.current = windowsState;
+  useEffect(() => {
+    if (!window.api?.windows) return;
+    let live = true;
+    void window.api.windows.list().then((s) => live && setWindowsState(s), () => undefined);
+    const off = window.api.windows.onChanged(setWindowsState);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  const inWindowCounts = useMemo(() => poppedOutCounts(windowsState), [windowsState]);
+  const tabWindows = useMemo(() => windowOfTabs(windowsState), [windowsState]);
+  /** Claude session ids whose open tab is in a pop-out window → that window. */
+  const sessionWindows = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const [claudeId, ref] of openSessions) {
+      const id = tabWindows.get(ref.brokerSessionId);
+      if (id !== undefined) out.set(claudeId, id);
+    }
+    return out;
+  }, [openSessions, tabWindows]);
   const [busySessionIds, setBusySessionIds] = useState<Set<string>>(new Set());
   // Session summary drawer (#647). `drawerView` is what it shows now, which can
   // differ from the request after navigating from search into a session.
@@ -655,6 +696,11 @@ export function App() {
         // Already open as a live tab somewhere? Jump to it instead of
         // spawning a duplicate `claude --resume` tab.
         const openTab = openSessionsRef.current.get(item.id);
+        const popped = openTab ? windowOfTabs(windowsStateRef.current).get(openTab.brokerSessionId) : undefined;
+        if (popped !== undefined) {
+          await window.api.windows.focus(popped);
+          return;
+        }
         if (openTab) {
           setSelectedId(openTab.workspaceId);
           setActivateRequest({ ...openTab, token: ++activateTokenRef.current });
@@ -1334,7 +1380,7 @@ export function App() {
   /** workspace:writeManifest ignores githubAccess; github:setWorkspaceAccess owns it. */
   const applyGithubAccess = async (id: string, submit: WorkspaceFormSubmit, before: WorkspaceSummary['githubAccess']): Promise<void> => {
     if (submit.kind !== 'container' || submit.githubAccess === undefined || sameAccess(before, submit.githubAccess)) return;
-    await window.api.github.setWorkspaceAccess(id, submit.githubAccess);
+    await window.api.github.setWorkspaceAccess(id, submit.githubAccess, submit.githubAccessOpened);
   };
 
   /** Applies the form's vault edits against the minted id, then calls `workspace:create`. */
@@ -1752,6 +1798,7 @@ export function App() {
         workspaces={roleWsId ? workspaces.filter((w) => w.id !== roleWsId) : workspaces}
         summaries={summaries}
         busyByWorkspace={effectiveBusyByWorkspace}
+        inWindowCounts={inWindowCounts}
         selectedId={inboxOpen ? null : selectedId}
         backendReady={backendReady}
         mockMode={mockMode}
@@ -1817,6 +1864,7 @@ export function App() {
           busySessionIds={effectiveBusySessionIds}
           waitingSessionIds={waitingSessionIds}
           openSessions={openSessions}
+          sessionWindows={sessionWindows}
           currentSessionId={currentSessionId}
           collapsed={leftCollapsed}
           onToggleCollapse={toggleLeftCollapsed}
@@ -1990,6 +2038,8 @@ export function App() {
                   onRefreshUnresolved={handleRefreshUnresolved}
                   waitingSessionIds={waitingSessionIds}
                   busySessionIds={effectiveBusySessionIds}
+                  windows={windowsState}
+                  onWindowError={(m) => pushToast(m, 'Window', 10_000, 'error')}
                 />
               ))}
           </div>
@@ -2159,6 +2209,7 @@ export function App() {
           }}
         />
       )}
+      {githubRequests.length > 0 && <GithubAccessRequestModal request={githubRequests[0]} more={githubRequests.length - 1} />}
       {dragging && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-overlay-card">

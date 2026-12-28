@@ -74,6 +74,7 @@ on:
       - 'src/main/remoteUrl.ts'
       - 'src/main/embedderClient.ts'
       - 'embedder/**'
+      - 'gatekeeper/**'
       - 'src/main/transcriptIndexCore.ts'
       - 'src/main/chapters.ts'
       - 'src/main/publish/protocol.ts'
@@ -188,3 +189,25 @@ jobs:
 
       - name: Two-pod split test
         run: bash docker/host/split.test.sh claude-fleet/runner-host:test
+
+  gateway:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build gateway (amd64)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/gateway/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: claude-fleet/gateway:test
+          cache-from: type=gha,scope=gateway-amd64
+
+      - name: Smoke gateway image
+        run: bash docker/gateway/smoke.test.sh claude-fleet/gateway:test

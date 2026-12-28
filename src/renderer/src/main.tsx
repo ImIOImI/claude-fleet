@@ -1,5 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { PopoutApp } from './PopoutApp';
+import { popoutWorkspaceFromSearch } from '../../preload/windowTypes';
 import './styles.css';
 
 // Forward renderer-side crashes into <userData>/error.log via the main
@@ -52,4 +54,5 @@ const root = document.getElementById('root');
 // the xterm instance out of the React effect into a ref so it
 // survives the synthetic teardown — non-trivial and not worth it
 // today.
-if (root) createRoot(root).render(<App />);
+const popout = popoutWorkspaceFromSearch(window.location.search);
+if (root) createRoot(root).render(popout ? <PopoutApp workspaceId={popout} /> : <App />);

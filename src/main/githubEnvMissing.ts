@@ -1,6 +1,6 @@
-// `githubEnvMissing` on workspace:list rows: a container whose GitHub token
-// wiring (set at create) doesn't match the manifest's githubAccess, so a
-// recreate applies it. One inspect per container id, cached for its life.
+// `githubEnvMissing` on workspace:list rows: a container created without the
+// GitHub token wiring (every container gets it at create since D263), so one
+// recreate adds it. One inspect per container id, cached for its life.
 
 import { GH_CRED_ENV_MARKER } from './github/containerEnv.js';
 
@@ -8,7 +8,6 @@ type Candidate = {
   kind?: 'container' | 'local' | 'remote';
   state: 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
   containerId?: string;
-  githubAccess?: { repositories: string[] };
 };
 
 /** `hasEnv`: whether the container's env sets the key; null when it can't be inspected. */
@@ -32,7 +31,7 @@ export function createGithubEnvProbe(hasEnv: (containerId: string, key: string) 
           known.set(id, r);
           has = r;
         }
-        return { ...w, githubEnvMissing: has !== (w.githubAccess?.repositories.length ?? 0) > 0 };
+        return { ...w, githubEnvMissing: !has };
       })
     );
   };

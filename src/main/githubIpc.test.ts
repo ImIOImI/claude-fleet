@@ -6,7 +6,14 @@ const SECRET = '0123456789abcdef0123456789abcdef01234567';
 
 function rig(account?: GithubAccountIpcApi) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const access: GithubAccessIpcApi = { setWorkspaceAccess: vi.fn(async () => undefined), workspaceAccess: vi.fn(async () => null) };
+  const access: GithubAccessIpcApi = {
+    setWorkspaceAccess: vi.fn(async () => undefined),
+    workspaceAccess: vi.fn(async () => null),
+    accessRequests: vi.fn(() => []),
+    answerAccessRequest: vi.fn(async () => undefined),
+    revokeGrant: vi.fn(async () => undefined),
+    ruleCoverage: vi.fn(async () => ({ ok: true as const, repos: [], truncated: false, checkedAt: 0 }))
+  };
   const acct: GithubAccountIpcApi = account ?? {
     readiness: vi.fn(async () => ({ ok: true, reason: 'ready' as const, login: 'octocat', message: null })),
     clientSecretStatus: vi.fn(async () => ({ saved: false, forCurrentClientId: false })),
@@ -27,18 +34,39 @@ describe('registerGithubIpc', () => {
 
   it('validates the workspace id and the access before the service sees them', async () => {
     const r = rig();
-    await r.call('github:setWorkspaceAccess', 'ws1', { repositories: ['Acme/API', 'acme/api'], level: 'write' });
-    expect(r.access.setWorkspaceAccess).toHaveBeenCalledWith('ws1', { repositories: ['acme/api'], level: 'write' });
+    const rule = (pattern: string, o: Record<string, unknown> = {}) => ({ pattern, public: true, private: true, level: 'write', expiresAt: null, ...o });
+    await r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('Acme/*'), rule('acme/api', { private: false })] });
+    expect(r.access.setWorkspaceAccess).toHaveBeenCalledWith('ws1', { rules: [rule('acme/*'), rule('acme/api', { private: false })] }, undefined);
     await r.call('github:setWorkspaceAccess', 'ws1', null);
-    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', null);
+    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', null, undefined);
     await expect(r.call('github:setWorkspaceAccess', 'identity:github-client', null)).rejects.toThrow(/workspace id/);
-    await expect(r.call('github:setWorkspaceAccess', 'ws1', { repositories: ['acme/*'], level: 'write' })).rejects.toThrow(/Wildcards/);
-    await expect(r.call('github:setWorkspaceAccess', 'ws1', { repositories: [], level: 'write' })).rejects.toThrow(/1 to 100/);
-    await expect(r.call('github:setWorkspaceAccess', 'ws1', { repositories: ['acme/api'], level: 'admin' })).rejects.toThrow(/level/);
-    await expect(r.call('github:setWorkspaceAccess', 'ws1', { repositories: ['acme'], level: 'read' })).rejects.toThrow(/owner\/repo/);
-    await expect(r.call('github:setWorkspaceAccess', 'ws1', { repositories: Array.from({ length: 101 }, (_, i) => `a/r${i}`), level: 'read' })).rejects.toThrow(/1 to 100/);
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('a*/x')] })).rejects.toThrow(/owner\/\*/);
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('o/*', { public: false, private: false })] })).rejects.toThrow('Turn on Public or Private for o/*');
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [] })).rejects.toThrow(/Add a rule/);
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('acme/api', { level: 'admin' })] })).rejects.toThrow(/level/);
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', { rules: Array.from({ length: 101 }, (_, i) => rule(`a/r${i}`)) })).rejects.toThrow(/At most 100/);
     expect(r.access.setWorkspaceAccess).toHaveBeenCalledTimes(2);
+    await r.call('github:setWorkspaceAccess', 'ws1', { rules: [rule('acme/new')] }, { rules: [rule('Acme/API')] });
+    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', { rules: [rule('acme/new')] }, { rules: [rule('acme/api')] });
+    await r.call('github:setWorkspaceAccess', 'ws1', null, null);
+    expect(r.access.setWorkspaceAccess).toHaveBeenLastCalledWith('ws1', null, null);
+    await expect(r.call('github:setWorkspaceAccess', 'ws1', null, { rules: [rule('a*/x')] })).rejects.toThrow(/owner\/\*/);
+    expect(r.access.setWorkspaceAccess).toHaveBeenCalledTimes(4);
     await expect(r.call('github:workspaceAccess', '')).rejects.toThrow(/workspace id/);
+  });
+
+  it('validates request ids, grant ids and coverage patterns', async () => {
+    const r = rig();
+    await r.call('github:answerAccessRequest', 'req-1', { allow: false });
+    expect(r.access.answerAccessRequest).toHaveBeenCalledWith('req-1', { allow: false });
+    await expect(r.call('github:answerAccessRequest', 'bad id!', { allow: false })).rejects.toThrow(/request id/);
+    await r.call('github:revokeGrant', 'ws1', 'g-1');
+    expect(r.access.revokeGrant).toHaveBeenCalledWith('ws1', 'g-1');
+    await expect(r.call('github:revokeGrant', 'identity:github-client', 'g-1')).rejects.toThrow(/workspace id/);
+    await expect(r.call('github:revokeGrant', 'ws1', '../x')).rejects.toThrow(/grant id/);
+    await r.call('github:ruleCoverage', 'ImIOImI/*');
+    expect(r.access.ruleCoverage).toHaveBeenCalledWith('imioimi/*');
+    await expect(r.call('github:ruleCoverage', '*/x')).rejects.toThrow(/pattern/);
   });
 
   it('never returns the client secret from any channel', async () => {

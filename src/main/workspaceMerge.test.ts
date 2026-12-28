@@ -134,7 +134,7 @@ describe('mergeWorkspaces', () => {
   });
 
   it('manifest-only githubAccess overlay: a live container keeps its GitHub access', async () => {
-    const githubAccess = { repositories: ['o/a'], level: 'write' as const };
+    const githubAccess = { rules: [{ pattern: 'o/a', public: true, private: true, level: 'write' as const, expiresAt: null }] };
     const out = await mergeWorkspaces({
       dockerResult: up([live('a', 'container', 'running')]),
       localLive: [],

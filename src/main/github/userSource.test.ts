@@ -82,3 +82,17 @@ describe('createUserSource minter', () => {
     ]);
   });
 });
+
+describe('createUserSource.withBaseToken', () => {
+  it('hands the base token and login to the reader only, and returns its result', async () => {
+    const r = rig();
+    await expect(r.src.withBaseToken(async (t, login) => `${t.length}:${login}`)).resolves.toBe('8:octocat');
+  });
+
+  it('throws the readiness message when signed out, without calling the reader', async () => {
+    const r = rig({ state: 'signed-out' });
+    const fn = vi.fn();
+    await expect(r.src.withBaseToken(fn)).rejects.toThrow(READINESS_MESSAGES['signed-out']);
+    expect(fn).not.toHaveBeenCalled();
+  });
+});

@@ -83,6 +83,9 @@ describe('createTokenJournal', () => {
     const v = fakeVault();
     await v.vault.setSecret(GITHUB_OUTSTANDING_SCOPE, GITHUB_OUTSTANDING_KEY, JSON.stringify({ k1: entry(1), bad: { token: 3 }, worse: null }));
     expect(await createTokenJournal(v.vault).list()).toEqual([['k1', entry(1)]]);
+    const ci = { ...entry(2), level: 'write-ci' as const };
+    await v.vault.setSecret(GITHUB_OUTSTANDING_SCOPE, GITHUB_OUTSTANDING_KEY, JSON.stringify({ k2: ci, k3: { ...entry(3), level: 'admin' } }));
+    expect(await createTokenJournal(v.vault).list()).toEqual([['k2', ci]]);
     await v.vault.setSecret(GITHUB_OUTSTANDING_SCOPE, GITHUB_OUTSTANDING_KEY, 'not json');
     expect(await createTokenJournal(v.vault).list()).toEqual([]);
   });

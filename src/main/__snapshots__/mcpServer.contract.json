@@ -260,7 +260,7 @@
       },
       {
         "name": "list_tabs",
-        "description": "Open terminal tabs per workspace, as the user sees them in the side rail's Open group: { workspaceId, workspaceName, selected, tabs: [{ position, tabId, claudeSessionId, title, tabName, status (waiting|busy|idle), active, current, lastActiveAt, lastActiveAt_iso }] } in tab-strip order. Your own workspace plus any you hold read on; optional workspace_id narrows to one. When telling the user about a tab, call it by `title` (add \"tab <position>\" only if titles collide), never by id unless asked. Your own tab is the one whose tabId equals $CLAUDE_FLEET_BROKER_SESSION_ID.",
+        "description": "Open terminal tabs per workspace, as the user sees them in the side rail's Open group: { workspaceId, workspaceName, selected, tabs: [{ position, tabId, claudeSessionId, title, tabName, status (waiting|busy|idle), active, current, inWindow, lastActiveAt, lastActiveAt_iso }] } in tab-strip order; inWindow is true for a tab popped out into its own window. Your own workspace plus any you hold read on; optional workspace_id narrows to one. When telling the user about a tab, call it by `title` (add \"tab <position>\" only if titles collide), never by id unless asked. Your own tab is the one whose tabId equals $CLAUDE_FLEET_BROKER_SESSION_ID.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -268,6 +268,33 @@
               "type": "string"
             }
           }
+        }
+      },
+      {
+        "name": "request_github_access",
+        "description": "Ask the user for GitHub access to a repository THIS container workspace's rules don't cover, before git or gh needs it. Raises a popup in the app and blocks until the user answers (up to 5 min). Args: repo (required, owner/repo), level (read | write | write-prs | write-ci; default read; write-ci adds Actions and workflow-file write, ask only when you must change .github/workflows or rerun/dispatch workflows), reason (≤300 chars, shown to the user). Returns { granted, expiresAt? } (expiresAt ISO; absent when permanent) or { granted: false, message }. Covered repos return granted at once. git and gh ask by themselves too; use this to ask ahead of time.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repo": {
+              "type": "string"
+            },
+            "level": {
+              "type": "string",
+              "enum": [
+                "read",
+                "write",
+                "write-prs",
+                "write-ci"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "repo"
+          ]
         }
       },
       {

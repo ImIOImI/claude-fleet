@@ -116,6 +116,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
         'list_errors',
         'session_summary',
         'list_tabs',
+        'request_github_access',
         'query',
         'committee_pause',
         'committee_unpause',
@@ -151,9 +152,11 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
       .toBe('# Written by claude-fleet. Edits are overwritten.\n');
     expect(readFileSync(path.join(userDataDir, 'mcp', id, 'aws-cred.cjs'), 'utf8')).toContain('fleet/awsCredentials');
 
-    // fleet/githubToken and fleet/githubRevoke: unlisted, answered before MCP routing; with
-    // no GitHub App client ID set a token is refused, and an unknown token isn't revoked.
-    expect(names.filter((n) => /github/i.test(n))).toEqual([]);
+    // fleet/githubToken, fleet/githubRevoke and fleet/githubAsk: unlisted, answered before MCP
+    // routing; with no GitHub App client ID set a token is refused, and an unknown token isn't
+    // revoked. request_github_access is the only listed GitHub tool, after query.
+    expect(names.filter((n) => /github/i.test(n))).toEqual(['request_github_access']);
+    expect(names.indexOf('request_github_access')).toBeGreaterThan(names.indexOf('query'));
     const ghTok = await client.call('fleet/githubToken', { repo: 'acme/api' });
     expect(ghTok.result).toBeUndefined();
     expect((ghTok.error as { message?: string }).message).toBe(
