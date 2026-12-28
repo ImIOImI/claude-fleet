@@ -171,11 +171,14 @@ fn header_guard(linked: bool) -> Value {
 
 /// The destination ext_authz checked, for a tunnel re-routed to
 /// `tls_<id>_<subject>`: its TLS chain dials it, its plain chain names it.
+/// Envoy reuses one upstream pool, and the filter state of the stream that
+/// opened it, until a hashable shared object differs: `fleet.dest` keeps
+/// each destination's tunnels in their own pool.
 fn tunnel_state() -> Value {
-    let item = |key: &str, factory: Option<&str>, header: &str| {
+    let item = |key: &str, factory: Option<&str>, format: &str| {
         let mut v = json!({
             "object_key": key,
-            "format_string": fmt(&format!("%REQ({header})%")),
+            "format_string": fmt(format),
             "shared_with_upstream": "TRANSITIVE",
             "skip_if_empty": true
         });
@@ -188,9 +191,10 @@ fn tunnel_state() -> Value {
         "envoy.filters.http.set_filter_state",
         "envoy.extensions.filters.http.set_filter_state.v3.Config",
         json!({ "on_request_headers": [
-            item("envoy.upstream.dynamic_host", None, DEST_HOST),
-            item("envoy.upstream.dynamic_port", None, DEST_PORT),
-            item("fleet.dest_port", Some("envoy.string"), DEST_PORT),
+            item("envoy.upstream.dynamic_host", None, &format!("%REQ({DEST_HOST})%")),
+            item("envoy.upstream.dynamic_port", None, &format!("%REQ({DEST_PORT})%")),
+            item("fleet.dest_port", Some("envoy.string"), &format!("%REQ({DEST_PORT})%")),
+            item("fleet.dest", Some("envoy.hashable_string"), &format!("%REQ({DEST_HOST})%:%REQ({DEST_PORT})%")),
         ] }),
     )
 }
