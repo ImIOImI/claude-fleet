@@ -3,6 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
 import net from 'node:net';
+import type { Duplex } from 'node:stream';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,6 +64,11 @@ Object.assign(networks, {
   'int-net-id': { Id: 'int-net-id', Name: 'int-net', Internal: true, Labels: OWN2 },
   'open-net': { Id: 'open-net-id', Name: 'open-net', Labels: OWN2 }
 });
+
+// Late-output hijacks: the proxy's client-facing socket of the current one, and the daemon's progress.
+let proxySide: Duplex | null = null;
+let lateSent = 0;
+let lateDone: Promise<void> = Promise.resolve();
 
 type Seen = { method: string; url: string; body: string };
 let seen: Seen[] = [];
@@ -133,7 +139,22 @@ function daemon(): http.Server {
     socket.write('HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
     socket.on('data', (d) => socket.write(d));
     // Output that arrives after the client half-closed, as a container's does after docker run closes stdin.
-    socket.on('end', () => socket.end('bye'));
+    if (/[?&]late=1/.test(req.url ?? '')) {
+      let finish!: () => void;
+      lateDone = new Promise((r) => (finish = r));
+      // 50 ms after the half-close, writes until the proxy holds output it can't flush to the paused client, then ends.
+      socket.on('end', async () => {
+        await sleep(50);
+        while (!proxySide || proxySide.writableLength === 0) {
+          socket.write(Buffer.alloc(4096, 'x'));
+          lateSent += 4096;
+          await new Promise((r) => setImmediate(r));
+        }
+        socket.end('bye');
+        lateSent += 3;
+        finish();
+      });
+    } else socket.on('end', () => socket.end('bye'));
   });
   return srv;
 }
@@ -186,6 +207,38 @@ function hijack(path: string, sock = proxySock): Promise<string> {
     });
     s.on('error', reject);
     s.on('close', () => resolve(buf));
+  });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Upgrades, half-closes right after the 101 (as the CLI does without stdin), stops reading until the daemon has
+ * ended, then reads until the proxy closes. Resolves the number of stream bytes received after the 101.
+ */
+function halfCloseHijack(s: net.Socket, ready: 'connect' | 'secureConnect'): Promise<number> {
+  lateSent = 0;
+  const server = (proxy as unknown as { server: http.Server }).server;
+  const onConn = (c: Duplex) => (proxySide = c);
+  server.on('connection', onConn);
+  return new Promise<number>((resolve, reject) => {
+    s.once(ready, () =>
+      s.write('POST /v1.47/containers/mine1/attach?stream=1&late=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n')
+    );
+    let buf = Buffer.alloc(0);
+    s.on('data', (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      if (!s.writableEnded && buf.includes('101 UPGRADED')) {
+        s.end();
+        s.pause();
+        void lateDone.then(() => sleep(50)).then(() => s.resume());
+      }
+    });
+    s.on('error', reject);
+    s.on('close', () => resolve(buf.length - buf.indexOf('\r\n\r\n') - 4));
+  }).finally(() => {
+    server.off('connection', onConn);
+    proxySide = null;
   });
 }
 
@@ -384,6 +437,10 @@ describe('DockerProxy', () => {
     expect(seen.map((x) => x.url)).toContain('/v1.47/containers/mine1-id/stop?t=1');
   });
 
+  it('relays output the daemon sends after the client half-closes a hijacked stream', async () => {
+    for (let i = 0; i < 3; i++) expect(await halfCloseHijack(net.connect(proxySock), 'connect')).toBe(lateSent);
+  });
+
   it('pipes hijacked attach/exec for owned objects and refuses foreign ones', async () => {
     expect(await hijack('/v1.47/exec/e-mine/start')).toContain('ping');
     const refused = await hijack('/v1.47/exec/e-theirs/start');
@@ -442,6 +499,10 @@ describe('DockerProxy over the mTLS transport', () => {
       s.on('close', () => resolve(buf));
     });
     expect(out).toContain('bye');
+  });
+
+  it('relays output the daemon sends after the client half-closes (close_notify)', async () => {
+    for (let i = 0; i < 3; i++) expect(await halfCloseHijack(connect(), 'secureConnect')).toBe(lateSent);
   });
 
   it('relays a hijacked exec stream', async () => {

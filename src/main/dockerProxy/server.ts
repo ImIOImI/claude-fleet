@@ -736,16 +736,41 @@ export class DockerProxy {
       return;
     }
     const up = net.connect(this.opts.upstreamSocket);
-    up.on('error', () => socket.destroy());
-    socket.on('close', () => up.destroy());
-    up.on('close', () => socket.destroy());
-    up.on('connect', () => {
-      const lines = [`${req.method} ${target} HTTP/1.1`];
-      for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
-      up.write(`${lines.join('\r\n')}\r\n\r\n`);
-      if (head.length) up.write(head);
-      socket.pipe(up);
-      up.pipe(socket);
-    });
+    const lines = [`${req.method} ${target} HTTP/1.1`];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    up.write(`${lines.join('\r\n')}\r\n\r\n`);
+    if (head.length) up.write(head);
+    splice(socket, up, isNamedPipe(this.opts.upstreamSocket) ? 'message' : 'shutdown');
   }
+}
+
+export function isNamedPipe(path: string): boolean {
+  return path.startsWith('\\\\.\\pipe\\');
+}
+
+/**
+ * Pipes a hijacked stream both ways. The client's end reaches the daemon as a half-close while the daemon's output
+ * keeps flowing; a clean end lets the other side flush, and only an error or an abort destroys both.
+ * `message`: libuv closes a named pipe 50 ms after a write shutdown, so the half-close is sent as a zero-length
+ * message instead, which winio reads as CloseWrite.
+ */
+export function splice(client: Duplex, up: Duplex, halfClose: 'shutdown' | 'message'): void {
+  const kill = () => {
+    client.destroy();
+    up.destroy();
+  };
+  client.on('error', kill);
+  up.on('error', kill);
+  client.pipe(up, { end: false });
+  up.pipe(client);
+  client.on('end', () => {
+    if (halfClose === 'shutdown') up.end();
+    else up.write(Buffer.alloc(0));
+  });
+  client.on('close', () => {
+    if (!client.readableEnded) up.destroy();
+  });
+  up.on('close', () => {
+    if (!client.writableEnded) client.destroy();
+  });
 }
