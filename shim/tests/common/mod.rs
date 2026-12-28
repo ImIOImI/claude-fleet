@@ -118,7 +118,18 @@ pub struct Gateway {
 
 impl Gateway {
     pub async fn start(cfg: Arc<ServerConfig>, addr: SocketAddr) -> Self {
-        let listener = TcpListener::bind(addr).await.unwrap();
+        // An aborted previous instance drops its listener asynchronously.
+        let mut tries = 0;
+        let listener = loop {
+            match TcpListener::bind(addr).await {
+                Ok(l) => break l,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 100 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("bind {addr}: {e}"),
+            }
+        };
         let addr = listener.local_addr().unwrap();
         let (ev_tx, events) = mpsc::unbounded_channel();
         let (br_tx, broker) = mpsc::unbounded_channel();
