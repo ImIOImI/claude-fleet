@@ -7,7 +7,7 @@ import { PerfStore } from './perfStore.js';
 import {
   initPerf, shutdownPerf, reconfigurePerf, perfSpan, perfSpanAsync, perfSpanAsyncAttrs, perfSetSpanContext, getEffectivePerf,
   recordPtyChunk, getPerfStatus, recordLatencySample, setPerfStateListener, perfNotePowerEvent, recordGcEntries,
-  sampleMemory, setPerfMemorySource, recordBootProfile, perfNoteSqlSync, perfRecordSpan
+  sampleMemory, setPerfMemorySource, recordBootProfile, recordStallProfile, recordHeapSnapshot, perfNoteSqlSync, perfRecordSpan
 } from './perf.js';
 import { setSqliteQueryObserver } from './store/kysely.js';
 import { armSentinel, disarmSentinel, sentinelStatus } from './perfSentinel.js';
@@ -396,6 +396,54 @@ describe('recordBootProfile', () => {
   });
 });
 
+describe('recordStallProfile', () => {
+  const result = {
+    startedAt: 1_700_000_000_000, windowMs: 30_000, sampleCount: 3000, file: '/u/perf/stall-x.cpuprofile',
+    blocks: [{ startMs: 12_000, durMs: 2185, gcMs: 0, self: [], attr: [['f a.js:1', 2100]] as Array<[string, number]>, stack: ['f a.js:1'] }]
+  };
+
+  it('writes one app-global stall_profile row: ts = window start, dur_ms = longest block', async () => {
+    initPerf(store, ON);
+    recordStallProfile(result);
+    await shutdownPerf();
+    const row = db.prepare(`SELECT ts, name, dur_ms, workspace_id, meta FROM perf_events WHERE kind = 'stall_profile'`).get() as
+      { ts: number; name: string; dur_ms: number; workspace_id: string | null; meta: string };
+    expect(row).toMatchObject({ ts: result.startedAt, name: 'claude_fleet.stall.cpu_profile', dur_ms: 2185, workspace_id: null });
+    expect(JSON.parse(row.meta)).toEqual({ windowMs: 30_000, sampleCount: 3000, file: result.file, blocks: result.blocks });
+  });
+
+  it('is a no-op while disabled', async () => {
+    initPerf(store, OFF);
+    recordStallProfile(result);
+    await shutdownPerf();
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM perf_events WHERE kind='stall_profile'`).get()).toEqual({ n: 0 });
+  });
+});
+
+describe('recordHeapSnapshot', () => {
+  const snap = {
+    takenAt: 1_700_000_000_000, label: 'grown' as const, externalMb: 110, heapUsedMb: 55,
+    baselineExternalMb: 40, durMs: 900, file: '/u/perf/heap-x-grown.heapsnapshot'
+  };
+
+  it('writes one app-global heap_snapshot row: ts = taken at, dur_ms = write time', async () => {
+    initPerf(store, ON);
+    recordHeapSnapshot(snap);
+    await shutdownPerf();
+    const row = db.prepare(`SELECT ts, name, dur_ms, workspace_id, meta FROM perf_events WHERE kind = 'heap_snapshot'`).get() as
+      { ts: number; name: string; dur_ms: number; workspace_id: string | null; meta: string };
+    expect(row).toMatchObject({ ts: snap.takenAt, name: 'claude_fleet.mem.heap_snapshot', dur_ms: 900, workspace_id: null });
+    expect(JSON.parse(row.meta)).toEqual({ label: 'grown', externalMb: 110, heapUsedMb: 55, baselineExternalMb: 40, file: snap.file });
+  });
+
+  it('is a no-op while disabled', async () => {
+    initPerf(store, OFF);
+    recordHeapSnapshot(snap);
+    await shutdownPerf();
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM perf_events WHERE kind='heap_snapshot'`).get()).toEqual({ n: 0 });
+  });
+});
+
 describe('stall rows: cpu + sentinel enrichment', () => {
   afterEach(() => disarmSentinel());
 
@@ -499,6 +547,22 @@ describe('memory sampling (mem rows)', () => {
     const meta = JSON.parse(memRows()[0].meta);
     expect(meta.main.heapUsedMb).toBeGreaterThan(0);
     expect(meta.procs).toEqual([]);
+  });
+
+  it('carries leak signals: live handle counts by type and V8 native/detached contexts', async () => {
+    initPerf(store, ON);
+    const timer = setInterval(() => {}, 60_000); // one known live Timeout
+    try {
+      sampleMemory();
+    } finally {
+      clearInterval(timer);
+    }
+    await shutdownPerf();
+    const meta = JSON.parse(memRows()[0].meta);
+    expect(meta.resources.Timeout).toBeGreaterThanOrEqual(1);
+    for (const n of Object.values(meta.resources)) expect(typeof n).toBe('number');
+    expect(meta.v8.nativeContexts).toBeGreaterThanOrEqual(1);
+    expect(meta.v8.detachedContexts).toBeGreaterThanOrEqual(0);
   });
 
   it('samples on the configured interval and stops on shutdown', async () => {

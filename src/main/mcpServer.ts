@@ -340,6 +340,10 @@ const PERF_TOOLS: Tool[] = [
     description:
       'Arm or disarm the stall sentinel: a worker-thread co-stall detector that annotates stall rows ' +
       'with meta.sentinel, discriminating OS-level starvation (worker stalled too) from main-loop blocks. ' +
+      'While armed it also runs deep diagnostics: a rolling CPU profile that keeps any window holding a ' +
+      'main-thread block >= 500 ms (stall_profile rows + <userData>/perf/stall-*.cpuprofile), and leak heap ' +
+      'snapshots (a baseline 10 min after arming, a second once main external memory grows 64 MB; ' +
+      'heap_snapshot rows + <userData>/perf/heap-*.heapsnapshot, diff them in DevTools). ' +
       'Armed until app restart, manual disarm, or optional ttlHours (max 168); never persisted. ' +
       'Requires perf recording to be enabled. Returns the resulting perf_status.',
     inputSchema: {

@@ -61,6 +61,22 @@ interface State {
 }
 let state: State | null = null;
 
+/** Deep diagnostics ride on the sentinel's arm/disarm (index.ts wires the
+ *  stall profiler and leak snapshots here; this module stays perf.ts-free).
+ *  A throwing callback is swallowed — it must never break arming. */
+export interface SentinelLifecycleListener { onArm(): void; onDisarm(): void }
+let lifecycle: SentinelLifecycleListener | null = null;
+export function setSentinelLifecycleListener(l: SentinelLifecycleListener | null): void {
+  lifecycle = l;
+}
+function notify(which: 'onArm' | 'onDisarm'): void {
+  try {
+    lifecycle?.[which]();
+  } catch {
+    /* diagnostics only */
+  }
+}
+
 export function armSentinel(opts?: { ttlHours?: number }, hooks?: SentinelHooks): void {
   const ttl = opts?.ttlHours;
   if (ttl !== undefined && (!Number.isFinite(ttl) || ttl <= 0 || ttl > MAX_TTL_HOURS)) {
@@ -93,6 +109,7 @@ export function armSentinel(opts?: { ttlHours?: number }, hooks?: SentinelHooks)
     s.ttlTimer.unref();
   }
   state = s;
+  notify('onArm');
 }
 
 export function disarmSentinel(): void {
@@ -104,6 +121,7 @@ export function disarmSentinel(): void {
   if (t && typeof (t as Promise<unknown>).then === 'function') {
     (t as Promise<unknown>).then(undefined, () => {});
   }
+  notify('onDisarm');
 }
 
 export function sentinelStatus(): SentinelStatus {

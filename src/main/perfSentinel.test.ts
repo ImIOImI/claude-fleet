@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  armSentinel, disarmSentinel, sentinelStatus, sentinelWindowFor,
+  armSentinel, disarmSentinel, sentinelStatus, sentinelWindowFor, setSentinelLifecycleListener,
   type SentinelWorkerLike
 } from './perfSentinel.js';
 
@@ -23,7 +23,10 @@ function fakeWorker(): { worker: SentinelWorkerLike; emit: MsgCb; die: () => voi
   };
 }
 
-afterEach(() => disarmSentinel());
+afterEach(() => {
+  disarmSentinel();
+  setSentinelLifecycleListener(null);
+});
 
 describe('stall sentinel', () => {
   it('disarmed by default; sentinelWindowFor is null; status is empty', () => {
@@ -102,5 +105,28 @@ describe('stall sentinel', () => {
     f.die();
     expect(sentinelStatus().workerDead).toBe(false);
     expect(sentinelWindowFor(clock)).not.toEqual({ dead: true });
+  });
+});
+
+describe('sentinel lifecycle listener (deep diagnostics)', () => {
+  it('fires onArm once per arm and onDisarm once per armed→disarmed transition, TTL included', async () => {
+    const events: string[] = [];
+    setSentinelLifecycleListener({ onArm: () => events.push('arm'), onDisarm: () => events.push('disarm') });
+    disarmSentinel(); // not armed: no transition
+    armSentinel(undefined, { workerFactory: () => fakeWorker().worker });
+    armSentinel(undefined, { workerFactory: () => fakeWorker().worker }); // re-arm: one disarm + one arm
+    disarmSentinel();
+    expect(events).toEqual(['arm', 'disarm', 'arm', 'disarm']);
+    armSentinel({ ttlHours: 0.0000003 }, { workerFactory: () => fakeWorker().worker }); // ~1 ms
+    await new Promise((r) => setTimeout(r, 30));
+    expect(events).toEqual(['arm', 'disarm', 'arm', 'disarm', 'arm', 'disarm']);
+  });
+
+  it('a throwing listener never breaks arming or disarming', () => {
+    setSentinelLifecycleListener({ onArm: () => { throw new Error('x'); }, onDisarm: () => { throw new Error('y'); } });
+    expect(() => armSentinel(undefined, { workerFactory: () => fakeWorker().worker })).not.toThrow();
+    expect(sentinelStatus().enabled).toBe(true);
+    expect(() => disarmSentinel()).not.toThrow();
+    expect(sentinelStatus().enabled).toBe(false);
   });
 });

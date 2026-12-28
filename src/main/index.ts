@@ -7,7 +7,10 @@ import { signedOutRequest } from './remoteAuth.js';
 import { parseNoticeRows } from './federation/remoteAutomationRows.js';
 import { NotifyStore } from './inbox/notifyStore.js';
 import { openDb, openDbPostgres, closeDb, deleteEmbeddingsForOtherModels, sessionsWithPendingTurns, recordErrors, stateKysely, onStateOpenStats, stateLeftoverDrain, setStateWarnSink, sessionCaptureSignals, isAutomationSession } from './db.js';
-import { initPerf, shutdownPerf, perfSpan, perfSpanAsync, perfRecordSpan, perfNoteSqlSync, getEffectivePerf, recordBootProfile } from './perf.js';
+import { initPerf, shutdownPerf, perfSpan, perfSpanAsync, perfRecordSpan, perfNoteSqlSync, getEffectivePerf, recordBootProfile, recordStallProfile, recordHeapSnapshot } from './perf.js';
+import { setSentinelLifecycleListener } from './perfSentinel.js';
+import { startStallProfiler } from './stallProfile.js';
+import { startLeakSnapshots } from './leakSnapshot.js';
 import { setSqliteQueryObserver } from './store/kysely.js';
 import { installWalCheckpointer } from './state/walCheckpointer.js';
 import { installSqliteSearchWorker } from './searchScan.js';
@@ -295,6 +298,24 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
 
   // startStateWrites re-runs on a store restart; the boot profile is per launch.
   let bootProfileStarted = false;
+  // Deep diagnostics ride on the stall sentinel (perf_sentinel_set): while it
+  // is armed, a rolling CPU profile attributes main-thread blocks and leak heap
+  // snapshots capture what accumulates. Disarm (manual, TTL, perf shutdown) stops both.
+  let stopDeepDiagnostics: (() => void) | null = null;
+  setSentinelLifecycleListener({
+    onArm: () => {
+      stopDeepDiagnostics?.();
+      const outDir = join(userData, 'perf');
+      const warn = (type: string) => (e: unknown) => logError({ source: 'main', level: 'warn', type, message: String(e) });
+      const stopProfiler = startStallProfiler({ outDir, onResult: recordStallProfile, onError: warn('stall-profile') });
+      const stopSnapshots = startLeakSnapshots({ outDir, onResult: recordHeapSnapshot, onError: warn('leak-snapshot') });
+      stopDeepDiagnostics = () => { stopProfiler(); stopSnapshots(); };
+    },
+    onDisarm: () => {
+      stopDeepDiagnostics?.();
+      stopDeepDiagnostics = null;
+    }
+  });
   /** The error sink, the app-start row and perf telemetry: all write state.db. */
   const startStateWrites = async (): Promise<void> => {
     // Every logError row also lands in the errors table, batched; a rejected

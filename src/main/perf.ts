@@ -8,6 +8,7 @@
 
 import { monitorEventLoopDelay, PerformanceObserver, performance } from 'node:perf_hooks';
 import { cpus } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 import { disarmSentinel, sentinelStatus, sentinelWindowFor, type SentinelStatus } from './perfSentinel.js';
 import { hrTimeToMilliseconds } from '@opentelemetry/core';
 import type { ExportResult } from '@opentelemetry/core';
@@ -28,6 +29,8 @@ import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import type { EffectivePerfConfig } from './perfConfig.js';
 import type { PerfStore } from './perfStore.js';
 import type { BootProfileResult } from './bootProfile.js';
+import type { StallProfileResult } from './stallProfile.js';
+import type { HeapSnapshotResult } from './leakSnapshot.js';
 import { RETENTION_MS } from './perfStore.js';
 
 export const SLOW_OP_MS = 25;
@@ -554,6 +557,24 @@ export function recordBootProfile(r: BootProfileResult): void {
   run.store.enqueue({ ts: startedAt, kind: 'boot_profile', name: 'claude_fleet.boot.cpu_profile', durMs: windowMs, meta });
 }
 
+/** One app-global `stall_profile` row per kept stall-profiler window:
+ *  ts = window start, dur_ms = its longest block (blocks are heaviest first). */
+export function recordStallProfile(r: StallProfileResult): void {
+  const run = rt;
+  if (!run?.effective.recording) return;
+  const { startedAt, ...meta } = r;
+  run.store.enqueue({ ts: startedAt, kind: 'stall_profile', name: 'claude_fleet.stall.cpu_profile', durMs: r.blocks[0]?.durMs ?? 0, meta });
+}
+
+/** One app-global `heap_snapshot` row per leak snapshot written:
+ *  ts = when taken, dur_ms = how long main was blocked writing it. */
+export function recordHeapSnapshot(r: HeapSnapshotResult): void {
+  const run = rt;
+  if (!run?.effective.recording) return;
+  const { takenAt, durMs, ...meta } = r;
+  run.store.enqueue({ ts: takenAt, kind: 'heap_snapshot', name: 'claude_fleet.mem.heap_snapshot', durMs, meta });
+}
+
 /** One Electron process in a memory sample (app.getAppMetrics, MB). */
 export interface MemProcSample {
   pid: number;
@@ -580,6 +601,14 @@ export function setPerfMemorySource(cb: (() => MemSource) | null): void {
 
 const toMb = (bytes: number) => Math.round((bytes / (1024 * 1024)) * 10) / 10;
 
+/** Live libuv handles/requests by type (TCPSocketWrap, Timeout, FSReqCallback…):
+ *  a type whose count climbs with externalMb names the leak. */
+function liveResourceCounts(): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const t of process.getActiveResourcesInfo()) counts[t] = (counts[t] ?? 0) + 1;
+  return counts;
+}
+
 /** Writes one app-global `mem` row: main V8 heap + per-process working sets.
  *  dur_ms holds the summed working set (MB) so trends chart without
  *  json_extract. Runs every MEM_SAMPLE_INTERVAL_MS while recording; exported
@@ -588,6 +617,7 @@ export function sampleMemory(): void {
   const r = rt;
   if (!r?.effective.recording) return;
   const m = process.memoryUsage();
+  const heap = getHeapStatistics();
   let src: MemSource = { procs: [] };
   try {
     if (memSource) src = memSource();
@@ -614,6 +644,9 @@ export function sampleMemory(): void {
         externalMb: toMb(m.external),
         arrayBuffersMb: toMb(m.arrayBuffers)
       },
+      // Detached contexts that never go away are the classic window/vm leak.
+      v8: { nativeContexts: heap.number_of_native_contexts, detachedContexts: heap.number_of_detached_contexts },
+      resources: liveResourceCounts(),
       byType,
       totalWorkingSetMb: total,
       procs: src.procs,
