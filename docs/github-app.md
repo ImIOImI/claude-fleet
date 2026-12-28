@@ -20,7 +20,7 @@ On GitHub: **Settings → Developer settings → GitHub Apps → New GitHub App*
 
 ### Repository permissions
 
-A workspace token asks GitHub for a fixed set of permissions that depends on the access level of the rule that matched (Edit workspace → GitHub access). **If the App's installation lacks any one of them, GitHub refuses the whole token.** claude-fleet then reads what the installation does grant and names exactly what's missing (see Troubleshooting). Grant at least the column for the highest level you use:
+A workspace token asks GitHub for a fixed set of permissions that depends on the access level of the rule that matched (Edit workspace → GitHub access). **If the App's installation lacks any one of them, GitHub refuses the whole token.** Settings → Account warns ahead of time: it compares each installation's accepted permissions with the highest level your workspace rules use for that owner, and names anything missing. Grant at least the column for the highest level you use:
 
 | Permission | `read` | `write` | `write-prs` | `write-ci` |
 |---|---|---|---|---|
@@ -54,8 +54,8 @@ In claude-fleet: **Settings → Account → GitHub**.
 
 1. **GitHub App client ID**: paste the `Iv…` ID and **Save**.
 2. **Client secret**: paste the secret and **Save**. It's kept in this computer's secret storage and never sent to a workspace. "Saved for a different client ID" means it belongs to another App.
-3. **Sign in with GitHub.** A sign-in belongs to the App that issued it, so after a client ID change the account shows as signed out with *"Your GitHub sign-in is from a different GitHub App…"*. Sign in again; the device-code page on github.com must name **your** App. (Switching the client ID back restores the earlier sign-in.)
-4. The readiness line should read: *Workspace git and gh act as @&lt;login&gt;*.
+3. **Sign in with GitHub.** A sign-in belongs to the App that issued it, so saving a new client ID signs you out (and revokes the old App's token on GitHub when its secret is still saved), showing *"Sign in again: the GitHub App changed."* Sign in again; the device-code page on github.com must name **your** App.
+4. The readiness line should read: *Workspace git and gh act as @&lt;login&gt;*. Any line below it saying *The GitHub App installation on &lt;owner&gt; doesn't grant …* lists permissions to add (see the table above).
 
 ## 4. Give each workspace access
 
@@ -71,10 +71,10 @@ Messages come from the desktop and appear in the output of the `git` or `gh` com
 
 | Message | Cause and fix |
 |---|---|
-| `the GitHub App's installation on <owner> doesn't grant <permissions>, which a <level> token for <owner/repo> needs` | Add those permissions under the App's **Permissions & events**, then accept the change on the installation (GitHub → Settings → Applications → Installed GitHub Apps → **Configure** → review the request). The installation keeps the old permissions until you accept. |
+| `GitHub refused a <level> token for <owner/repo>: the GitHub App installation on <owner> or your sign-in doesn't grant <permissions>…` | The installation lacks one of the permissions that level asks for. Settings → Account names the missing one(s). Add them under the App's **Permissions & events**, then accept the change on the installation (GitHub → Settings → Applications → Installed GitHub Apps → **Configure** → review the request). The installation keeps the old permissions until you accept. |
 | `the GitHub App isn't installed on <owner>, or <login> doesn't have access to <owner/repo>` | The App has no installation on `<owner>`, or the repo isn't selected in it, or your account can't access the repo. Install the App on `<owner>` (step 2) and select the repo. |
-| `Your GitHub sign-in is from a different GitHub App than the client ID in Settings → Account.` | The client ID changed since you signed in. Sign in again. |
-| `GitHub refused a <level> token for <owner/repo>: …` | Any other refusal, with GitHub's own message. If it mentions permissions, check the table above and accept pending permission changes on the installation. |
+| `Sign in again: the GitHub App changed.` | The client ID changed since you signed in. Sign in again in Settings → Account. |
+| `GitHub refused a token for <owner/repo>: <status> (<message>)` | Any other refusal, with GitHub's own message. |
 | `GitHub refused the client secret or your sign-in (401)` | The client secret doesn't match the App, or the sign-in was revoked. Generate a new secret and save it, or sign in again. |
 | `Add the GitHub App's client secret in Settings → Account.` | No secret saved for the current client ID. |
 | `The client ID in Settings → Account isn't a GitHub App's (Iv…)` | An OAuth App's client ID. Desktop sign-in works with it; workspace tokens don't. |
