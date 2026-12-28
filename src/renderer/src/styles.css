@@ -4602,11 +4602,14 @@ select.gh-lv.caution { color: var(--warn); border-color: color-mix(in oklab, var
 .net-req-warn { font-size: 12px; line-height: 1.5; color: var(--ink-1); background: color-mix(in oklch, var(--warn) 9%, var(--bg)); border: 1px solid color-mix(in oklch, var(--warn) 35%, var(--rule)); border-radius: var(--r-md); padding: 8px 10px; }
 .net-req-warn b { color: var(--warn); font-weight: 600; }
 .gh-req-dur button:disabled { color: var(--ink-3); border-style: dashed; cursor: not-allowed; }
+.net-req .gh-req-scope label { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: center; }
+.net-req .gh-req-scope label .mono { overflow-wrap: anywhere; }
+.net-req .gh-req-scope label .form-hint { grid-column: 2; }
 .btn.caution { background: color-mix(in oklch, var(--warn) 12%, var(--bg)); color: var(--warn); border-color: color-mix(in oklch, var(--warn) 45%, var(--rule)); }
 .btn.caution:hover:not(:disabled) { background: color-mix(in oklch, var(--warn) 18%, var(--bg)); }
 
 /* Workspace form → Network access. */
-.net-access-field { gap: 10px; }
+.net-access-field { gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--rule-soft); }
 .net-subh { font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); padding-bottom: 6px; border-bottom: 1px solid var(--rule-soft); }
 .net-cats { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; border: 1px solid var(--rule); border-radius: var(--r-md); padding: 10px 12px; }
 .net-cats .c { font-size: 12.5px; color: var(--ink); }
