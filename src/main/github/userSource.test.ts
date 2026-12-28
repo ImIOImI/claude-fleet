@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createUserSource, READINESS_MESSAGES, type UserSourceDeps, type WorkspaceTokenResult, type WorkspaceTokenState } from './userSource.js';
+import { APP_CHANGED_MESSAGE, createUserSource, READINESS_MESSAGES, type UserSourceDeps, type WorkspaceTokenResult, type WorkspaceTokenState } from './userSource.js';
 
 function rig(o: { clientId?: string | null; secretFor?: string | null; state?: WorkspaceTokenState; token?: WorkspaceTokenResult; vault?: boolean } = {}) {
   const reqs: Array<{ url: string; method: string; body: unknown }> = [];
@@ -47,6 +47,21 @@ describe('createUserSource readiness', () => {
     const s = await r.src.source();
     expect(s).toEqual({ ok: false, reason, message: READINESS_MESSAGES[reason as keyof typeof READINESS_MESSAGES] });
     expect(r.reqs).toEqual([]);
+  });
+
+  it('says the GitHub App changed when the stored sign-in came from another client ID', async () => {
+    const deps: UserSourceDeps = {
+      clientId: async () => 'Iv23liAAZlpUnK5QwwCB',
+      journalAvailable: async () => true,
+      clientSecret: async () => 'secret_0123456789abcdef',
+      tokenState: async () => ({ state: 'signed-out', login: null, appChanged: true }),
+      workspaceToken: async () => ({ ok: false, reason: 'signed-out', appChanged: true })
+    };
+    const src = createUserSource(deps);
+    expect(await src.readiness()).toEqual({ ok: false, reason: 'signed-out', login: null, message: APP_CHANGED_MESSAGE });
+    expect(await src.source()).toEqual({ ok: false, reason: 'signed-out', message: APP_CHANGED_MESSAGE });
+    await expect(src.withBaseToken(async () => 1)).rejects.toThrow(APP_CHANGED_MESSAGE);
+    expect(APP_CHANGED_MESSAGE).toMatch(/^Sign in again: the GitHub App changed/);
   });
 
   it('checks the client ID before secret storage (D226 order)', async () => {

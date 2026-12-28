@@ -118,6 +118,7 @@ import {
   getGithubAccountService,
   githubAppSignInConfigured,
   githubSignInChanged,
+  revokeGithubBaseToken,
   installGithubTokens,
   refreshGithubFiles,
   setGithubAccessWrittenHook,
@@ -2562,8 +2563,12 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     // A different App's client ID can't scope or revoke this App's tokens.
     setConfig: async (v) => {
       const before = await getGithubClientIdConfig();
+      const previous = (await readGithubClientId(githubClientId)).value;
       await setGithubClientIdConfig(v);
-      if ((await getGithubClientIdConfig()) !== before) githubSignInChanged('client-id');
+      if ((await getGithubClientIdConfig()) === before) return;
+      // The old App's sign-in can't mint tokens through the new one.
+      await identity.clientIdChanged(previous, revokeGithubBaseToken);
+      githubSignInChanged('client-id');
     },
     builtin: BUILTIN_GITHUB_CLIENT_ID
   };

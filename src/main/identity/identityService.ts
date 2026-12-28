@@ -18,6 +18,8 @@ export const PROFILE_KEY = 'PROFILE';
 export const PAT_PROFILE_KEY = 'PAT_PROFILE';
 /** Refresh token and expiries of an expiring (GitHub App user) token; '' for a token that never expires. */
 export const REFRESH_KEY = 'REFRESH';
+/** The client ID whose device flow issued TOKEN; '' or absent for a grant saved before it was recorded. */
+export const CLIENT_ID_KEY = 'CLIENT_ID';
 /** Refresh this long before the access token expires. */
 export const REFRESH_LEAD_MS = 10 * 60_000;
 /** After a failed refresh, wait this long before trying again. */
@@ -30,6 +32,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const REVOKED_NOTICE = 'GitHub no longer accepts the saved sign-in (revoked or expired). Sign in again.';
 const EXPIRED_NOTICE = 'Your GitHub sign-in expired and could not be renewed. Sign in again.';
+export const APP_CHANGED_NOTICE = 'Sign in again: the GitHub App changed.';
 const PAT_REJECTED = 'The GitHub token in the Vault was rejected (401).';
 /** A PAT probe that failed transiently is not retried (except on refresh) for this long. */
 const PAT_RETRY_MS = 60_000;
@@ -73,9 +76,10 @@ export type IdentityChangeCause = IdentityChange['cause'];
 export type RecoverResult = 'retry' | 'expired' | 'host-refused';
 
 export type WorkspaceTokenState = 'available' | 'signed-out' | 'not-github-app';
+/** `appChanged`: signed out because the stored sign-in came from a different client ID. */
 export type WorkspaceTokenResult =
   | { ok: true; token: string; expiresAt: number; login: string }
-  | { ok: false; reason: 'signed-out' | 'not-github-app' | 'unavailable' };
+  | { ok: false; reason: 'signed-out' | 'not-github-app' | 'unavailable'; appChanged?: true };
 
 interface Profile {
   identity: UserIdentity;
@@ -91,6 +95,8 @@ interface Saved {
   source: Source;
   /** Always empty for a PAT. */
   grant: Grant;
+  /** The client ID that issued a device grant; undefined for a PAT or a grant saved before it was recorded. */
+  clientId?: string;
 }
 type PatProbe = { ok: true; probe: GithubProbe } | { ok: false; err: unknown };
 /** A PAT with no usable verification yet needs a probe, run outside `serial`. */
@@ -313,13 +319,31 @@ export class IdentityService {
     return { verify: { pat, sha } };
   }
 
+  /** The device sign-in, or null when none is stored or it was issued by a client ID other than the effective one. */
   private async loadDevice(): Promise<Saved | null> {
+    const s = await this.loadStoredDevice();
+    return s && (await this.issuedByCurrentApp(s)) ? s : null;
+  }
+
+  private async loadStoredDevice(): Promise<Saved | null> {
     if (!(await this.persisted())) return this.memory;
     const token = await this.vault.getSecret(GITHUB_IDENTITY_SCOPE, TOKEN_KEY);
     if (!token) return null;
     const profile = parseProfile(await this.vault.getSecret(GITHUB_IDENTITY_SCOPE, PROFILE_KEY));
     if (!profile || patFields(profile).source !== undefined) return null;
-    return { token, profile, source: 'device', grant: parseGrant(await this.vault.getSecret(GITHUB_IDENTITY_SCOPE, REFRESH_KEY)) };
+    const clientId = (await this.vault.getSecret(GITHUB_IDENTITY_SCOPE, CLIENT_ID_KEY)) || undefined;
+    return { token, profile, source: 'device', grant: parseGrant(await this.vault.getSecret(GITHUB_IDENTITY_SCOPE, REFRESH_KEY)), ...(clientId ? { clientId } : {}) };
+  }
+
+  /** A grant with no recorded client ID is taken to be the current one's (stamped on its next refresh). */
+  private async issuedByCurrentApp(s: Saved): Promise<boolean> {
+    return s.clientId === undefined || s.clientId === (await this.clientId());
+  }
+
+  /** A device sign-in is stored but belongs to a different client ID. */
+  private async appChanged(): Promise<boolean> {
+    const s = await this.serial(() => this.loadStoredDevice());
+    return s !== null && !(await this.issuedByCurrentApp(s));
   }
 
   private setPatNotice(notice: string | null): void {
@@ -434,6 +458,7 @@ export class IdentityService {
     // TOKEN last: a TOKEN is never visible without its profile and grant.
     await this.vault.setSecret(GITHUB_IDENTITY_SCOPE, PROFILE_KEY, JSON.stringify(s.profile));
     await this.vault.setSecret(GITHUB_IDENTITY_SCOPE, REFRESH_KEY, Object.keys(s.grant).length ? JSON.stringify(s.grant) : '');
+    await this.vault.setSecret(GITHUB_IDENTITY_SCOPE, CLIENT_ID_KEY, s.clientId ?? '');
     await this.vault.setSecret(GITHUB_IDENTITY_SCOPE, TOKEN_KEY, s.token);
   }
 
@@ -556,7 +581,7 @@ export class IdentityService {
       if (!expired) await this.dropRefreshToken(s);
       return giveUp();
     }
-    const next: Saved = { token: g.token, profile: s.profile, source: 'device', grant: grantOf(g) };
+    const next: Saved = { token: g.token, profile: s.profile, source: 'device', grant: grantOf(g), clientId };
     if (!(await this.replace(s.token, next))) return (await this.settled())?.token ?? null;
     this.refreshFailed = null;
     this.lastRefreshAt = this.now();
@@ -586,6 +611,7 @@ export class IdentityService {
     const clientId = await this.clientId();
     const p = saved?.profile ?? null;
     const source = saved?.source ?? null;
+    const appChanged = !saved && !this.notice && (await this.appChanged());
     return {
       configured: clientId !== null,
       persisted: await this.persisted(),
@@ -604,7 +630,7 @@ export class IdentityService {
       scopes: p ? [...p.scopes] : [],
       packagesAccess: p ? hasPackagesRead(p.scopes) : false,
       sso: p?.sso ? toAccountSso(p.sso, clientId) : null,
-      notice: this.notice ?? (source === 'pat' && p?.scopes.length === 0 ? FINE_GRAINED_NOTICE : null),
+      notice: this.notice ?? (appChanged ? APP_CHANGED_NOTICE : source === 'pat' && p?.scopes.length === 0 ? FINE_GRAINED_NOTICE : null),
       source
     };
   }
@@ -630,7 +656,8 @@ export class IdentityService {
           token: saved.token,
           profile: { identity: probe.identity, scopes, sso: probe.sso, verifiedAt: this.now() },
           source: 'device',
-          grant: saved.grant
+          grant: saved.grant,
+          ...(saved.clientId ? { clientId: saved.clientId } : {})
         };
         if (!(await this.save(next, epoch, true)) || epoch !== this.epoch) return this.toStatus(await this.settled());
         saved = next;
@@ -703,13 +730,13 @@ export class IdentityService {
 
     p.finishing = true;
     try {
-      return await this.finishSignIn(r);
+      return await this.finishSignIn(r, p.clientId);
     } finally {
       if (this.pending === p) this.pending = null;
     }
   }
 
-  private async finishSignIn(grant: TokenGrant): Promise<SignInPoll> {
+  private async finishSignIn(grant: TokenGrant, clientId: string): Promise<SignInPoll> {
     const { token, scopes: tokenScopes } = grant;
     const epoch = this.epoch;
     let probe: GithubProbe;
@@ -721,7 +748,7 @@ export class IdentityService {
     }
     if (epoch !== this.epoch) return { state: 'error', message: CANCELLED };
     const scopes = probe.scopes.length > 0 ? probe.scopes : tokenScopes;
-    const saved: Saved = { token, profile: { identity: probe.identity, scopes, sso: probe.sso, verifiedAt: this.now() }, source: 'device', grant: grantOf(grant) };
+    const saved: Saved = { token, profile: { identity: probe.identity, scopes, sso: probe.sso, verifiedAt: this.now() }, source: 'device', grant: grantOf(grant), clientId };
     const saveEpoch = ++this.epoch;
     if (!(await this.save(saved, saveEpoch))) return { state: 'error', message: CANCELLED };
     if (saveEpoch !== this.epoch) {
@@ -756,6 +783,29 @@ export class IdentityService {
     if (had) this.emit({ cause: 'sign-out', signedIn: false });
   }
 
+  /**
+   * The effective client ID changed from `previous`: forget a device sign-in
+   * that a different client ID issued, then revoke it best-effort with
+   * `revokeToken` (which needs the issuing App's client secret). A vault PAT is
+   * left alone.
+   */
+  async clientIdChanged(previous: string | null, revokeToken?: (clientId: string, token: string) => Promise<void>): Promise<void> {
+    const current = await this.clientId();
+    if (this.pending && this.pending.clientId !== current) this.signInCancel();
+    const dropped = await this.serial(async () => {
+      const s = await this.loadStoredDevice();
+      const issuer = s?.clientId ?? previous;
+      if (!s || issuer === current) return null;
+      await this.clearNow();
+      return { token: s.token, issuer };
+    });
+    if (!dropped) return;
+    this.notice = APP_CHANGED_NOTICE;
+    this.patNotice = false;
+    this.emit({ cause: 'sign-out', signedIn: (await this.settled()) !== null });
+    if (dropped.issuer && revokeToken) await revokeToken(dropped.issuer, dropped.token).catch(() => undefined);
+  }
+
   /** Runs a Vault write that may change the root GITHUB_TOKEN, then fires `sign-in`/`sign-out` if the bearer changed.
    *  The comparison runs after the write returns, so a PAT probe doesn't hold up the write. */
   async patChanged<T>(write: () => Promise<T>): Promise<T> {
@@ -781,7 +831,7 @@ export class IdentityService {
    *  (a GitHub App sign-in), refreshed first when due. Never a vault PAT. Main process only. */
   async workspaceToken(): Promise<WorkspaceTokenResult> {
     let s = await this.device();
-    if (!s) return { ok: false, reason: 'signed-out' };
+    if (!s) return (await this.appChanged()) ? { ok: false, reason: 'signed-out', appChanged: true } : { ok: false, reason: 'signed-out' };
     if (s.grant.expiresAt === undefined) return { ok: false, reason: 'not-github-app' };
     if (this.dueForRefresh(s)) {
       await this.refresh(s);
@@ -793,9 +843,9 @@ export class IdentityService {
   }
 
   /** `workspaceToken`'s state and the device sign-in's login; never refreshes. */
-  async workspaceTokenState(): Promise<{ state: WorkspaceTokenState; login: string | null }> {
+  async workspaceTokenState(): Promise<{ state: WorkspaceTokenState; login: string | null; appChanged?: true }> {
     const s = await this.device();
-    if (!s) return { state: 'signed-out', login: null };
+    if (!s) return (await this.appChanged()) ? { state: 'signed-out', login: null, appChanged: true } : { state: 'signed-out', login: null };
     return { state: s.grant.expiresAt === undefined ? 'not-github-app' : 'available', login: s.profile.identity.login };
   }
 

@@ -33,7 +33,7 @@ const TOKENS_PUSH_MS = 1_000;
 export interface GithubSignIn {
   clientId(): Promise<string | null>;
   workspaceToken(): Promise<WorkspaceTokenResult>;
-  workspaceTokenState(): Promise<{ state: WorkspaceTokenState; login: string | null }>;
+  workspaceTokenState(): Promise<{ state: WorkspaceTokenState; login: string | null; appChanged?: true }>;
 }
 
 let signIn: GithubSignIn | null = null;
@@ -244,6 +244,19 @@ export function getGithubAccountService(): GithubAccountIpcApi {
 export function githubSignInChanged(cause: RevokeCause | null): void {
   if (cause) void getGithubTokenBroker().revokeAll(cause);
   broadcast({ cause: 'readiness' });
+}
+
+/** Best-effort revoke of a sign-in's base token with the secret saved for its client ID. Logs the outcome, never the token. */
+export async function revokeGithubBaseToken(id: string, token: string): Promise<void> {
+  let outcome = 'revoked';
+  try {
+    const clientSecret = await getClientSecrets().get(id);
+    if (clientSecret) await revokeUserToken({ clientId: id, clientSecret }, token);
+    else outcome = 'no-secret';
+  } catch (e) {
+    outcome = e instanceof Error && e.name === 'GithubScopeError' ? e.message.slice(0, 160) : 'error';
+  }
+  logError({ source: 'main', level: outcome === 'revoked' ? 'info' : 'warn', type: 'github-sign-in-revoke', message: `client ID changed; old sign-in ${outcome}` });
 }
 
 const revokeJournaled: RecoverRevoke = async (id, token) => {

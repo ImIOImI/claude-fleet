@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { IdentityService, toAccountSso } from './identityService.js';
+import { APP_CHANGED_NOTICE, IdentityService, toAccountSso } from './identityService.js';
 import { DeviceFlowError, type DeviceCode, type PollResult, type TokenGrant } from './deviceFlow.js';
 import { IdentityError, type Identity } from './types.js';
 import type { GithubProbe } from './githubProvider.js';
@@ -55,6 +55,7 @@ function setup(
   const refreshes = [...(o.refreshes ?? [])];
   let probe: GithubProbe | Error = o.probe ?? PROBE;
   const vault = fakeVault(o.vaultAvailable ?? true);
+  let clientId: string | null = o.clientId === undefined ? 'Iv1.testclient' : o.clientId;
   const github = {
     requestDeviceCode: vi.fn(async () => CODE),
     pollDeviceToken: vi.fn(async () => {
@@ -76,7 +77,7 @@ function setup(
   };
   const svc = new IdentityService({
     vault: vault.api,
-    clientId: async () => (o.clientId === undefined ? 'Iv1.testclient' : o.clientId),
+    clientId: async () => clientId,
     github,
     now: () => t,
     patToken: o.patToken,
@@ -91,6 +92,9 @@ function setup(
     },
     setProbe: (p: GithubProbe | Error) => {
       probe = p;
+    },
+    setClientId: (id: string | null) => {
+      clientId = id;
     }
   };
 }
@@ -550,7 +554,7 @@ describe('IdentityService save/sign-out serialisation', () => {
     else await svc.signInStart();
     v.release();
     expect((await refreshing).signedIn).toBe(true);
-    expect([...v.store.keys()].sort()).toEqual(['identity:github|PROFILE', 'identity:github|REFRESH', 'identity:github|TOKEN']);
+    expect([...v.store.keys()].sort()).toEqual(['identity:github|CLIENT_ID', 'identity:github|PROFILE', 'identity:github|REFRESH', 'identity:github|TOKEN']);
     expect(await svc.packagesToken() === TOKEN).toBe(true);
   });
 
@@ -1751,3 +1755,106 @@ describe('IdentityService workspaceToken (D219)', () => {
   });
 });
 
+
+describe('IdentityService client ID change', () => {
+  const HOUR = 3_600_000;
+  const EXPIRING: PollResult = {
+    status: 'done',
+    token: 'ghu_first',
+    scopes: [],
+    expiresAt: 5000 + 8 * HOUR,
+    refreshToken: 'ghr_first',
+    refreshExpiresAt: 5000 + 180 * 24 * HOUR
+  };
+  const NEXT: TokenGrant = { token: 'ghu_2', scopes: [], expiresAt: 16 * HOUR, refreshToken: 'ghr_2', refreshExpiresAt: 200 * 24 * HOUR };
+
+  it('stores the client ID that issued the grant', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    expect(s.vault.store.get('identity:github|CLIENT_ID')).toBe('Iv1.testclient');
+  });
+
+  it('treats a sign-in from another client ID (config or env override) as signed out and mints nothing with it', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    s.setClientId('Iv1.otherapp');
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'signed-out', appChanged: true });
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'signed-out', login: null, appChanged: true });
+    expect(await s.svc.bearerToken()).toBeNull();
+    expect(await s.svc.status()).toMatchObject({ signedIn: false, notice: APP_CHANGED_NOTICE });
+    // Not refreshed with the new client ID either.
+    s.advance(8 * HOUR);
+    expect(await s.svc.workspaceToken()).toMatchObject({ ok: false, appChanged: true });
+    expect(s.github.refresh).not.toHaveBeenCalled();
+    // Switching back restores it: the grant was never cleared on read.
+    s.setClientId('Iv1.testclient');
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'available', login: IDENT.login });
+  });
+
+  it('a stored grant with no client ID belongs to the current one and is stamped on the next refresh', async () => {
+    const s = setup({ polls: [EXPIRING], refreshes: [NEXT] });
+    await signIn(s);
+    s.vault.store.delete('identity:github|CLIENT_ID');
+    s.setClientId('Iv1.upgraded');
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'available', login: IDENT.login });
+    expect(await s.svc.status()).toMatchObject({ signedIn: true, notice: null });
+    s.advance(8 * HOUR - 5 * 60_000);
+    expect(await s.svc.workspaceToken()).toMatchObject({ ok: true, token: 'ghu_2' });
+    expect(s.github.refresh).toHaveBeenCalledWith('Iv1.upgraded', 'ghr_first');
+    expect(s.vault.store.get('identity:github|CLIENT_ID')).toBe('Iv1.upgraded');
+  });
+
+  it('clientIdChanged clears the old grant, signs out and revokes it with the issuing client ID', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    const events: unknown[] = [];
+    s.svc.onChange((c) => events.push(c));
+    const revoke = vi.fn(async () => undefined);
+    s.setClientId('Iv1.otherapp');
+    await s.svc.clientIdChanged('Iv1.testclient', revoke);
+    expect(s.vault.store.get('identity:github|TOKEN')).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith('Iv1.testclient', 'ghu_first');
+    expect(events).toEqual([{ cause: 'sign-out', signedIn: false }]);
+    expect(await s.svc.status()).toMatchObject({ signedIn: false, notice: APP_CHANGED_NOTICE });
+    expect(await s.svc.workspaceTokenState()).toEqual({ state: 'signed-out', login: null });
+  });
+
+  it('clientIdChanged treats a legacy grant as the previous client ID\'s, and a failed revoke still signs out', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    s.vault.store.delete('identity:github|CLIENT_ID');
+    s.setClientId('Iv1.otherapp');
+    const revoke = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    await s.svc.clientIdChanged('Iv1.testclient', revoke);
+    expect(revoke).toHaveBeenCalledWith('Iv1.testclient', 'ghu_first');
+    expect(s.vault.store.get('identity:github|TOKEN')).toBeUndefined();
+  });
+
+  it('clientIdChanged keeps a grant the new client ID issued', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await signIn(s);
+    const revoke = vi.fn(async () => undefined);
+    await s.svc.clientIdChanged('Iv1.oldapp', revoke);
+    expect(s.vault.store.get('identity:github|TOKEN')).toBe('ghu_first');
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it('a sign-in started under the old client ID is cancelled', async () => {
+    const s = setup({ polls: [EXPIRING] });
+    await s.svc.signInStart();
+    s.setClientId('Iv1.otherapp');
+    await s.svc.clientIdChanged('Iv1.testclient');
+    s.advance(5000);
+    expect(await s.svc.signInPoll()).toMatchObject({ state: 'error' });
+    expect(s.github.pollDeviceToken).not.toHaveBeenCalled();
+  });
+
+  it('applies to an in-memory sign-in when secret storage is unavailable', async () => {
+    const s = setup({ polls: [EXPIRING], vaultAvailable: false });
+    await signIn(s);
+    s.setClientId('Iv1.otherapp');
+    expect(await s.svc.workspaceToken()).toEqual({ ok: false, reason: 'signed-out', appChanged: true });
+  });
+});

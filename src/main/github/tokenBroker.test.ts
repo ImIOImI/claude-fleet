@@ -169,10 +169,10 @@ describe('GithubTokenBroker.token', () => {
     r.mint.mockRejectedValueOnce(new GithubScopeError(404, 'the token scope request'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
     expect(msgNoAccess('acme/api', 'octocat')).toBe("claude-fleet: the GitHub App isn't installed on acme, or octocat doesn't have access to acme/api.");
-    for (const status of [403, 422]) {
-      r.mint.mockRejectedValueOnce(new GithubScopeError(status, 'the token scope request'));
-      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgRefused('acme/api', status));
-    }
+    r.mint.mockRejectedValueOnce(new GithubScopeError(403, 'the token scope request'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgRefused('acme/api', 403));
+    r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgPermissions('acme/api', 'write', levelPermissions('write')));
     r.mint.mockRejectedValueOnce(new GithubScopeError(401, 'the token scope request'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgUnauthorized('acme/api'));
     r.mint.mockRejectedValueOnce(new GithubScopeError(500, 'the token scope request'));
@@ -190,17 +190,28 @@ describe('GithubTokenBroker.token', () => {
     const gm = 'The permissions requested are not granted to this installation.';
     for (const status of [403, 422]) {
       r.mint.mockRejectedValueOnce(new GithubScopeError(status, 'the token scope request', gm));
-      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci')));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci'), gm));
     }
-    expect(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci'))).toBe(
+    expect(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci'), gm)).toBe(
       'claude-fleet: GitHub refused a write-ci token for acme/api: the GitHub App installation on acme or your sign-in doesn\'t grant ' +
         'contents: write, issues: write, metadata: read, pull_requests: write, checks: read, actions: write, statuses: read, workflows: write. ' +
-        "Accept the app's updated permissions on the installation, or sign in again in Settings → Account."
+        "Check the App's repository permissions, accept any pending permission change on the installation, or sign in again in Settings → Account. " +
+        'GitHub said: The permissions requested are not granted to this installation.'
     );
     expect(r.logs.map((l) => [l.outcome, l.code, l.level, l.githubMessage])).toEqual([
       ['refused', '403', 'write-ci', gm], ['refused', '422', 'write-ci', gm]
     ]);
     expect(auditRow(r.logs[0]).extra).toMatchObject({ code: '403', githubMessage: gm });
+  });
+
+  it('a 422 for an App missing statuses: read on an installation covering every repo names the permissions, not the install', async () => {
+    const r = rig({ access: { [A]: acc('write-prs', ['acme/api']) } });
+    for (const gm of ['The permissions requested are not granted to this installation.', undefined]) {
+      r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', gm));
+      const err = await r.broker.token(A, { repo: 'acme/api' }).catch((e: Error) => e);
+      expect(String(err)).toContain('statuses: read');
+      expect(String(err)).not.toContain("isn't installed");
+    }
   });
 
   it('names the clamped permissions for a read-only repo', async () => {
