@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TOOLS, resolveAllowedWorkspaces, setInputWaitHandler, setSessionMappingHandler, setSummaryStatusHandler, setQueryEmbedder, setUsageRecorder, setConfigResolver, setClaimHandlers, setCaptureSettingsHandlers, setSearchHitHook, STANDING_RULE, _resetTelemetryForTests, type ToolCtx } from './mcpServer.js';
 import type { SearchHitEvent } from './claims/searchHits.js';
 import { CAPTURE_TOOL_NAMES, captureArgs } from './claims/captureCommand.js';
-import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD, setGithubTokenHandlers, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD, GITHUB_ASK_METHOD } from './mcpServer.js';
+import { initializeResult, setPortExposureHandlers, setAwsCredentialsHandler, handleMcpRequestForTests, AWS_CREDENTIALS_METHOD, setGithubTokenHandlers, setNetworkAccessHandler, GITHUB_TOKEN_METHOD, GITHUB_REVOKE_METHOD, GITHUB_ASK_METHOD } from './mcpServer.js';
 import { EMBED_DIM, EMBED_MODEL_ID } from './vectors.js';
 import { sqliteReadSource } from './sqliteReadSource.js';
 import { closeDb, openDb, stateKysely } from './db.js';
@@ -1399,5 +1399,39 @@ describe('request_github_access', () => {
 
   it('is refused without the desktop handler', async () => {
     await expect(Promise.resolve().then(() => tool().run(null, { repo: 'acme/web' }, ctx(WS_A)))).rejects.toThrow(/only available in container workspaces/);
+  });
+});
+
+describe('request_network_access', () => {
+  afterEach(() => setNetworkAccessHandler(null));
+  const tool = () => TOOLS.find((t) => t.name === 'request_network_access')!;
+  const ctx = (callerId: string): ToolCtx => ({ callerId, allowedWorkspaces: new Set([callerId]) });
+
+  it('is listed right after request_github_access', () => {
+    const names = TOOLS.map((t) => t.name);
+    expect(names.indexOf('request_network_access')).toBe(names.indexOf('request_github_access') + 1);
+    expect(tool().inputSchema).toMatchObject({ required: ['destination'], properties: { for: { enum: ['workspace', 'containers'] } } });
+  });
+
+  it('asks for the caller with destination, subject and reason, and returns granted with the expiry', async () => {
+    const ask = vi.fn(async () => ({ granted: true as const, expiresAt: '2026-12-28T18:00:00.000Z' }));
+    setNetworkAccessHandler(ask);
+    await expect(tool().run(null, { destination: 'pypi.org:443', for: 'containers', reason: 'deps', workspaceId: 'other' }, ctx(WS_A))).resolves.toEqual({
+      granted: true,
+      expiresAt: '2026-12-28T18:00:00.000Z'
+    });
+    expect(ask).toHaveBeenCalledWith(WS_A, { destination: 'pypi.org:443', for: 'containers', reason: 'deps' });
+  });
+
+  it('omits expiresAt for a permanent grant and passes a refusal through', async () => {
+    const ask = vi.fn(async (): Promise<{ granted: true; expiresAt: string | null } | { granted: false; message: string }> => ({ granted: true, expiresAt: null }));
+    setNetworkAccessHandler(ask);
+    await expect(tool().run(null, { destination: 'pypi.org:443' }, ctx(WS_A))).resolves.toEqual({ granted: true });
+    ask.mockResolvedValueOnce({ granted: false, message: 'claude-fleet: you denied access to pypi.org:443.' });
+    await expect(tool().run(null, { destination: 'pypi.org:443' }, ctx(WS_A))).resolves.toEqual({ granted: false, message: 'claude-fleet: you denied access to pypi.org:443.' });
+  });
+
+  it('is refused without the desktop handler', async () => {
+    await expect(Promise.resolve().then(() => tool().run(null, { destination: 'pypi.org:443' }, ctx(WS_A)))).rejects.toThrow(/only available in container workspaces/);
   });
 });

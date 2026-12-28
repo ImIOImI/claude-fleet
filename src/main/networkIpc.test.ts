@@ -62,7 +62,7 @@ describe('network IPC', () => {
   it('registers every channel and validates access-request ids and workspace kinds', async () => {
     const { handlers, call, access } = setup();
     expect([...handlers.keys()].sort()).toEqual([...NETWORK_CHANNELS].sort());
-    await expect(call('network:answerAccessRequest', 'bad id!', { allow: false })).rejects.toThrow(/Bad request id/);
+    await expect(Promise.resolve().then(() => call('network:answerAccessRequest', 'bad id!', { allow: false }))).rejects.toThrow(/Bad request id/);
     await call('network:answerAccessRequest', 'req-1', { allow: false });
     expect(access.answerAccessRequest).toHaveBeenCalledWith('req-1', { allow: false });
     await expect(call('network:revokeGrant', ID, '../x')).rejects.toThrow(/Bad grant id/);
