@@ -26,6 +26,7 @@ import {
 } from '../../preload/githubTokenTypes.js';
 import { maskGithubTokens, msgDenied, msgPolicyDeny, msgVisibility } from './accessRequests.js';
 import type { Permissions } from '../../host/appToken.js';
+import { DESKTOP_READ_ONLY_REPOS, clampToRead } from './userTokens.js';
 import type { UserMinter, UserSourceResult } from './userSource.js';
 import type { JournalEntry, TokenJournal } from './tokenJournal.js';
 
@@ -52,7 +53,16 @@ export const msgNoAccess = (repo: string, login: string): string =>
   `claude-fleet: the GitHub App isn't installed on ${repo.slice(0, repo.indexOf('/'))}, or ${login} doesn't have access to ${repo}.`;
 export const msgUnauthorized = (repo: string): string =>
   `claude-fleet: GitHub refused the client secret or your sign-in (401) for ${repo}. Check the client secret in Settings → Account, or sign in again.`;
-export const msgRefused = (repo: string, status: number): string => `claude-fleet: GitHub refused a token for ${repo}: ${status}.`;
+export const msgRefused = (repo: string, status: number, githubMessage?: string): string =>
+  `claude-fleet: GitHub refused a token for ${repo}: ${status}${githubMessage ? ` (${githubMessage.replace(/\.$/, '')})` : ''}.`;
+export const msgPermissions = (repo: string, level: GithubAccessLevel, permissions: Permissions): string =>
+  `claude-fleet: GitHub refused a ${level} token for ${repo}: the GitHub App installation on ${repo.slice(0, repo.indexOf('/'))} or your sign-in doesn't grant ${formatPermissions(permissions)}. ` +
+  'Accept the app\'s updated permissions on the installation, or sign in again in Settings → Account.';
+
+const formatPermissions = (p: Permissions): string =>
+  Object.entries(p)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(', ');
 
 /** D211: the level is a ceiling; each token asks for exactly this. */
 export function levelPermissions(level: GithubAccessLevel): Permissions {
@@ -87,6 +97,8 @@ export interface TokenBrokerLogEntry {
   expiresAt?: number;
   /** Why a revoke ran. */
   cause?: RevokeCause;
+  /** GitHub's own error message on a refusal (bounded, token-masked). */
+  githubMessage?: string;
   /** Revoke attempt number, from 1. */
   attempt?: number;
   /** After a failed revoke: retried this run, left for the next start, or dropped (GitHub says the token is already invalid). */
@@ -155,17 +167,35 @@ function auditOf(e: JournalEntry, cause: RevokeCause): Omit<TokenBrokerLogEntry,
   return { workspaceId: e.workspaceId, repo: e.repo, login: e.login, level: e.level, issuedAt: e.issuedAt, expiresAt: e.expiresAt, cause };
 }
 
-function refusal(err: unknown, repo: string, login: string | null): { message: string; code: string; refused: boolean } {
-  const e = err as { name?: unknown; githubStatus?: unknown };
+/** What the scope request asked for: read-only repos are clamped as scopeUserToken clamps them. */
+function requested(repo: string, level: GithubAccessLevel): Permissions {
+  const p = levelPermissions(level);
+  return DESKTOP_READ_ONLY_REPOS.includes(repo.toLowerCase()) ? clampToRead(p) : p;
+}
+
+/** `scope` is set for a failed token scope request; other GitHub calls (visibility) keep the 403/404/422 no-access line. */
+function refusal(
+  err: unknown,
+  repo: string,
+  login: string | null,
+  scope?: { level: GithubAccessLevel }
+): { message: string; code: string; refused: boolean; githubMessage?: string } {
+  const e = err as { name?: unknown; githubStatus?: unknown; githubMessage?: unknown };
   const gs = typeof e?.githubStatus === 'number' ? e.githubStatus : null;
-  if (gs === 401) return { message: msgUnauthorized(repo), code: '401', refused: true };
+  const gm = e?.name === 'GithubScopeError' && typeof e.githubMessage === 'string' && e.githubMessage ? e.githubMessage : undefined;
+  const withGm = gm ? { githubMessage: gm } : {};
+  const noAccess = (status: number): string => (login && repo.includes('/') ? msgNoAccess(repo, login) : msgRefused(repo, status, gm));
+  if (gs === 401) return { message: msgUnauthorized(repo), code: '401', refused: true, ...withGm };
   if (gs !== null && [403, 404, 422].includes(gs)) {
-    return { message: login && repo.includes('/') ? msgNoAccess(repo, login) : msgRefused(repo, gs), code: String(gs), refused: true };
+    const r = { code: String(gs), refused: true, ...withGm };
+    if (!scope || gs === 404 || /not installed/i.test(gm ?? '')) return { message: noAccess(gs), ...r };
+    if (/permission/i.test(gm ?? '') && repo.includes('/')) return { message: msgPermissions(repo, scope.level, requested(repo, scope.level)), ...r };
+    return { message: msgRefused(repo, gs, gm), ...r };
   }
   const code = gs !== null ? String(gs) : typeof e?.name === 'string' ? e.name.slice(0, 64) : 'Error';
   // Only GithubScopeError's own message is known token-free.
   const detail = e?.name === 'GithubScopeError' && err instanceof Error ? err.message.slice(0, 160) : 'unexpected error';
-  return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false };
+  return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false, ...withGm };
 }
 
 export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'visibility' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered' | 'not-journaled' | 'restart';
@@ -216,8 +246,8 @@ export class GithubTokenBroker {
       try {
         t = await minter.mint(repo!, levelPermissions(level));
       } catch (err) {
-        const r = refusal(err, shown, login);
-        this.log({ workspaceId: callerId, repo: shown, outcome: r.refused ? 'refused' : 'error', code: r.code, login, level });
+        const r = refusal(err, shown, login, { level });
+        this.log({ workspaceId: callerId, repo: shown, outcome: r.refused ? 'refused' : 'error', code: r.code, login, level, ...(r.githubMessage ? { githubMessage: r.githubMessage } : {}) });
         throw new GithubTokenError(r.message);
       }
       const issuedAt = this.now();
@@ -256,7 +286,7 @@ export class GithubTokenBroker {
     } catch (err) {
       if (err instanceof GithubTokenError) throw err;
       const r = refusal(err, shown, login);
-      this.log({ workspaceId: callerId, repo: shown, outcome: 'error', code: r.code, ...(login ? { login } : {}) });
+      this.log({ workspaceId: callerId, repo: shown, outcome: 'error', code: r.code, ...(login ? { login } : {}), ...(r.githubMessage ? { githubMessage: r.githubMessage } : {}) });
       throw new GithubTokenError(r.message);
     }
   }
