@@ -3,7 +3,6 @@
 // client secret and notices.
 import {
   DEFAULT_GITHUB_ACCESS_LEVEL,
-  GITHUB_GRANT_DURATIONS,
   MAX_GITHUB_RULES,
   PATTERN_RULE,
   liveRules,
@@ -12,7 +11,6 @@ import {
   type GithubAccess,
   type GithubAccessLevel,
   type GithubClientSecretStatus,
-  type GithubGrantDuration,
   type GithubReadiness,
   type GithubRequestPolicy,
   type GithubRule,
@@ -20,6 +18,9 @@ import {
   type RepoVisibility
 } from '../../preload/githubTokenTypes';
 import { githubClientIdKind } from '../../preload/githubClientId';
+import { clockLeft } from '../../preload/accessRequests';
+
+export { ANSWER_ARM_MS, allowLabel, expiresLabel } from './accessRequestView';
 
 export const LEVELS: ReadonlyArray<{ value: GithubAccessLevel; label: string }> = [
   { value: 'read', label: 'Read' },
@@ -131,16 +132,6 @@ export function formGithubAccess(
   return sameAccess(opened, current) ? undefined : current;
 }
 
-/** "always", or the time left on a temporary row. */
-export function expiresLabel(r: Pick<GithubRule, 'expiresAt'>, now: number): string {
-  if (r.expiresAt === null) return 'always';
-  const m = Math.max(0, Math.ceil((r.expiresAt - now) / 60_000));
-  if (m < 60) return `${m}m left`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ${m % 60}m left`;
-  return `${Math.floor(h / 24)}d ${h % 24}h left`;
-}
-
 export interface CoverCounts {
   total: number;
   public: number;
@@ -171,17 +162,9 @@ export function checkedLine(checkedAt: number, now: number): string {
   return `Checked ${m < 1 ? 'just now' : `${m} min ago`} · refreshes every 10 min`;
 }
 
-/** How long the popup's Allow and Deny stay disabled after a request (or its level) appears. */
-export const ANSWER_ARM_MS = 800;
-
 /** The popup's footer countdown, m:ss. */
 export function timeoutLine(timeoutAt: number, now: number): string {
-  const s = Math.max(0, Math.ceil((timeoutAt - now) / 1000));
-  return `The command times out in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
-export function allowLabel(d: GithubGrantDuration): string {
-  return d === 'forever' ? 'Allow forever' : `Allow for ${GITHUB_GRANT_DURATIONS.find((x) => x.value === d)?.label ?? d}`;
+  return `The command times out in ${clockLeft(timeoutAt, now)}`;
 }
 
 export function scopeLabel(t: Pick<GithubRule, 'public' | 'private'>, owner: string): string {

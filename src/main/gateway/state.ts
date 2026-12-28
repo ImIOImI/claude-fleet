@@ -1,7 +1,8 @@
 // Builds the gatekeeper's desired state (CONTRACT.md `PUT /v1/state`) from
 // manifests and live facts. Pure.
 
-import type { NetworkSubject, WorkspaceNetwork } from '../../preload/networkPolicy.js';
+import type { NetworkSubject, SubjectPolicy, WorkspaceNetwork } from '../../preload/networkPolicy.js';
+import { WHOLE_INTERNET, type NetworkGrant } from '../../preload/networkAccess.js';
 import { BROKER_SNI_PORT, BROKER_TCP_PORT, PROXY_PORT } from './constants.js';
 import type { GatewayService } from './services.js';
 
@@ -45,8 +46,30 @@ export interface WorkspaceFacts {
   services?: GatewayService[];
   /** Patterns for the workspace's configured model endpoint (allowed automatically, D251). */
   endpointPatterns?: string[];
-  /** Time-limited grants (PR 4). Expired ones are dropped. */
+  /** Time-limited grants. Expired ones are dropped. */
   grants?: GatewayAllow[];
+  /** Per subject: the expiry of a live "whole internet" grant, which turns that subject's internet category to allow. */
+  internetUntil?: Partial<Record<NetworkSubject, number>>;
+}
+
+/** Manifest `networkGrants` → allow entries plus whole-internet expiries. */
+export function grantFacts(grants: readonly NetworkGrant[] | undefined): Pick<WorkspaceFacts, 'grants' | 'internetUntil'> {
+  const allow: GatewayAllow[] = [];
+  const internetUntil: Partial<Record<NetworkSubject, number>> = {};
+  for (const g of grants ?? []) {
+    for (const pattern of g.patterns) {
+      if (pattern === WHOLE_INTERNET) internetUntil[g.subject] = Math.max(internetUntil[g.subject] ?? 0, g.expiresAt);
+      else allow.push({ pattern, subject: g.subject, expiresAt: g.expiresAt });
+    }
+  }
+  return { grants: allow, internetUntil };
+}
+
+function subjectPolicy(f: WorkspaceFacts, subject: NetworkSubject, now: number): SubjectPolicy {
+  const p = { ...f.network[subject] };
+  const until = f.internetUntil?.[subject];
+  if (until !== undefined && until > now) p.internet = 'allow';
+  return p;
 }
 
 export interface BuildStateInput {
@@ -100,8 +123,8 @@ export function buildGatewayState(input: BuildStateInput): GatewayState {
       services: (f.services ?? []).map((x) => ({ ...x, names: [...x.names] })),
       ...(input.windows && f.workspaceIp ? { brokerSni: { target: `${f.workspaceIp}:${BROKER_TCP_PORT}` } } : {}),
       policy: {
-        workspace: { ...f.network.workspace },
-        containers: { ...f.network.containers },
+        workspace: subjectPolicy(f, 'workspace', now),
+        containers: subjectPolicy(f, 'containers', now),
         allow: allowList(f, now)
       }
     });

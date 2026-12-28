@@ -30,6 +30,7 @@ import { contextBarSummary } from './contextBarSource';
 import { clearOnVaultChange, consumeRestart, dismissEnv, recreateBanner, requestRestart, startAction, startPromptNote, credsRecreateCopy, undismissEnv } from './envStale';
 import { EnvStaleStartDialog, type StartChoice } from './components/EnvStaleStartDialog';
 import { GithubAccessRequestModal } from './components/GithubAccessRequestModal';
+import { NetworkAccessRequestModal } from './components/NetworkAccessRequestModal';
 import { busyClaudeIdSet, openSessionMap, type OpenTabRef } from './busySessions';
 import { mergeWaitingSessionIds } from './waitingSessions';
 import {
@@ -64,7 +65,7 @@ import { InboxChip } from './components/InboxChip';
 import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
-import type { AwsStatus, GithubAccess, GithubAccessRequestView } from '../../preload';
+import type { AwsStatus, GithubAccess, GithubAccessRequestView, NetworkAccessRequestView } from '../../preload';
 import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
@@ -284,6 +285,19 @@ export function App() {
       () => undefined
     );
     const off = window.api.github.onAccessRequests(setGithubRequests);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  const [networkRequests, setNetworkRequests] = useState<NetworkAccessRequestView[]>([]);
+  useEffect(() => {
+    let live = true;
+    window.api.network.accessRequests().then(
+      (l) => live && setNetworkRequests(l),
+      () => undefined
+    );
+    const off = window.api.network.onAccessRequests(setNetworkRequests);
     return () => {
       live = false;
       off();
@@ -1420,6 +1434,7 @@ export function App() {
         docker: submit.docker,
         // At create, so the container gets its GitHub wiring without a recreate.
         githubAccess: kind === 'container' ? submit.githubAccess ?? undefined : undefined,
+        network: kind === 'container' ? submit.network : undefined,
         mirror: submit.mirror
       });
     } catch (err) {
@@ -2210,6 +2225,7 @@ export function App() {
         />
       )}
       {githubRequests.length > 0 && <GithubAccessRequestModal request={githubRequests[0]} more={githubRequests.length - 1} />}
+      {githubRequests.length === 0 && networkRequests.length > 0 && <NetworkAccessRequestModal request={networkRequests[0]} more={networkRequests.length - 1} />}
       {dragging && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-overlay-card">

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeNetwork, type WorkspaceNetwork } from '../preload/networkPolicy';
-import { registerNetworkIpc, type NetworkIpcDeps } from './networkIpc';
+import { NETWORK_CHANNELS, registerNetworkIpc, type NetworkAccessIpcApi, type NetworkIpcDeps } from './networkIpc';
 
 const ID = '01KW0000000000000000000000';
 
@@ -17,9 +17,15 @@ function setup(kind: 'container' | 'local' | null = 'container') {
     broadcast: vi.fn(),
     onApplyError: vi.fn()
   };
-  registerNetworkIpc({ handle: (ch: string, fn: (e: unknown, ...a: unknown[]) => unknown) => handlers.set(ch, fn) } as never, deps);
+  const access: NetworkAccessIpcApi = {
+    accessRequests: vi.fn(() => []),
+    answerAccessRequest: vi.fn(async () => undefined),
+    grants: vi.fn(async () => []),
+    revokeGrant: vi.fn(async () => undefined)
+  };
+  registerNetworkIpc({ handle: (ch: string, fn: (e: unknown, ...a: unknown[]) => unknown) => handlers.set(ch, fn) } as never, deps, access);
   const call = (ch: string, ...a: unknown[]) => handlers.get(ch)!({}, ...a);
-  return { deps, call };
+  return { deps, call, access, handlers };
 }
 
 describe('network IPC', () => {
@@ -51,5 +57,18 @@ describe('network IPC', () => {
     await expect(setup().call('network:get', 42)).rejects.toThrow();
     await expect(setup('local').call('network:get', ID)).rejects.toThrow(/container workspaces only/);
     await expect(setup(null).call('network:set', ID, {})).rejects.toThrow(/no workspace/);
+  });
+
+  it('registers every channel and validates access-request ids and workspace kinds', async () => {
+    const { handlers, call, access } = setup();
+    expect([...handlers.keys()].sort()).toEqual([...NETWORK_CHANNELS].sort());
+    await expect(call('network:answerAccessRequest', 'bad id!', { allow: false })).rejects.toThrow(/Bad request id/);
+    await call('network:answerAccessRequest', 'req-1', { allow: false });
+    expect(access.answerAccessRequest).toHaveBeenCalledWith('req-1', { allow: false });
+    await expect(call('network:revokeGrant', ID, '../x')).rejects.toThrow(/Bad grant id/);
+    await call('network:revokeGrant', ID, 'g1');
+    expect(access.revokeGrant).toHaveBeenCalledWith(ID, 'g1');
+    await expect(setup('local').call('network:grants', ID)).rejects.toThrow(/container workspaces only/);
+    expect(await call('network:grants', ID)).toEqual([]);
   });
 });

@@ -299,6 +299,17 @@ export function setGithubTokenHandlers(h: GithubTokenHandlers | null): void {
   githubTokenHandlers = h;
 }
 
+/** Injected by the desktop: backs request_network_access for `callerId` (gateway/accessRequests.ts). */
+export type NetworkAccessHandler = (
+  callerId: string,
+  params: { destination: unknown; for: unknown; reason: unknown }
+) => Promise<{ granted: true; expiresAt: string | null } | { granted: false; message: string }>;
+let networkAccessHandler: NetworkAccessHandler | null = null;
+const NETWORK_NOT_AVAILABLE = 'claude-fleet: network access requests are only available in container workspaces.';
+export function setNetworkAccessHandler(h: NetworkAccessHandler | null): void {
+  networkAccessHandler = h;
+}
+
 async function githubToken(method: string, params: Record<string, unknown>, callerId: string): Promise<unknown> {
   if (!githubTokenHandlers) throw new RpcError(-32001, GITHUB_NOT_AVAILABLE);
   try {
@@ -648,7 +659,7 @@ const SLOW_RESOLVE_MS = 2_000;
 const SLOW_TOTAL_MS = 10_000;
 
 /** Tools that block on the user by design; no stall breadcrumb. */
-const WAITS_FOR_USER: ReadonlySet<string> = new Set(['request_github_access']);
+const WAITS_FOR_USER: ReadonlySet<string> = new Set(['request_github_access', 'request_network_access']);
 
 export async function callTool(params: Record<string, unknown>, callerId: string): Promise<unknown> {
   const name = params.name as string;
@@ -1111,6 +1122,25 @@ export const TOOLS: Tool[] = [
     run: async (_rs, a, ctx) => {
       if (!githubTokenHandlers?.ask) throw new Error(GITHUB_NOT_AVAILABLE);
       const r = await githubTokenHandlers.ask(ctx.callerId, { repo: a.repo, level: a.level, reason: a.reason, op: 'request_github_access' });
+      return r.granted ? { granted: true, ...(r.expiresAt ? { expiresAt: r.expiresAt } : {}) } : { granted: false, message: r.message };
+    }
+  },
+  {
+    name: 'request_network_access',
+    description:
+      "Ask the user to let THIS container workspace, or the containers it launches, connect to a destination its network policy doesn't allow. " +
+      'Raises a popup in the app and blocks until the user answers (up to 2 min). Args: destination (required, host:port, e.g. pypi.org:443 or 10.0.20.10:11434), ' +
+      "for (workspace | containers; default workspace), reason (≤300 chars, shown to the user). For a machine on the user's computer or local network, give its IP address. " +
+      'Returns { granted, expiresAt? } (expiresAt ISO; absent when permanent) or { granted: false, message }. ' +
+      'Allowed destinations return granted at once. Connections through the proxy ask by themselves too; use this to ask ahead of time with a reason.',
+    inputSchema: {
+      type: 'object',
+      properties: { destination: { type: 'string' }, for: { type: 'string', enum: ['workspace', 'containers'] }, reason: { type: 'string' } },
+      required: ['destination']
+    },
+    run: async (_rs, a, ctx) => {
+      if (!networkAccessHandler) throw new Error(NETWORK_NOT_AVAILABLE);
+      const r = await networkAccessHandler(ctx.callerId, { destination: a.destination, for: a.for, reason: a.reason });
       return r.granted ? { granted: true, ...(r.expiresAt ? { expiresAt: r.expiresAt } : {}) } : { granted: false, message: r.message };
     }
   },

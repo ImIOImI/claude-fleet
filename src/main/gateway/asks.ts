@@ -1,10 +1,14 @@
-// On-demand network requests (D253). The handler is pluggable: the popup
-// (PR 4) replaces the default, which denies and records an audit row.
+// On-demand network requests (D253). The handler is pluggable: the app's
+// popup (`accessRequests.ts`) replaces the default, which denies and records an
+// audit row.
 
-import type { AskEvent, GatekeeperClient } from './control.js';
+import { ControlHttpError, type AskEvent, type DecisionEvent, type GatekeeperClient } from './control.js';
 
 export type AskDecision = 'allow' | 'deny';
-export type AskHandler = (ask: AskEvent) => Promise<AskDecision>;
+/** Null leaves the ask unanswered; the gateway times it out. */
+export type AskHandler = (ask: AskEvent) => Promise<AskDecision | null>;
+/** A gatekeeper `decision` event for an ask (timeout, or settled by a state push). */
+export type AskSettledListener = (e: DecisionEvent & { askId: string }) => void;
 
 export interface AskAudit {
   (row: { ask: AskEvent; decision: AskDecision; reason: string }): void;
@@ -19,25 +23,42 @@ export function denyingAskHandler(audit: AskAudit): AskHandler {
 
 export class AskRouter {
   private handler: AskHandler;
+  private onSettled: AskSettledListener | null = null;
 
   constructor(private readonly fallback: AskHandler) {
     this.handler = fallback;
   }
 
   /** Null restores the default. */
-  setHandler(h: AskHandler | null): void {
+  setHandler(h: AskHandler | null, onSettled?: AskSettledListener | null): void {
     this.handler = h ?? this.fallback;
+    this.onSettled = h ? (onSettled ?? null) : null;
   }
 
-  /** Runs the handler and posts its decision; a throwing handler denies. */
-  async handle(client: Pick<GatekeeperClient, 'decideAsk'>, ask: AskEvent): Promise<AskDecision> {
-    let decision: AskDecision;
+  settled(e: DecisionEvent): void {
+    if (!e.askId || !this.onSettled) return;
     try {
-      decision = (await this.handler(ask)) === 'allow' ? 'allow' : 'deny';
+      this.onSettled(e as DecisionEvent & { askId: string });
+    } catch {
+      /* a listener never breaks the event stream */
+    }
+  }
+
+  /** Runs the handler and posts its decision; a throwing handler denies. An ask the gateway already settled (404) is not an error. */
+  async handle(client: Pick<GatekeeperClient, 'decideAsk'>, ask: AskEvent): Promise<AskDecision | null> {
+    let decision: AskDecision | null;
+    try {
+      const d = await this.handler(ask);
+      decision = d === null ? null : d === 'allow' ? 'allow' : 'deny';
     } catch {
       decision = 'deny';
     }
-    await client.decideAsk(ask.askId, decision);
+    if (decision === null) return null;
+    try {
+      await client.decideAsk(ask.askId, decision);
+    } catch (e) {
+      if (!(e instanceof ControlHttpError && e.status === 404)) throw e;
+    }
     return decision;
   }
 }

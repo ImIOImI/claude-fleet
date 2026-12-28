@@ -31,6 +31,7 @@ import { sanitizeAwsRoleNames } from './aws/catalog.js';
 import { withAwsRolesLock } from './awsRoles.js';
 import { sanitizeGithubAccess, type GithubAccess } from '../preload/githubTokenTypes.js';
 import { normalizeNetwork, type WorkspaceNetwork } from '../preload/networkPolicy.js';
+import { sanitizeNetworkGrants, type NetworkGrant } from '../preload/networkAccess.js';
 
 export type WorkspaceState = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
@@ -231,6 +232,8 @@ export interface WorkspaceSpec {
   docker?: WorkspaceDocker;
   /** kind 'container' only: network policy and mode (D251/D258). Absent ⇒ DEFAULT_NETWORK. Written via network:set. */
   network?: WorkspaceNetwork;
+  /** kind 'container' only: temporary grants from approved network access requests. Written by the network access service. */
+  networkGrants?: NetworkGrant[];
   /** Local and container only: remote workspaces this one publishes transcripts to. */
   publish?: WorkspacePublish;
   /** Durable-transcript-mirror defaults. Factory `on`/`delete` when absent. */
@@ -445,6 +448,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       githubAccess: kind === 'container' ? sanitizeGithubAccess((parsed as { githubAccess?: unknown }).githubAccess) : undefined,
       docker: sanitizeDocker(kind, (parsed as { docker?: unknown }).docker),
       network: sanitizeNetwork(kind, (parsed as { network?: unknown }).network),
+      networkGrants: kind === 'container' ? sanitizeNetworkGrants((parsed as { networkGrants?: unknown }).networkGrants) : undefined,
       publish: kind === 'remote' ? undefined : sanitizePublish((parsed as { publish?: unknown }).publish),
       mirror: {
         default: parsed.mirror?.default === 'off' ? 'off' : FACTORY_MIRROR.default,
@@ -508,13 +512,20 @@ export function manifestInvariant(spec: WorkspaceSpec): string | null {
   return null;
 }
 
-/** Writes `spec` but keeps the on-disk `awsRoles` and `githubAccess`: a writer holding an older
- *  read must not restore a removed role or repository. Only aws:setWorkspaceRoles/the role
- *  service and github:setWorkspaceAccess change them. */
+/** Writes `spec` but keeps the on-disk `awsRoles`, `githubAccess`, `network` and `networkGrants`: a
+ *  writer holding an older read must not restore a removed role, repository or grant, or drop an
+ *  approval. Only their own services (aws:setWorkspaceRoles, github:setWorkspaceAccess, network:set
+ *  and network access requests) change them. */
 export function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
   return withAwsRolesLock(async () => {
     const onDisk = spec.kind === 'container' ? await readWorkspaceManifest(spec.id) : null;
-    await writeManifestFile({ ...spec, awsRoles: onDisk?.awsRoles, githubAccess: onDisk?.githubAccess });
+    await writeManifestFile({
+      ...spec,
+      awsRoles: onDisk?.awsRoles,
+      githubAccess: onDisk?.githubAccess,
+      network: onDisk ? onDisk.network : spec.network,
+      networkGrants: onDisk?.networkGrants
+    });
   });
 }
 
