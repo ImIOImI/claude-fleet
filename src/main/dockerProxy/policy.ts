@@ -2,6 +2,8 @@
 // Pure apart from the injected `Resolver`, which answers ownership questions.
 
 import { OWNER_LABEL, workspaceNetworkName } from '../workspaceNetwork.js';
+import { EGRESS_NETWORK, GATEWAY_CONTAINER } from '../gateway/constants.js';
+import { isReservedAlias } from '../gateway/services.js';
 
 export const MAX_OWNED_CONTAINERS = 32;
 export const PORTS_WARNING =
@@ -11,6 +13,8 @@ const RESERVED_LABEL_PREFIXES = ['com.claude-fleet.', 'claude-fleet.'];
 
 export interface PolicyCtx {
   workspaceId: string;
+  /** Set when the workspace container is behind the network gateway (on `ws-<id>`, D248). */
+  gateway?: { backNetwork: string };
 }
 
 export type Ownership = 'owned' | 'foreign' | 'missing';
@@ -168,6 +172,30 @@ function containerRef(mode: unknown): string | null {
   return typeof mode === 'string' && mode.startsWith('container:') ? mode.slice('container:'.length) : null;
 }
 
+/** The gateway and the workspace's own container, by name, with a message naming why. */
+export function protectedContainer(ref: string, ctx: PolicyCtx): Refusal | null {
+  const r = ref.replace(/^\//, '');
+  if (r === GATEWAY_CONTAINER) return refuse(403, `${GATEWAY_CONTAINER} is the network gateway; a workspace can't use it`);
+  if (r === `cf-${ctx.workspaceId}`) return refuse(403, `cf-${ctx.workspaceId} is this workspace's own container; it can't be used through the proxy`);
+  return null;
+}
+
+/** `ws-*`, `back-*` other than the workspace's own, and `fleet-egress`: nothing joins them from a workspace (D256). */
+export function gatewayNetworkRefusal(name: string, ctx: PolicyCtx): Refusal | null {
+  if (ctx.gateway && name === ctx.gateway.backNetwork) return null;
+  if (name === EGRESS_NETWORK || name.startsWith('ws-') || name.startsWith('back-')) {
+    return refuse(403, `${name} is a gateway network; nothing can join it from a workspace`);
+  }
+  return null;
+}
+
+function aliasRefusal(aliases: unknown, where: string): Refusal | null {
+  if (isEmpty(aliases)) return null;
+  if (!Array.isArray(aliases)) return deniedField(`${where} Aliases`);
+  const bad = aliases.find((a) => typeof a !== 'string' || isReservedAlias(a));
+  return bad === undefined ? null : refuse(400, `network alias ${String(bad)} is reserved for claude-fleet`);
+}
+
 export function isRunnerImageRef(ref: string): boolean {
   return ref.toLowerCase().startsWith(RUNNER_REPO_PREFIX) || /(^|\/)claude-fleet\//.test(repoOf(ref));
 }
@@ -246,6 +274,8 @@ export interface CreatePlan {
   networks: string[];
   /** Named volumes that don't exist yet; created owned before the container. */
   createVolumes: string[];
+  /** Behind the gateway: connect the new container to `back-<id>` after create (it's on another network). */
+  joinBack: boolean;
 }
 
 /** `name` query param on container create. */
@@ -272,6 +302,7 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
   if (extra) return deniedField(extra, 'is not a field claude-fleet allows');
   const label = reservedLabel(raw.Labels);
   if (label) return deniedField(`label ${label}`);
+  if (typeof raw.Hostname === 'string' && isReservedAlias(raw.Hostname)) return refuse(400, `Hostname ${raw.Hostname} is reserved for claude-fleet`);
 
   const host: Obj = isObj(raw.HostConfig) ? { ...raw.HostConfig } : {};
   for (const k of HOSTCONFIG_REFUSED) if (!isEmpty(host[k])) return deniedField(`HostConfig.${k}`);
@@ -299,8 +330,11 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
     return deniedField('HostConfig.LogConfig');
   }
 
-  const foreignContainer = async (field: string, ref: string): Promise<Refusal | null> =>
-    (await resolver.container(ref)) === 'owned' ? null : deniedField(`${field} container:${ref}`, 'must name a container this workspace owns');
+  const foreignContainer = async (field: string, ref: string): Promise<Refusal | null> => {
+    const p = protectedContainer(ref, ctx);
+    if (p) return refuse(400, `${field} container:${ref} is not allowed: ${p.message.slice('claude-fleet: '.length)}`);
+    return (await resolver.container(ref)) === 'owned' ? null : deniedField(`${field} container:${ref}`, 'must name a container this workspace owns');
+  };
 
   for (const k of ['PidMode', 'IpcMode', 'UTSMode', 'CgroupnsMode'] as const) {
     const v = host[k] ?? '';
@@ -352,10 +386,11 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
     }
   }
 
-  const ownNet = workspaceNetworkName(ctx.workspaceId);
+  const ownNet = ctx.gateway ? ctx.gateway.backNetwork : workspaceNetworkName(ctx.workspaceId);
   const mode = host.NetworkMode ?? '';
   if (typeof mode !== 'string') return deniedField('HostConfig.NetworkMode');
   const networks: string[] = [];
+  const shared = containerRef(mode) !== null || mode === 'none';
   if (mode === '' || mode === 'default') {
     host.NetworkMode = ownNet;
     networks.push(ownNet);
@@ -366,7 +401,11 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
     if (ref !== null) {
       const r = await foreignContainer('HostConfig.NetworkMode', ref);
       if (r) return r;
+    } else if (mode === ownNet) {
+      networks.push(mode);
     } else {
+      const g = gatewayNetworkRefusal(mode, ctx);
+      if (g) return g;
       if ((await resolver.network(mode)) !== 'owned') return deniedField(`HostConfig.NetworkMode ${mode}`, 'must name a network this workspace owns');
       networks.push(mode);
     }
@@ -385,10 +424,16 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
       }
       for (const [name, ep] of Object.entries(eps)) {
         if (isObj(ep) && (!isEmpty(ep.Links) || !isEmpty(ep.DriverOpts))) return deniedField(`NetworkingConfig.EndpointsConfig.${name} Links/DriverOpts`);
+        if (isObj(ep)) {
+          const a = aliasRefusal(ep.Aliases, `NetworkingConfig.EndpointsConfig.${name}`);
+          if (a) return a;
+        }
         if (name === ownNet || networks.includes(name)) {
           if (!networks.includes(name)) networks.push(name);
           continue;
         }
+        const g = gatewayNetworkRefusal(name, ctx);
+        if (g) return g;
         if ((await resolver.network(name)) !== 'owned') return deniedField(`network ${name}`, 'must be a network this workspace owns');
         networks.push(name);
       }
@@ -405,7 +450,8 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
     body: { ...raw, Labels: withOwner(raw.Labels, ctx), HostConfig: host },
     warnings,
     networks,
-    createVolumes
+    createVolumes,
+    joinBack: !!ctx.gateway && !shared && !networks.includes(ctx.gateway.backNetwork)
   };
 }
 
@@ -432,7 +478,7 @@ export function checkNetworkCreate(raw: unknown, ctx: PolicyCtx): Decision<{ bod
   const extra = unknownKey(raw, NETWORK_KEYS);
   if (extra) return deniedField(`network ${extra}`);
   if (typeof raw.Name !== 'string' || raw.Name === '') return refuse(400, 'network Name is required');
-  if (raw.Name.startsWith('fleet-')) return refuse(400, `network name ${raw.Name} is reserved`);
+  if (/^(fleet|ws|back)-/.test(raw.Name)) return refuse(400, `network name ${raw.Name} is reserved`);
   if (!isEmpty(raw.Driver) && raw.Driver !== 'bridge') return deniedField(`network driver ${String(raw.Driver)}`, 'is not allowed; use bridge');
   if (!isEmpty(raw.Scope) && raw.Scope !== 'local') return deniedField(`network Scope ${String(raw.Scope)}`);
   if (!isEmpty(raw.Options)) return deniedField('network Options');
@@ -444,13 +490,18 @@ export function checkNetworkCreate(raw: unknown, ctx: PolicyCtx): Decision<{ bod
   }
   const label = reservedLabel(raw.Labels);
   if (label) return deniedField(`label ${label}`);
-  return { ok: true, body: { ...raw, Driver: 'bridge', Labels: withOwner(raw.Labels, ctx) } };
+  // Behind the gateway an owned network has no route out; the gateway reaches its containers over `back-<id>` (D248).
+  return { ok: true, body: { ...raw, Driver: 'bridge', ...(ctx.gateway ? { Internal: true } : {}), Labels: withOwner(raw.Labels, ctx) } };
 }
 
 export function connectTarget(raw: unknown): Decision<{ container: string }> {
   if (!isObj(raw) || typeof raw.Container !== 'string' || raw.Container === '') return refuse(400, 'Container is required');
   const ep = raw.EndpointConfig;
   if (isObj(ep) && (!isEmpty(ep.Links) || !isEmpty(ep.DriverOpts))) return deniedField('EndpointConfig Links/DriverOpts');
+  if (isObj(ep)) {
+    const a = aliasRefusal(ep.Aliases, 'EndpointConfig');
+    if (a) return a;
+  }
   return { ok: true, container: raw.Container };
 }
 

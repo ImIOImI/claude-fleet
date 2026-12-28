@@ -11,7 +11,7 @@ import { listImages } from '../imageLibrary.js';
 import { listWorkspaceManifests } from '../workspaces.js';
 import { ImageStore } from './images.js';
 import { repoOf } from './policy.js';
-import { DockerProxy } from './server.js';
+import { DockerProxy, type ProxyGateway } from './server.js';
 import { DockerTlsListener } from './tls.js';
 
 export const CONTAINER_DOCKER_DIR = '/run/fleet-docker';
@@ -142,6 +142,16 @@ async function rotateClientCert(userData: string, id: string, listener: DockerTl
   listener.pin(id, c.fingerprint);
 }
 
+/** Lazy: `gateway/index.ts` imports this module. */
+function gatewayHooks(id: string): ProxyGateway {
+  return {
+    backNetwork: async () => (await import('../gateway/index.js')).gatewayProxyHooks(id).backNetwork(),
+    containersChanged: () => {
+      void import('../gateway/index.js').then((g) => g.gatewayProxyHooks(id).containersChanged());
+    }
+  };
+}
+
 export function isDockerProxyRunning(id: string): boolean {
   return proxies.has(id);
 }
@@ -164,6 +174,7 @@ export async function ensureDockerProxy(id: string): Promise<void> {
     workspaceContainer: `cf-${id}`,
     protectedRepos,
     ownedElsewhere: (imageId) => ownedByOtherWorkspace(id, imageId),
+    gateway: gatewayHooks(id),
     onError: (message) => logError({ source: 'main', level: 'warn', type: 'docker-proxy', message, workspaceId: id })
   });
   proxies.set(id, proxy);

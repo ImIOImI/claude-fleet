@@ -4,6 +4,7 @@ import { FakeDocker } from './__fixtures__/fakeDocker';
 import { GATEWAY_IMAGE } from './constants';
 import type { GatekeeperEvent } from './control';
 import { GatewayManager, type GatewayManagerDeps, type GatewayWorkspaceRef } from './manager';
+import type { OwnedContainerInfo } from './services';
 import type { GatewayState } from './state';
 
 const A = '01KWAAAAAAAAAAAAAAAAAAAAAA';
@@ -16,6 +17,7 @@ function setup(over: Partial<GatewayManagerDeps> = {}) {
   let emit: (e: GatekeeperEvent) => void = () => {};
   const workspaces: GatewayWorkspaceRef[] = [{ id: A, dockerEnabled: true }];
   const logs: string[] = [];
+  const owned: OwnedContainerInfo[] = [];
   const client = {
     health: vi.fn(async () => ({ ok: true, stateRevision: pushed.at(-1)?.revision ?? 0 })),
     putState: vi.fn(async (s: GatewayState) => {
@@ -44,6 +46,8 @@ function setup(over: Partial<GatewayManagerDeps> = {}) {
       return c ? { id: c.Id, name: `cf-${id}`, networks: c.NetworkSettings?.Networks ?? null } : null;
     },
     makeClient: async () => client,
+    listOwnedContainers: async () => structuredClone(owned),
+    servicesDebounceMs: 0,
     daemonInfo: async () => ({ operatingSystem: 'Docker Desktop' }),
     resolveHostIps: async () => ['192.168.65.254'],
     mcpPort: 7071,
@@ -54,7 +58,7 @@ function setup(over: Partial<GatewayManagerDeps> = {}) {
     clearInterval: () => {},
     ...over
   });
-  return { d, m, pushed, decisions, emit: (e: GatekeeperEvent) => emit(e), workspaces, logs, client };
+  return { d, m, pushed, decisions, emit: (e: GatekeeperEvent) => emit(e), workspaces, logs, client, owned };
 }
 
 async function createWorkspace(t: ReturnType<typeof setup>, id: string) {
@@ -170,5 +174,74 @@ describe('GatewayManager', () => {
     expect(s.broker).toEqual({ port: 7073 });
     expect(s.workspaces[0].appEndpoints.map((e) => e.port)).toEqual([7071, 7072]);
     expect(s.workspaces[0].brokerSni?.target).toMatch(/:7070$/);
+  });
+
+  it('creates back-<id> on first need with the gateway aliased cf-gateway, and pushes the containers listener', async () => {
+    const t = setup();
+    await createWorkspace(t, A);
+    await t.m.workspaceUp(A);
+    const gw = t.d.containers.get('cf-gateway')!.Id;
+    expect(await t.m.backNetwork(A)).toBe(`back-${A}`);
+    expect(t.d.networks.get(`back-${A}`)!.Internal).toBe(true);
+    expect(t.d.calls).toContain(`connect back-${A} ${gw} cf-gateway`);
+    expect(t.pushed.at(-1)!.workspaces[0].listeners.containers?.address).toMatch(/^172\.29\./);
+    const pushes = t.pushed.length;
+    await t.m.backNetwork(A);
+    expect(t.pushed.length).toBe(pushes);
+  });
+
+  it('forwards launched services and rejoins ws-<id> with their names, keeping the gateway IP', async () => {
+    const t = setup();
+    const { cid } = await createWorkspace(t, A);
+    await t.m.workspaceUp(A);
+    await t.m.backNetwork(A);
+    const gw = t.d.containers.get('cf-gateway')!.Id;
+    const wsIp = t.pushed.at(-1)!.workspaces[0].listeners.workspace.address;
+    t.owned.push({
+      Id: 'app0123456789abcdef',
+      Name: '/p-app-1',
+      State: { Running: true },
+      Config: { ExposedPorts: { '3000/tcp': {} } },
+      NetworkSettings: { Networks: { p_default: { Aliases: ['app'] }, [`back-${A}`]: { IPAddress: '172.29.2.9' } } }
+    });
+    t.m.servicesChanged(A);
+    t.m.servicesChanged(A);
+    await vi.waitFor(() => expect(t.pushed.at(-1)!.workspaces[0].services).toHaveLength(1));
+    await t.m.servicesIdle(A);
+    const w = t.pushed.at(-1)!.workspaces[0];
+    expect(w.services).toEqual([{ port: 3000, target: '172.29.2.9:3000', names: ['app', 'p-app-1'] }]);
+    expect(w.listeners.workspace.address).toBe(wsIp);
+    expect(t.d.calls.filter((c) => c.startsWith(`connect ws-${A} ${gw}`)).at(-1)).toBe(`connect ws-${A} ${gw} cf-gateway,app,p-app-1 @${wsIp}`);
+    expect(t.d.calls.some((c) => c === `start ${cid}` || c.startsWith(`removeContainer ${cid}`))).toBe(false);
+
+    const reconnects = t.d.calls.filter((c) => c.startsWith(`disconnect ws-${A}`)).length;
+    t.m.servicesChanged(A);
+    await vi.waitFor(() => expect(t.pushed.length).toBeGreaterThan(0));
+    await t.m.servicesIdle(A);
+    expect(t.d.calls.filter((c) => c.startsWith(`disconnect ws-${A}`)).length).toBe(reconnects);
+
+    t.owned.length = 0;
+    t.m.servicesChanged(A);
+    await vi.waitFor(() => expect(t.pushed.at(-1)!.workspaces[0].services).toEqual([]));
+    await t.m.servicesIdle(A);
+    expect(t.d.calls.filter((c) => c.startsWith(`connect ws-${A} ${gw}`)).at(-1)).toBe(`connect ws-${A} ${gw} cf-gateway @${wsIp}`);
+  });
+
+  it('logs services it cannot forward once per change', async () => {
+    const t = setup();
+    await createWorkspace(t, A);
+    await t.m.workspaceUp(A);
+    await t.m.backNetwork(A);
+    const svc = (name: string, ip: string): OwnedContainerInfo => ({
+      Id: `${name}0123456789abcdef`,
+      Name: `/${name}`,
+      State: { Running: true },
+      Config: { ExposedPorts: { '3000/tcp': {} } },
+      NetworkSettings: { Networks: { [`back-${A}`]: { IPAddress: ip } } }
+    });
+    t.owned.push(svc('api', '172.29.2.9'), svc('web', '172.29.2.10'));
+    await t.m.reconcileServices(A);
+    await t.m.reconcileServices(A);
+    expect(t.logs.filter((l) => l.includes('gateway-services not forwarded'))).toEqual(['warn gateway-services not forwarded: web:3000 conflicts with api:3000; one service per port']);
   });
 });

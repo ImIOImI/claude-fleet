@@ -21,7 +21,7 @@ export interface GatewayContainerInfo {
   Image: string;
   State?: { Running?: boolean; Status?: string } | null;
   Config?: { Labels?: Record<string, string> | null } | null;
-  NetworkSettings?: { Networks?: Record<string, { IPAddress?: string }> | null } | null;
+  NetworkSettings?: { Networks?: Record<string, { IPAddress?: string; Aliases?: string[] | null }> | null } | null;
 }
 
 export interface GatewayDocker extends GatewayNetworkDocker {
