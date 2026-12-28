@@ -88,7 +88,9 @@ import {
 import { CONTAINER_DOCKER_DIR, containerDockerEnv, dockerSocketDir, dockerTransport, imageStoreFor } from './dockerProxy/index.js';
 import type { WorkspaceNetwork } from '../preload/networkPolicy.js';
 import { gatewayClientTls, getGateway } from './gateway/index.js';
-import { isBehindGateway } from './gateway/networks.js';
+import { containerIpOn, isBehindGateway } from './gateway/networks.js';
+import { GATEWAY_CONTAINER, wsNetworkName } from './gateway/constants.js';
+import type { GatewayRoute } from './browser/upstream.js';
 import { appEndpointHost } from './gateway/containerEnv.js';
 import { windowsBrokerEndpoint } from './gateway/brokerEndpoint.js';
 import { countOwned, removeOwnedObjects, stopOwnedContainers, type OwnedCounts, type OwnedDocker } from './dockerProxy/lifecycle.js';
@@ -1309,6 +1311,14 @@ export async function workspaceNetworkFacts(workspaceId: string): Promise<{ atta
     ipam: (n.IPAM?.Config ?? []).map((c) => ({ subnet: c.Subnet, gateway: c.Gateway }))
   }));
   return { attachments, networks };
+}
+
+/** The gateway's address on `ws-<id>` for a workspace behind it (browser upstream, D259); null when it isn't behind the gateway. */
+export async function browserGatewayRoute(workspaceId: string): Promise<GatewayRoute> {
+  const info = await docker.getContainer(containerNameFor(workspaceId)).inspect();
+  if (!isBehindGateway(workspaceId, info.NetworkSettings?.Networks)) return null;
+  const ws = await docker.getNetwork(wsNetworkName(workspaceId)).inspect().catch(() => null);
+  return { address: containerIpOn(ws, GATEWAY_CONTAINER, GATEWAY_CONTAINER) };
 }
 
 /** Throws SHELL_TOO_OLD unless the workspace's broker accepts `CREATE {shell: true}`. */

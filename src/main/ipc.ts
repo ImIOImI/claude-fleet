@@ -1304,11 +1304,13 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     : new BrokerDialer({
         endpoint: brokerEndpoint,
         networkFacts: realDocker.workspaceNetworkFacts,
-        assertSupported: realDocker.assertBrowserSupported
+        assertSupported: realDocker.assertBrowserSupported,
+        gatewayRoute: realDocker.browserGatewayRoute
       });
   const mockSite = MOCK_MODE ? new MockSite() : null;
   const browser = new BrowserService({
     dial: (workspaceId, host, port) => (browserDialer ? browserDialer.dial(workspaceId, host, port) : mockSite!.dial()),
+    parent: async (workspaceId, host) => (browserDialer ? browserDialer.parent(workspaceId, host) : null),
     assertSupported: async (workspaceId) => {
       if (!MOCK_MODE) await realDocker.assertBrowserSupported(workspaceId);
     },
