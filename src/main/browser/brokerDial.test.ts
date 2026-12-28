@@ -23,7 +23,7 @@ class FakeClient extends EventEmitter {
   }
 }
 
-function setup(reply = { ok: true } as { ok: boolean; error?: string }) {
+function setup(reply = { ok: true } as { ok: boolean; error?: string }, gateway?: () => Promise<{ address: string | null } | null>) {
   let now = 0;
   const clients: FakeClient[] = [];
   const assertSupported = vi.fn(async () => undefined);
@@ -35,6 +35,7 @@ function setup(reply = { ok: true } as { ok: boolean; error?: string }) {
     endpoint: async () => '/tmp/broker.sock',
     networkFacts,
     assertSupported,
+    ...(gateway ? { gatewayRoute: vi.fn(gateway) } : {}),
     makeClient: () => {
       const c = new FakeClient(reply);
       clients.push(c);
@@ -87,5 +88,48 @@ describe('BrokerDialer', () => {
     const { dialer, networkFacts } = setup();
     networkFacts.mockRejectedValueOnce(new Error('daemon down'));
     expect(await dialer.scope('W1')).toEqual({ allow: [], deny: [] });
+  });
+
+  describe('gateway parent', () => {
+    it('is null without a gateway lookup or when the workspace is not behind it', async () => {
+      expect(await setup().dialer.parent('W1', 'example.com')).toBeNull();
+      expect(await setup(undefined, async () => null).dialer.parent('W1', 'example.com')).toBeNull();
+    });
+
+    it('dials the gateway proxy listener with only its address allowed', async () => {
+      const { dialer, clients } = setup(undefined, async () => ({ address: '172.29.3.2' }));
+      const parent = await dialer.parent('W1', 'example.com');
+      expect(parent?.label).toBe('the network gateway');
+      const stream = await parent!.dial();
+      expect(clients[0].dials).toEqual([{ channel: 1, port: 3128, target: { host: '172.29.3.2', allow: ['172.29.3.2/32'], deny: [] } }]);
+      stream.destroy();
+    });
+
+    it('leaves the container loopback on the direct path', async () => {
+      const { dialer } = setup(undefined, async () => ({ address: '172.29.3.2' }));
+      expect(await dialer.parent('W1', 'localhost')).toBeNull();
+      expect(await dialer.parent('W1', '127.0.0.1')).toBeNull();
+    });
+
+    it('fails closed when the gateway has no address', async () => {
+      const { dialer } = setup(undefined, async () => ({ address: null }));
+      await expect(dialer.parent('W1', 'example.com')).rejects.toThrow("network gateway isn't running");
+    });
+
+    it('caches the lookup, retries failures and refreshes after the TTL', async () => {
+      const lookup = vi.fn(async () => ({ address: '172.29.3.2' }) as { address: string | null } | null);
+      const { dialer, tick } = setup(undefined, lookup);
+      lookup.mockRejectedValueOnce(new Error('no such container'));
+      await expect(dialer.gatewayRoute('W1')).rejects.toThrow('no such container');
+      await dialer.gatewayRoute('W1');
+      await dialer.gatewayRoute('W1');
+      expect(lookup).toHaveBeenCalledTimes(2);
+      tick(11_000);
+      await dialer.gatewayRoute('W1');
+      expect(lookup).toHaveBeenCalledTimes(3);
+      dialer.forget('W1');
+      await dialer.gatewayRoute('W1');
+      expect(lookup).toHaveBeenCalledTimes(4);
+    });
   });
 });
