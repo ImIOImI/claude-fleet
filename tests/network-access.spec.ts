@@ -89,8 +89,11 @@ test('A network ask pops up; Allow stores a grant the form counts down and revok
 
     // The edit form: the grant counts down; × revokes; policy flips apply without Save.
     const group = window.locator('.ws-chip-group', { hasText: 'net-ws' });
-    await group.locator('.ws-chip-menu-trigger').click(T);
-    await window.locator('.ws-chip-menu').getByRole('menuitem', { name: 'Edit…' }).click(T);
+    // The chip menu re-renders when the workspace list refreshes; reopen until the click lands.
+    await expect(async () => {
+      if (!(await window.locator('.ws-chip-menu').isVisible())) await group.locator('.ws-chip-menu-trigger').click({ timeout: 2_000 });
+      await window.locator('.ws-chip-menu').getByRole('menuitem', { name: 'Edit…' }).click({ timeout: 2_000 });
+    }).toPass(T);
     const field = window.locator('.net-access-field');
     const temp = field.locator('.net-grant.tmp');
     await expect(temp).toHaveCount(1, T);
