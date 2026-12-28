@@ -13,7 +13,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::gate::Gate;
+use crate::events::Decision;
+use crate::gate::{destination, Gate};
+use crate::state::Subject;
 
 #[derive(Default)]
 pub struct EnvoyStatus {
@@ -38,11 +40,25 @@ struct AccessLine {
     up: Option<u64>,
     down: Option<u64>,
     ms: Option<u64>,
+    /// A `tls_<id>_<subject>` listener refused a plain tunnel.
+    refused: Option<String>,
+    ws: Option<String>,
+    subject: Option<String>,
+    host: Option<String>,
+    port: Option<String>,
 }
 
 pub fn handle_access_line(gate: &Gate, line: &str) {
     tracing::debug!("access log: {line}");
     let Ok(l) = serde_json::from_str::<AccessLine>(line) else { return };
+    if l.refused.as_deref() == Some("require-tls") {
+        let subject = l.subject.as_deref().and_then(Subject::parse);
+        let port = l.port.as_deref().and_then(|p| p.parse::<u16>().ok());
+        if let (Some(ws), Some(subject), Some(host), Some(port)) = (l.ws, subject, l.host, port) {
+            gate.reasoned_decision(&ws, subject, &destination(&host, port), Decision::Deny, "require-tls");
+        }
+        return;
+    }
     if let Some(sid) = l.sid.filter(|s| !s.is_empty()) {
         gate.stream_ended(&sid, l.up.unwrap_or(0), l.down.unwrap_or(0), l.ms.unwrap_or(0));
     }
@@ -174,8 +190,19 @@ mod tests {
     #[test]
     fn access_lines() {
         let g = Gate::new(Timing::default());
+        let mut rx = g.subscribe();
         handle_access_line(&g, "not json");
         handle_access_line(&g, r#"{"sid":null,"up":1,"down":2,"ms":3}"#);
         handle_access_line(&g, r#"{"sid":"abc","up":1,"down":2,"ms":3}"#);
+        let refused = r#"{"refused":"require-tls","ws":"W1","subject":"containers","host":"Example.com","port":"80"}"#;
+        handle_access_line(&g, refused);
+        handle_access_line(&g, refused);
+        let e = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+        assert_eq!(e["type"], "decision");
+        assert_eq!(e["destination"], "example.com:80");
+        assert_eq!(e["subject"], "containers");
+        assert_eq!(e["reason"], "require-tls");
+        assert_eq!(e["decision"], "deny");
+        assert!(rx.try_recv().is_err(), "de-duplicated");
     }
 }

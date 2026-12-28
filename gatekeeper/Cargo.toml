@@ -36,6 +36,8 @@ protox = "0.7"
 tempfile = "3"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 tokio = { version = "1", features = ["test-util"] }
+h2 = "0.4"
+http = "1"
 
 [profile.release]
 lto = "thin"

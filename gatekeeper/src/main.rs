@@ -10,6 +10,7 @@ mod gate;
 mod netenv;
 mod pattern;
 mod policy;
+mod rendezvous;
 mod resolver;
 mod state;
 mod supervisor;
@@ -63,6 +64,13 @@ async fn run() -> Result<(), String> {
     if let Some(v) = ms("GATEKEEPER_EXPIRY_GRACE_MS") {
         timing.expiry_grace_ms = v;
     }
+    let mut rdv_timing = rendezvous::Timing::default();
+    if let Some(v) = ms("GATEKEEPER_RDV_WAIT_MS") {
+        rdv_timing.wait = Duration::from_millis(v);
+    }
+    if let Some(v) = ms("GATEKEEPER_RDV_SHRINK_MS") {
+        rdv_timing.shrink = Duration::from_millis(v);
+    }
     let hosts = std::env::var_os("GATEKEEPER_HOSTS").map(PathBuf::from);
     let dns_base = addr("GATEKEEPER_DNS", "127.53.0.1:5353")?;
 
@@ -81,7 +89,9 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("writing bootstrap: {e}"))?;
 
     let envoy_status = Arc::new(supervisor::EnvoyStatus::default());
+    let rendezvous = rendezvous::Rendezvous::new(rdv_timing);
     let app = Arc::new(control::App {
+        rendezvous: rendezvous.clone(),
         gate: gate.clone(),
         resolver: resolver.clone(),
         writer: Mutex::new(writer),
@@ -98,6 +108,10 @@ async fn run() -> Result<(), String> {
             .serve(authz_addr)
             .await
             .map_err(|e| format!("authz {authz_addr}: {e}"))
+    });
+    let rdv_addr = paths.rendezvous;
+    let rdv_task = tokio::spawn(async move {
+        rendezvous::serve(rendezvous, rdv_addr).await.map_err(|e| format!("rendezvous {rdv_addr}: {e}"))
     });
     let control_task = tokio::spawn({
         let app = app.clone();
@@ -168,6 +182,7 @@ async fn run() -> Result<(), String> {
         _ = int.recv() => Ok(()),
         r = authz_task => flatten(r).and(Err("authz server stopped".into())),
         r = control_task => flatten(r).and(Err("control server stopped".into())),
+        r = rdv_task => flatten(r).and(Err("rendezvous stopped".into())),
         r = supervisor_task => {
             let r = flatten(r);
             if r.is_ok() { std::future::pending::<()>().await; }
