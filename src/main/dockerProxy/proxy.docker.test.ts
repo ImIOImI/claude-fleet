@@ -157,6 +157,23 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
     expect(list.json.map((c: { Id: string }) => c.Id).sort()).toEqual([app.json.Id, db.json.Id].sort());
   }, 120_000);
 
+  it('drops NET_RAW from launched containers and keeps a client CapDrop ALL', async () => {
+    const capEff = async (hc: Record<string, unknown>): Promise<bigint> => {
+      const r = await call('POST', '/v1.43/containers/create', { Image: IMAGE, Cmd: ['sleep', '300'], HostConfig: hc });
+      expect(r.status).toBe(201);
+      expect((await call('POST', `/v1.43/containers/${r.json.Id}/start`)).status).toBe(204);
+      const line = (await execOut(r.json.Id, ['grep', 'CapEff', '/proc/self/status'])).match(/CapEff:\s*([0-9a-f]+)/);
+      expect(line).not.toBeNull();
+      return BigInt(`0x${line![1]}`);
+    };
+    const NET_RAW = 1n << 13n;
+    const dflt = await capEff({});
+    expect(dflt & NET_RAW).toBe(0n);
+    expect(dflt).not.toBe(0n);
+    expect((await capEff({ CapDrop: ['MKNOD'] })) & (NET_RAW | (1n << 27n))).toBe(0n);
+    expect(await capEff({ CapDrop: ['ALL'] })).toBe(0n);
+  }, 120_000);
+
   it('builds with docker compose and docker build through the classic builder and records the images', async () => {
     const ctx = join(dir, 'ctx');
     mkdirSync(ctx, { recursive: true });

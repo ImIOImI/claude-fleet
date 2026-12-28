@@ -233,9 +233,24 @@ const CONFIG_KEYS = new Set([
   'HostConfig', 'NetworkingConfig', 'Platform'
 ]);
 
+/** Always dropped from launched containers, so they can't craft packets (e.g. ARP spoofing on `back-<id>`). */
+export const FORCED_CAP_DROP = ['NET_RAW'];
+
+const capName = (c: string): string => c.toUpperCase().replace(/^CAP_/, '');
+
+/** The client's CapDrop plus FORCED_CAP_DROP; never removes an entry, and `ALL` stays as sent. */
+export function withForcedCapDrop(sent: unknown): string[] | null {
+  if (isEmpty(sent)) return [...FORCED_CAP_DROP];
+  if (!Array.isArray(sent) || sent.some((c) => typeof c !== 'string')) return null;
+  const caps = sent as string[];
+  const have = new Set(caps.map(capName));
+  if (have.has('ALL')) return caps;
+  return [...caps, ...FORCED_CAP_DROP.filter((c) => !have.has(c))];
+}
+
 /** HostConfig keys passed through unchecked. */
 const HOSTCONFIG_FREE = new Set([
-  'AutoRemove', 'RestartPolicy', 'ConsoleSize', 'CapDrop', 'Dns', 'DnsOptions', 'DnsSearch', 'ExtraHosts',
+  'AutoRemove', 'RestartPolicy', 'ConsoleSize', 'Dns', 'DnsOptions', 'DnsSearch', 'ExtraHosts',
   'GroupAdd', 'ReadonlyRootfs', 'Tmpfs', 'ShmSize', 'CpuShares', 'Memory', 'NanoCpus', 'CpuPeriod', 'CpuQuota',
   'CpusetCpus', 'CpusetMems', 'BlkioWeight', 'MemoryReservation', 'MemorySwap', 'MemorySwappiness',
   'KernelMemory', 'KernelMemoryTCP', 'OomKillDisable', 'Init', 'PidsLimit', 'Ulimits', 'CpuCount', 'CpuPercent',
@@ -252,7 +267,7 @@ const HOSTCONFIG_REFUSED = [
 
 /** HostConfig keys checked below. */
 const HOSTCONFIG_CHECKED = new Set([
-  'Binds', 'Mounts', 'LogConfig', 'NetworkMode', 'PortBindings', 'PublishAllPorts', 'VolumesFrom', 'PidMode',
+  'CapDrop', 'Binds', 'Mounts', 'LogConfig', 'NetworkMode', 'PortBindings', 'PublishAllPorts', 'VolumesFrom', 'PidMode',
   'IpcMode', 'UTSMode', 'CgroupnsMode', 'SecurityOpt', 'OomScoreAdj', 'MaskedPaths', 'ReadonlyPaths', 'Isolation'
 ]);
 
@@ -316,6 +331,9 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
   }
   if (!isEmpty(host.Isolation) && host.Isolation !== 'default') return deniedField('HostConfig.Isolation');
   if (typeof host.OomScoreAdj === 'number' && host.OomScoreAdj < 0) return deniedField('HostConfig.OomScoreAdj', 'below 0 is not allowed');
+  const capDrop = withForcedCapDrop(host.CapDrop);
+  if (!capDrop) return deniedField('HostConfig.CapDrop', 'must be a list of capability names');
+  host.CapDrop = capDrop;
 
   if (!isEmpty(host.SecurityOpt)) {
     if (!Array.isArray(host.SecurityOpt)) return deniedField('HostConfig.SecurityOpt');
