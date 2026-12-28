@@ -52,7 +52,7 @@ interface Sniffed {
 
 /**
  * Reads a response head (and, for a short 403, its body) from `upstream`,
- * then pauses it. Resolves early with `ended` when the stream ends or fails.
+ * then pauses it. Resolves early with `ended` when the stream ends, fails or is destroyed.
  */
 function sniffResponse(upstream: Duplex): Promise<Sniffed> {
   return new Promise((resolve, reject) => {
@@ -61,6 +61,7 @@ function sniffResponse(upstream: Duplex): Promise<Sniffed> {
       upstream.off('data', onData);
       upstream.off('end', onEnd);
       upstream.off('error', onEnd);
+      upstream.off('close', onEnd);
       if (!ended) upstream.pause();
       resolve({ head, buffered, ended });
     };
@@ -82,6 +83,7 @@ function sniffResponse(upstream: Duplex): Promise<Sniffed> {
         upstream.off('data', onData);
         upstream.off('end', onEnd);
         upstream.off('error', onEnd);
+        upstream.off('close', onEnd);
         reject(err);
         return;
       }
@@ -96,6 +98,7 @@ function sniffResponse(upstream: Duplex): Promise<Sniffed> {
     upstream.on('data', onData);
     upstream.on('end', onEnd);
     upstream.on('error', onEnd);
+    upstream.on('close', onEnd);
   });
 }
 
