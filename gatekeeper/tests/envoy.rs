@@ -953,3 +953,182 @@ fn link_identity_and_proxy() {
     let h = unix_http(&gk.sock, "GET", "/v1/health", None).1;
     assert_eq!(h["contract"], 2);
 }
+
+/// A TLS echo server (cert from `ca`, SAN = `ip`).
+fn tls_echo_server(ip: IpAddr, ca: &link::Ca) -> u16 {
+    let cfg = std::sync::Arc::new(link::server_config(&ca.leaf(&[&ip.to_string()], None), None));
+    let l = TcpListener::bind((ip, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let cfg = cfg.clone();
+            thread::spawn(move || {
+                let mut s = s;
+                let mut conn = rustls::ServerConnection::new(cfg).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut s);
+                let mut buf = [0u8; 256];
+                while let Ok(n) = tls.read(&mut buf) {
+                    if n == 0 || tls.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// TLS through an open tunnel: handshake, then one echo round trip.
+fn tls_ping(mut s: TcpStream, ip: IpAddr, ca: &link::Ca) -> Result<(), String> {
+    let cfg = std::sync::Arc::new(link::client_config(&ca.pem(), None, &[]));
+    let name = rustls::pki_types::ServerName::IpAddress(ip.into());
+    let mut conn = rustls::ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
+    let mut tls = rustls::Stream::new(&mut conn, &mut s);
+    tls.write_all(b"ping").map_err(|e| e.to_string())?;
+    let mut b = [0u8; 4];
+    tls.read_exact(&mut b).map_err(|e| e.to_string())?;
+    (&b == b"ping").then_some(()).ok_or_else(|| "bad echo".into())
+}
+
+/// A plain request inside an open tunnel; returns the raw reply.
+fn plain_in_tunnel(mut s: TcpStream) -> String {
+    write!(s, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Require TLS (D284, D290): plain `http://` refused, a tunnel's first bytes
+/// checked by tls_inspector on `tls_<id>_<subject>`, exemptions, and live
+/// changes with no listener added or removed.
+#[test]
+fn require_tls() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let ip = primary_ip().expect("a non-loopback IPv4 for the upstreams");
+    let http_port = http_server(ip);
+    let echo_port = echo_server(ip);
+    let up_ca = link::Ca::new("upstream");
+    let tls_port = tls_echo_server(ip, &up_ca);
+    let pki = link::Pki::new();
+    let gk = start_with(&envoy, &format!("{ip} svc.test\n"), &[pki.env()]);
+    let envoy_pid = unix_http(&gk.sock, "GET", "/v1/health", None).1["envoy"]["pid"].as_u64().unwrap();
+    let (lp, pp) = (free_port(), free_port());
+    let mut rev = 0;
+    let mut put = |ws_tls: &str, exempt: Value, ct_tls: &str| {
+        rev += 1;
+        let extra = json!({
+            "listeners": { "workspace": { "address": "127.0.0.21" }, "containers": { "address": "127.0.0.22" } },
+            "policy": {
+                "workspace": { "internet": "allow", "local": "deny", "tls": ws_tls, "tlsExempt": exempt },
+                "containers": { "internet": "deny", "local": "deny", "tls": ct_tls },
+                "allow": [{ "pattern": format!("{ip}:{http_port}") }, { "pattern": format!("{ip}:{echo_port}") }, { "pattern": format!("{ip}:{tls_port}") }]
+            }
+        });
+        put_state(&gk, &json!({ "revision": rev, "workspaces": [linked_ws("01KWTLS", "127.0.0.21", lp, pp, extra)] }));
+    };
+    put("allow-plain", json!([]), "require");
+    let link_addr = SocketAddr::from(([127, 0, 0, 21], lp));
+    let ct = SocketAddr::from(([127, 0, 0, 22], pp));
+    wait_for("listeners", || TcpStream::connect(link_addr).is_ok() && TcpStream::connect(ct).is_ok());
+    let shim = link::Shim::connect(link_addr, &pki.link_ca.pem(), &pki.workspace("01KWTLS")).unwrap();
+    let proxy = shim.forward("proxy.fleet.internal:3128");
+    let ev = events(&gk.sock);
+
+    // allow-plain: plain HTTP and plain tunnels pass.
+    assert_eq!(proxy_get(proxy, &format!("http://{ip}:{http_port}/")).0, 200);
+
+    // The containers subject (a v1 listener) is on require.
+    let (code, body) = proxy_get(ct, &format!("http://{ip}:{http_port}/"));
+    assert_eq!(code, 403);
+    assert_eq!(
+        body,
+        format!("claude-fleet: containers launched by this workspace require TLS; use https:// for {ip}\n")
+    );
+
+    let listener_stats = || {
+        ["listener_added", "listener_removed", "listener_modified", "listener_in_place_updated"]
+            .map(|n| admin_stat(gk.admin, &format!("listener_manager.{n}")))
+    };
+    let before = listener_stats();
+
+    // An open plain tunnel is drained when the subject switches to require.
+    let (t, code, _) = connect(proxy, &format!("{ip}:{echo_port}"));
+    assert_eq!(code, 200);
+    let started = Instant::now();
+    let h = thread::spawn(move || ping_until_closed(t, Duration::from_secs(20)));
+    thread::sleep(Duration::from_millis(500));
+    put("require", json!([]), "require");
+    h.join().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(8), "plain tunnel outlived the switch: {:?}", started.elapsed());
+
+    // require: http:// is refused with the message and a require-tls decision.
+    let (code, body) = proxy_get(proxy, &format!("http://{ip}:{http_port}/"));
+    assert_eq!((code, body), (403, format!("claude-fleet: this workspace requires TLS; use https:// for {ip}\n")));
+    let d = next_matching(&ev, "decision", |d| d["reason"] == "require-tls" && d["subject"] == "workspace");
+    assert_eq!(d["decision"], "deny");
+
+    // A plain tunnel gets the 403 written inside it; a TLS tunnel passes.
+    let (t, code, _) = connect(proxy, &format!("{ip}:{echo_port}"));
+    assert_eq!(code, 200, "the CONNECT itself is allowed");
+    let reply = plain_in_tunnel(t);
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    assert!(
+        reply.ends_with(&format!(
+            "claude-fleet: this workspace requires TLS; the tunnel to {echo_port} carried plain text\n"
+        )),
+        "{reply}"
+    );
+    let dest = format!("{ip}:{echo_port}");
+    next_matching(&ev, "decision", |d| d["reason"] == "require-tls" && d["destination"] == dest.as_str());
+    let (t, code, _) = connect(proxy, &format!("{ip}:{tls_port}"));
+    assert_eq!(code, 200);
+    tls_ping(t, ip, &up_ca).expect("TLS through a checked tunnel");
+    // Same over a v1 listener (containers subject) with a grant.
+    let (t, code, _) = connect(ct, &format!("{ip}:{tls_port}"));
+    assert_eq!(code, 200);
+    tls_ping(t, ip, &up_ca).expect("TLS through the containers listener");
+    let (t, _, _) = connect(ct, &format!("{ip}:{echo_port}"));
+    assert!(plain_in_tunnel(t).contains("containers launched by this workspace require TLS; the tunnel to"));
+
+    // Exemptions: an address pattern exempts; a name pattern doesn't cover the
+    // local address it resolves to; an exemption never opens a denied destination.
+    put("require", json!([format!("{ip}/32"), "svc.test"]), "require");
+    assert_eq!(proxy_get(proxy, &format!("http://{ip}:{http_port}/")).0, 200);
+    let d = next_matching(&ev, "decision", |d| d["reason"] == "tls-exempt");
+    assert_eq!((d["decision"].as_str(), d["source"].as_str()), (Some("allow"), Some("policy")));
+    let (code, body) = proxy_get(proxy, &format!("http://{ip}:{}/", free_port()));
+    assert_eq!(code, 403);
+    assert!(body.ends_with("isn't allowed for this workspace\n"), "{body}");
+    put("require", json!(["svc.test"]), "require");
+    assert_eq!(proxy_get(proxy, &format!("http://svc.test:{http_port}/")).0, 403);
+
+    // Removing an exemption drains plain tunnels it allowed.
+    put("require", json!([format!("{ip}/32")]), "require");
+    let (t, code, _) = connect(proxy, &format!("{ip}:{echo_port}"));
+    assert_eq!(code, 200);
+    let started = Instant::now();
+    let h = thread::spawn(move || ping_until_closed(t, Duration::from_secs(20)));
+    thread::sleep(Duration::from_millis(500));
+    put("require", json!([]), "require");
+    let lived = h.join().unwrap();
+    assert!(lived > Duration::from_millis(400), "the exempt tunnel carried plain bytes");
+    assert!(started.elapsed() < Duration::from_secs(8), "exempt tunnel outlived the removal");
+
+    // Each drain (the switch to require, three removed exemptions) was an
+    // in-place filter-chain update; no listener was added, removed or replaced.
+    let after = listener_stats();
+    assert_eq!((after[0], after[1]), (before[0], before[1]), "a Require TLS change added or removed a listener");
+    assert_eq!(after[2] - before[2], 4, "one in-place drain per tightening change");
+    assert_eq!(after[3] - before[3], 4, "drains are in-place updates");
+
+    // Back to allow-plain: nothing drains, plain passes again.
+    let lds = admin_stat(gk.admin, "listener_manager.lds.update_success");
+    put("allow-plain", json!([]), "require");
+    assert_eq!(proxy_get(proxy, &format!("http://{ip}:{http_port}/")).0, 200);
+    wait_for("lds retry", || admin_stat(gk.admin, "listener_manager.lds.update_success") > lds);
+    assert_eq!(listener_stats(), after, "switching to allow-plain touched a listener");
+    assert_eq!(unix_http(&gk.sock, "GET", "/v1/health", None).1["envoy"]["pid"].as_u64().unwrap(), envoy_pid);
+}
