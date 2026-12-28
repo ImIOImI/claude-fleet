@@ -93,7 +93,7 @@ import { GATEWAY_CONTAINER, LINK_LABEL, LINK_MCP_PORT, wsNetworkName } from './g
 import type { GatewayRoute } from './browser/upstream.js';
 import { appDockerPort, appEndpointHost, type AppEndpointMode } from './gateway/containerEnv.js';
 import { CONTAINER_LINK_DIR, issueWorkspaceLinkCert, removeWorkspaceLinkDir } from './gateway/linkCerts.js';
-import { windowsBrokerEndpoint } from './gateway/brokerEndpoint.js';
+import { readyThroughGateway, windowsBrokerEndpoint } from './gateway/brokerEndpoint.js';
 import { countOwned, removeOwnedObjects, stopOwnedContainers, type OwnedCounts, type OwnedDocker } from './dockerProxy/lifecycle.js';
 
 export const FLEET_LABEL = 'com.claude-fleet.managed';
@@ -1399,15 +1399,24 @@ async function attachPtyInner(
   }
   perfSetSpanContext({ workspaceId });
 
+  const viaGateway = isWindows && isBehindGateway(workspaceId, info.NetworkSettings?.Networks);
+  if (viaGateway) await getGateway().ensureRunning();
   const endpoint = await brokerEndpointFromInfo(workspaceId, info);
-  const client = new BrokerClient(endpoint);
+  let client: BrokerClient;
   try {
-    await client.ready();
+    if (viaGateway) {
+      client = await readyThroughGateway(() => new BrokerClient(endpoint));
+    } else {
+      client = new BrokerClient(endpoint);
+      await client.ready().catch((e: unknown) => {
+        client.close();
+        throw e;
+      });
+    }
   } catch (err) {
-    client.close();
     throw new Error(
       `broker not reachable at ${describeEndpoint(endpoint)}: ${(err as Error).message}. ` +
-        `Is the runner image new enough to include the broker?`
+        (viaGateway ? `The workspace's link to the network gateway isn't up.` : `Is the runner image new enough to include the broker?`)
     );
   }
 
