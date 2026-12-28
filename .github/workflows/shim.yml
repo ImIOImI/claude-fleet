@@ -6,16 +6,22 @@ on:
   pull_request:
     paths:
       - 'shim/**'
+      - 'gatekeeper/**'
       - '.github/workflows/shim.yml'
   push:
     branches: [main]
     paths:
       - 'shim/**'
+      - 'gatekeeper/**'
       - '.github/workflows/shim.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  ENVOY_VERSION: 1.40.2
+  ENVOY_SHA256: 1d64506e25c1844f146162ddb2ece7010fa4e784faddb40a079021491f1f03cc
 
 jobs:
   test:
@@ -33,7 +39,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: shim
+          workspaces: |
+            shim
+            gatekeeper
 
       - name: fmt
         working-directory: shim
@@ -43,8 +51,21 @@ jobs:
         working-directory: shim
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # tests/envoy.rs runs the real shim against fleet-gatekeeper and Envoy.
+      - name: Envoy
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/envoy" "https://github.com/envoyproxy/envoy/releases/download/v${ENVOY_VERSION}/envoy-${ENVOY_VERSION}-linux-x86_64"
+          echo "${ENVOY_SHA256}  $RUNNER_TEMP/envoy" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/envoy"
+      - name: gatekeeper
+        working-directory: gatekeeper
+        run: cargo build --locked
+
       - name: cargo test
         working-directory: shim
+        env:
+          ENVOY_BIN: ${{ runner.temp }}/envoy
+          GATEKEEPER_BIN: ${{ github.workspace }}/gatekeeper/target/debug/fleet-gatekeeper
         run: cargo test --locked -- --nocapture
 
       # D288 against the static musl build the runner image ships.

@@ -52,6 +52,16 @@ impl Ca {
         (cert.pem(), key.serialize_pem())
     }
 
+    /// A leaf with any mix of DNS, IP and URI SANs and no EKU.
+    pub fn leaf_with(&self, dns: &[&str], ips: &[std::net::IpAddr], uri: Option<&str>) -> (String, String) {
+        let mut p = CertificateParams::new(dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()).unwrap();
+        p.subject_alt_names.extend(ips.iter().map(|ip| SanType::IpAddress(*ip)));
+        if let Some(u) = uri {
+            p.subject_alt_names.push(SanType::URI(u.try_into().unwrap()));
+        }
+        self.leaf(p)
+    }
+
     pub fn client(&self, san: &str) -> (String, String) {
         let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
         p.subject_alt_names = vec![SanType::URI(san.try_into().unwrap())];
