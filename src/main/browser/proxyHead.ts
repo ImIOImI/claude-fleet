@@ -16,7 +16,8 @@ export interface ProxyHead {
 
 export type Route =
   | { kind: 'connect'; host: string; port: number }
-  | { kind: 'forward'; host: string; port: number; head: Buffer };
+  /** `head` is origin-form for the destination; `proxyHead` is absolute-form for a parent proxy. */
+  | { kind: 'forward'; host: string; port: number; head: Buffer; proxyHead: Buffer };
 
 export class ProxyError extends Error {
   constructor(readonly status: number, message: string) {
@@ -95,7 +96,7 @@ export function routeRequest(head: ProxyHead): Route {
   const host = bareHost(url.hostname);
   const port = url.port ? parsePort(url.port) : 80;
   const upgrade = header(head, 'upgrade') !== undefined;
-  const lines = [`${head.method} ${url.pathname}${url.search} ${head.version}`];
+  const lines: string[] = [];
   let sawHost = false;
   for (const [k, v] of head.headers) {
     const lower = k.toLowerCase();
@@ -104,13 +105,50 @@ export function routeRequest(head: ProxyHead): Route {
     if (lower === 'host') sawHost = true;
     lines.push(`${k}: ${v}`);
   }
-  if (!sawHost) lines.splice(1, 0, `Host: ${url.host}`);
+  if (!sawHost) lines.unshift(`Host: ${url.host}`);
   if (!upgrade) lines.push('Connection: close');
-  return { kind: 'forward', host, port, head: Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'latin1') };
+  const absolute = `http://${url.host}${url.pathname}${url.search}`;
+  const build = (target: string) => Buffer.from(`${[`${head.method} ${target} ${head.version}`, ...lines].join('\r\n')}\r\n\r\n`, 'latin1');
+  return { kind: 'forward', host, port, head: build(`${url.pathname}${url.search}`), proxyHead: build(absolute) };
+}
+
+/** A CONNECT request for a parent proxy. */
+export function connectHead(host: string, port: number): Buffer {
+  const authority = `${host.includes(':') ? `[${host}]` : host}:${port}`;
+  return Buffer.from(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`, 'latin1');
+}
+
+export interface ResponseHead {
+  status: number;
+  headers: Array<[string, string]>;
+  /** Bytes of the head including the blank line. */
+  length: number;
+}
+
+/** Parses a response head from the start of `buf`; null until the head is complete. */
+export function parseResponseHead(buf: Buffer): ResponseHead | null {
+  const end = headEnd(buf);
+  if (end < 0) return null;
+  const lines = buf.subarray(0, end - 4).toString('latin1').split('\r\n');
+  const m = /^HTTP\/1\.[01] (\d{3})(?: .*)?$/.exec(lines[0] ?? '');
+  if (!m) throw new ProxyError(502, 'bad response from the network gateway');
+  const headers: Array<[string, string]> = [];
+  for (const line of lines.slice(1)) {
+    const c = line.indexOf(':');
+    if (c > 0) headers.push([line.slice(0, c).trim(), line.slice(c + 1).trim()]);
+  }
+  return { status: Number(m[1]), headers, length: end };
+}
+
+/** The gateway's refusal text (`claude-fleet: …`), or null for any other body. */
+export function gatewayRefusal(body: Buffer): string | null {
+  const text = body.toString('utf8').trim();
+  return text.startsWith('claude-fleet:') ? text : null;
 }
 
 const REASONS: Record<number, string> = {
   400: 'Bad Request',
+  403: 'Forbidden',
   407: 'Proxy Authentication Required',
   431: 'Request Header Fields Too Large',
   502: 'Bad Gateway'

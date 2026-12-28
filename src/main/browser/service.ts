@@ -1,15 +1,19 @@
 // In-app browser tabs (D229): one sandboxed WebContentsView per tab, laid over
 // the renderer's placeholder, in a per-workspace partition whose only route
-// out is that workspace's authenticated loopback proxy (D230).
+// out is that workspace's authenticated loopback proxy (D230), which dials
+// directly or through the network gateway (D259).
 
 import { app, session as electronSession, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import type { Duplex } from 'node:stream';
-import { BrowserProxy } from './proxy.js';
+import { BrowserProxy, type ParentProxy } from './proxy.js';
+import { destinationOf } from './upstream.js';
 import { BROWSER_TAB_ID_RE, isBrowsableUrl, type BrowserBounds, type BrowserTabState } from '../../preload/browserTypes.js';
 
 export interface BrowserServiceDeps {
   dial(workspaceId: string, host: string, port: number): Promise<Duplex>;
+  /** A parent proxy (the network gateway) for `host:port`, or null to `dial` it. */
+  parent?(workspaceId: string, host: string, port: number): Promise<ParentProxy | null>;
   /** Throws a user-facing message when this workspace can't host a browser. */
   assertSupported(workspaceId: string): Promise<void>;
   logError(message: string, workspaceId?: string): void;
@@ -28,7 +32,12 @@ interface WorkspaceEntry {
   proxy: BrowserProxy;
   port: number;
   session: Session;
+  /** `host:port` → the gateway's latest refusal, for the tab's error state. */
+  refusals: Map<string, { message: string; at: number }>;
 }
+
+const REFUSAL_TTL_MS = 15_000;
+const MAX_REFUSALS = 64;
 
 const settled = new WeakMap<Promise<WorkspaceEntry>, WorkspaceEntry>();
 const WORKSPACE_ID_RE = /^[0-9A-Za-z_-]{1,64}$/;
@@ -76,10 +85,18 @@ export class BrowserService {
   }
 
   private async createWorkspace(workspaceId: string): Promise<WorkspaceEntry> {
-    const proxy = new BrowserProxy(
-      (host, port) => this.deps.dial(workspaceId, host, port),
-      (err) => this.deps.logError(err.message, workspaceId)
-    );
+    const refusals = new Map<string, { message: string; at: number }>();
+    const parent = this.deps.parent;
+    const proxy = new BrowserProxy((host, port) => this.deps.dial(workspaceId, host, port), {
+      onError: (err) => this.deps.logError(err.message, workspaceId),
+      ...(parent ? { parent: (host: string, port: number) => parent(workspaceId, host, port) } : {}),
+      onRefused: (host, port, message) => {
+        const key = `${host.toLowerCase()}:${port}`;
+        refusals.delete(key);
+        refusals.set(key, { message, at: Date.now() });
+        if (refusals.size > MAX_REFUSALS) refusals.delete(refusals.keys().next().value!);
+      }
+    });
     const port = await proxy.port();
     const ses = electronSession.fromPartition(partitionFor(workspaceId));
     // `<-loopback>` stops Chromium bypassing the proxy for localhost, which must reach the container's loopback.
@@ -107,7 +124,7 @@ export class BrowserService {
         }
       }
     });
-    return { proxy, port, session: ses };
+    return { proxy, port, session: ses, refusals };
   }
 
   async open(win: BrowserWindow, workspaceId: string, url?: string, tabId?: string): Promise<{ tabId: string }> {
@@ -206,19 +223,32 @@ export class BrowserService {
       push();
     });
     wc.on('did-stop-loading', push);
-    wc.on('did-navigate', push);
+    wc.on('did-navigate', (_e, url, code) => {
+      // Plain http: the gateway's 403 renders as the page; surface it as the error too.
+      if (code === 403) tab.error = this.refusalFor(tab.workspaceId, url) ?? tab.error;
+      push();
+    });
     wc.on('did-navigate-in-page', push);
     wc.on('page-title-updated', push);
-    wc.on('did-fail-load', (_e, code, description, _url, isMainFrame) => {
+    wc.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED: a superseded navigation, not a failure.
       if (!isMainFrame || code === -3) return;
-      tab.error = description || `load failed (${code})`;
+      // A refused CONNECT reaches Chromium only as a tunnel failure.
+      tab.error = this.refusalFor(tab.workspaceId, url) ?? (description || `load failed (${code})`);
       push();
     });
     wc.on('render-process-gone', (_e, details) => {
       tab.error = `page crashed (${details.reason})`;
       push();
     });
+  }
+
+  private refusalFor(workspaceId: string, url: string): string | null {
+    const key = destinationOf(url);
+    const p = this.workspaces.get(workspaceId);
+    const entry = p ? settled.get(p) : undefined;
+    const hit = key ? entry?.refusals.get(key) : undefined;
+    return hit && Date.now() - hit.at < REFUSAL_TTL_MS ? hit.message : null;
   }
 
   private sendState(tab: Tab): void {

@@ -1,5 +1,6 @@
 // Upstream connections for a workspace's browser proxy: broker DIAL {host}
-// from inside the container, scoped to the workspace's owned networks.
+// from inside the container, scoped to the workspace's owned networks, or,
+// behind the network gateway, a DIAL to the gateway's proxy listener (D259).
 
 import type { Duplex } from 'node:stream';
 import { BrokerClient, type DialTarget } from '../broker.js';
@@ -7,6 +8,8 @@ import { brokerChannelDuplex } from '../portforward.js';
 import { computeDialScope, type DialScope } from './dialScope.js';
 import type { BrokerEndpoint } from '../docker.js';
 import type { AttachmentFact, NetworkFact } from './dialScope.js';
+import type { ParentProxy } from './proxy.js';
+import { hostCidr, selectUpstream, type GatewayRoute } from './upstream.js';
 
 const SCOPE_TTL_MS = 10_000;
 const FEATURE_TTL_MS = 60_000;
@@ -15,6 +18,8 @@ export interface BrokerDialDeps {
   endpoint(workspaceId: string): Promise<BrokerEndpoint>;
   networkFacts(workspaceId: string): Promise<{ attachments: AttachmentFact[]; networks: NetworkFact[] }>;
   assertSupported(workspaceId: string): Promise<void>;
+  /** The gateway's address on `ws-<id>` when the workspace is behind it; absent: never. */
+  gatewayRoute?(workspaceId: string): Promise<GatewayRoute>;
   makeClient?(endpoint: BrokerEndpoint): BrokerClient;
   now?(): number;
 }
@@ -22,6 +27,7 @@ export interface BrokerDialDeps {
 export class BrokerDialer {
   private readonly scopes = new Map<string, { at: number; scope: Promise<DialScope> }>();
   private readonly verified = new Map<string, number>();
+  private readonly gateways = new Map<string, { at: number; route: Promise<GatewayRoute> }>();
 
   constructor(private readonly deps: BrokerDialDeps) {}
 
@@ -49,10 +55,34 @@ export class BrokerDialer {
     this.verified.set(workspaceId, this.now());
   }
 
+  /** A failed lookup isn't cached, so the next request retries it. */
+  gatewayRoute(workspaceId: string): Promise<GatewayRoute> {
+    if (!this.deps.gatewayRoute) return Promise.resolve(null);
+    const hit = this.gateways.get(workspaceId);
+    if (hit && this.now() - hit.at < SCOPE_TTL_MS) return hit.route;
+    const route = this.deps.gatewayRoute(workspaceId);
+    this.gateways.set(workspaceId, { at: this.now(), route });
+    route.catch(() => this.gateways.delete(workspaceId));
+    return route;
+  }
+
+  /** The gateway as a parent proxy for `host`, or null to dial `host` directly. */
+  async parent(workspaceId: string, host: string): Promise<ParentProxy | null> {
+    const up = selectUpstream(host, await this.gatewayRoute(workspaceId));
+    if (up.kind === 'direct') return null;
+    return {
+      label: 'the network gateway',
+      dial: () => this.dialTarget(workspaceId, up.port, { host: up.address, allow: [hostCidr(up.address)], deny: [] })
+    };
+  }
+
   async dial(workspaceId: string, host: string, port: number): Promise<Duplex> {
-    await this.ensureSupported(workspaceId);
     const { allow, deny } = await this.scope(workspaceId);
-    const target: DialTarget = { host, allow, deny };
+    return this.dialTarget(workspaceId, port, { host, allow, deny });
+  }
+
+  private async dialTarget(workspaceId: string, port: number, target: DialTarget): Promise<Duplex> {
+    await this.ensureSupported(workspaceId);
     const endpoint = await this.deps.endpoint(workspaceId);
     const client = this.deps.makeClient?.(endpoint) ?? new BrokerClient(endpoint);
     try {
@@ -69,5 +99,6 @@ export class BrokerDialer {
   forget(workspaceId: string): void {
     this.scopes.delete(workspaceId);
     this.verified.delete(workspaceId);
+    this.gateways.delete(workspaceId);
   }
 }

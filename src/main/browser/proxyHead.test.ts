@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorResponse, headEnd, parseProxyHead, ProxyError, proxyAuthOk, routeRequest } from './proxyHead.js';
+import { connectHead, errorResponse, gatewayRefusal, headEnd, parseProxyHead, parseResponseHead, ProxyError, proxyAuthOk, routeRequest } from './proxyHead.js';
 
 const auth = (u: string, p: string): string => `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
 
@@ -82,5 +82,31 @@ describe('errorResponse', () => {
     const r = errorResponse(407, 'auth').toString();
     expect(r).toMatch(/^HTTP\/1\.1 407 Proxy Authentication Required\r\n/);
     expect(r).toContain('Proxy-Authenticate: Basic realm="claude-fleet"');
+  });
+});
+
+describe('parent proxy heads', () => {
+  it('builds an absolute-form head for a parent proxy, ws as http', () => {
+    const r = routeRequest(parseProxyHead('GET ws://app:3000/socket?a=1 HTTP/1.1\r\nHost: app:3000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nProxy-Authorization: Basic x'));
+    if (r.kind !== 'forward') throw new Error('expected forward');
+    expect(r.proxyHead.toString('latin1')).toBe('GET http://app:3000/socket?a=1 HTTP/1.1\r\nHost: app:3000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    expect(r.head.toString('latin1').startsWith('GET /socket?a=1 HTTP/1.1\r\n')).toBe(true);
+  });
+
+  it('builds CONNECT heads, bracketing IPv6', () => {
+    expect(connectHead('example.com', 443).toString()).toBe('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+    expect(connectHead('fd00::1', 80).toString()).toBe('CONNECT [fd00::1]:80 HTTP/1.1\r\nHost: [fd00::1]:80\r\n\r\n');
+  });
+
+  it('parses a response head once complete', () => {
+    expect(parseResponseHead(Buffer.from('HTTP/1.1 403 Forbidden\r\ncontent-length: 3'))).toBeNull();
+    const h = parseResponseHead(Buffer.from('HTTP/1.1 403 Forbidden\r\ncontent-length: 3\r\n\r\nabc'));
+    expect(h).toEqual({ status: 403, headers: [['content-length', '3']], length: 45 });
+    expect(() => parseResponseHead(Buffer.from('SSH-2.0\r\n\r\n'))).toThrow(ProxyError);
+  });
+
+  it('recognizes only claude-fleet refusals', () => {
+    expect(gatewayRefusal(Buffer.from("claude-fleet: x:1 isn't allowed for this workspace\n"))).toBe("claude-fleet: x:1 isn't allowed for this workspace");
+    expect(gatewayRefusal(Buffer.from('Forbidden'))).toBeNull();
   });
 });
