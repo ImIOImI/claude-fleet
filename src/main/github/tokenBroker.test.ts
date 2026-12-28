@@ -10,6 +10,7 @@ import {
   MSG_NOT_CONTAINER,
   MSG_NOT_JOURNALED,
   msgNoAccess,
+  msgPermissions,
   msgNotInList,
   msgNotReady,
   msgDenied,
@@ -165,11 +166,13 @@ describe('GithubTokenBroker.token', () => {
 
   it('maps GitHub failures to user-facing lines', async () => {
     const r = rig();
-    for (const status of [403, 404, 422]) {
-      r.mint.mockRejectedValueOnce(new GithubScopeError(status, 'the token scope request'));
-      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
-    }
+    r.mint.mockRejectedValueOnce(new GithubScopeError(404, 'the token scope request'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
     expect(msgNoAccess('acme/api', 'octocat')).toBe("claude-fleet: the GitHub App isn't installed on acme, or octocat doesn't have access to acme/api.");
+    for (const status of [403, 422]) {
+      r.mint.mockRejectedValueOnce(new GithubScopeError(status, 'the token scope request'));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgRefused('acme/api', status));
+    }
     r.mint.mockRejectedValueOnce(new GithubScopeError(401, 'the token scope request'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgUnauthorized('acme/api'));
     r.mint.mockRejectedValueOnce(new GithubScopeError(500, 'the token scope request'));
@@ -177,9 +180,44 @@ describe('GithubTokenBroker.token', () => {
     r.mint.mockRejectedValueOnce(new Error('boom ghu_leak'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub error for acme/api: unexpected error.');
     expect(r.logs.map((l) => [l.outcome, l.code])).toEqual([
-      ['refused', '403'], ['refused', '404'], ['refused', '422'], ['refused', '401'], ['error', '500'], ['error', 'Error']
+      ['refused', '404'], ['refused', '403'], ['refused', '422'], ['refused', '401'], ['error', '500'], ['error', 'Error']
     ]);
-    expect(msgRefused('x', 403)).toContain('403');
+    expect(msgRefused('x', 403)).toBe('claude-fleet: GitHub refused a token for x: 403.');
+  });
+
+  it('a 403 or 422 about permissions names the level and the permissions it asked for', async () => {
+    const r = rig({ access: { [A]: acc('write-ci', ['acme/api']) } });
+    const gm = 'The permissions requested are not granted to this installation.';
+    for (const status of [403, 422]) {
+      r.mint.mockRejectedValueOnce(new GithubScopeError(status, 'the token scope request', gm));
+      await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci')));
+    }
+    expect(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci'))).toBe(
+      'claude-fleet: GitHub refused a write-ci token for acme/api: the GitHub App installation on acme or your sign-in doesn\'t grant ' +
+        'contents: write, issues: write, metadata: read, pull_requests: write, checks: read, actions: write, statuses: read, workflows: write. ' +
+        "Accept the app's updated permissions on the installation, or sign in again in Settings → Account."
+    );
+    expect(r.logs.map((l) => [l.outcome, l.code, l.level, l.githubMessage])).toEqual([
+      ['refused', '403', 'write-ci', gm], ['refused', '422', 'write-ci', gm]
+    ]);
+    expect(auditRow(r.logs[0]).extra).toMatchObject({ code: '403', githubMessage: gm });
+  });
+
+  it('names the clamped permissions for a read-only repo', async () => {
+    const r = rig({ access: { [A]: acc('write-ci', ['SumerSports/claude-fleet-loadouts']) } });
+    r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', 'Permission denied'));
+    await expect(r.broker.token(A, { repo: 'SumerSports/claude-fleet-loadouts' })).rejects.toThrow(/doesn't grant contents: read, issues: read, metadata: read, pull_requests: read, checks: read, actions: read, statuses: read\./);
+  });
+
+  it('a "not installed" refusal keeps the install line; any other 403 or 422 is refused with GitHub\'s message', async () => {
+    const r = rig();
+    r.mint.mockRejectedValueOnce(new GithubScopeError(403, 'the token scope request', 'The GitHub App is not installed on this account.'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
+    r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', 'Invalid target.'));
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub refused a token for acme/api: 422 (Invalid target).');
+    expect(r.logs.map((l) => [l.code, l.githubMessage])).toEqual([
+      ['403', 'The GitHub App is not installed on this account.'], ['422', 'Invalid target.']
+    ]);
   });
 
   it('audits issue and revoke with workspace, repo, level, login and times, never the token', async () => {

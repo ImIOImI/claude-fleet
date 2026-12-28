@@ -59,6 +59,22 @@ describe('scopeUserToken', () => {
     }
   });
 
+  it("keeps GitHub's error message, bounded, with tokens and the secret masked", async () => {
+    const msg = 'The permissions requested are not granted to this installation.';
+    const ok = await scopeUserToken(CREDS, { baseToken: 'ghu_base', repo: 'acme/api', permissions: {}, ...fakeGithub(() => ({ status: 422, body: { message: msg } })) }).catch((e: unknown) => e);
+    expect((ok as GithubScopeError).githubMessage).toBe(msg);
+    const leaky = `bad ghu_base and ghs_other and ${CREDS.clientSecret}\n${'x'.repeat(400)}`;
+    const err = (await scopeUserToken(CREDS, { baseToken: 'ghu_base', repo: 'acme/api', permissions: {}, ...fakeGithub(() => ({ status: 403, body: { message: leaky } })) }).catch(
+      (e: unknown) => e
+    )) as GithubScopeError;
+    expect(err.githubMessage).toHaveLength(300);
+    expect(err.githubMessage).not.toMatch(/ghu_base|ghs_other|s3cr3t|\n/);
+    for (const body of [{}, { message: 7 }, 'not json']) {
+      const e = (await scopeUserToken(CREDS, { baseToken: 'ghu_base', repo: 'acme/api', permissions: {}, ...fakeGithub(() => ({ status: 403, body })) }).catch((x: unknown) => x)) as GithubScopeError;
+      expect(e.githubMessage).toBeUndefined();
+    }
+  });
+
   it('rejects a 200 without a token or expiry', async () => {
     const gh = fakeGithub(() => ({ status: 200, body: { token: 'ghu_x' } }));
     await expect(scopeUserToken(CREDS, { baseToken: 'b', repo: 'acme/api', permissions: {}, ...gh })).rejects.toBeInstanceOf(GithubScopeError);

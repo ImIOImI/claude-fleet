@@ -23,15 +23,38 @@ export interface UserTokenHttp {
   fetch?: typeof fetch;
 }
 
-/** A non-2xx from GitHub. The message never carries a token or the secret. */
+const MAX_GITHUB_MESSAGE_CHARS = 300;
+
+/** A non-2xx from GitHub. Neither the message nor `githubMessage` carries a token or the secret. */
 export class GithubScopeError extends Error {
   constructor(
     readonly githubStatus: number,
-    what: string
+    what: string,
+    /** GitHub's own error `message`, masked and bounded. */
+    readonly githubMessage?: string
   ) {
     super(`GitHub answered ${githubStatus} to ${what}`);
     this.name = 'GithubScopeError';
   }
+}
+
+/** The JSON body's `message`, or undefined. `secrets` are masked wherever they appear. */
+async function githubErrorMessage(res: Response, secrets: readonly string[]): Promise<string | undefined> {
+  let raw: unknown;
+  try {
+    raw = ((await res.json()) as { message?: unknown } | null)?.message;
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== 'string') return undefined;
+  let m = raw;
+  for (const x of secrets) if (x) m = m.split(x).join('…');
+  const clean = m
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\b(?:gh[a-z]_|github_pat_)\w+/gi, 'gh?_…')
+    .trim()
+    .slice(0, MAX_GITHUB_MESSAGE_CHARS);
+  return clean || undefined;
 }
 
 /** Every key at read; `workflows` has no read level. */
@@ -67,7 +90,7 @@ export async function scopeUserToken(
     body: JSON.stringify({ access_token: o.baseToken, target: owner, repositories: [name], permissions }),
     signal: AbortSignal.timeout(TIMEOUT_MS)
   });
-  if (res.status !== 200 && res.status !== 201) throw new GithubScopeError(res.status, 'the token scope request');
+  if (res.status !== 200 && res.status !== 201) throw new GithubScopeError(res.status, 'the token scope request', await githubErrorMessage(res, [o.baseToken, c.clientSecret]));
   let j: { token?: unknown; expires_at?: unknown };
   try {
     j = (await res.json()) as typeof j;
