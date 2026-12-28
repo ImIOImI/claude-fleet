@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { sql, type Generated, type Kysely } from 'kysely';
 import { createPgPool, postgresKysely, writeLock, type WriteHook } from './postgres.js';
 import { isPg, pgMultiConnection, testPgSchema, type TestPg } from './testStore.js';
@@ -40,6 +41,51 @@ describe('isStaleTestSchema', () => {
     expect(isStaleTestSchema(`t_${now - 60}_ab12`, now)).toBe(false);
     expect(isStaleTestSchema('t_ab12cd', now)).toBe(false);
     expect(isStaleTestSchema('fleet', now)).toBe(false);
+  });
+});
+
+/** Accepts any login, then drops the connection on the first query (a server or network failure mid-statement). */
+async function dropOnFirstQuery(): Promise<{ url: string; close(): Promise<void> }> {
+  const conns = new Set<Socket>();
+  const srv = createServer((c) => {
+    conns.add(c);
+    let started = false;
+    c.on('error', () => undefined);
+    c.on('data', () => {
+      if (started) return void c.destroy();
+      started = true;
+      const authOk = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0]);
+      const ready = Buffer.from([0x5a, 0, 0, 0, 5, 0x49]);
+      c.write(Buffer.concat([authOk, ready]));
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+  const { port } = srv.address() as AddressInfo;
+  return {
+    url: `postgres://u@127.0.0.1:${port}/fleet`,
+    close: async () => {
+      for (const c of conns) c.destroy();
+      await new Promise<void>((r) => srv.close(() => r()));
+    },
+  };
+}
+
+describe('postgresKysely connection drops', () => {
+  it('a connection that drops while its search_path is being set reaches the pool error listener, not the process', async () => {
+    const server = await dropOnFirstQuery();
+    const pool = createPgPool({ connectionString: server.url, schema: 'fleet', max: 1 });
+    const errors: Error[] = [];
+    pool.on('error', (e) => errors.push(e));
+    const k = postgresKysely(pool);
+    try {
+      await expect(sql`select 1`.execute(k)).rejects.toThrow(/Connection terminated unexpectedly/);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(errors.map((e) => e.message)).toEqual(['Connection terminated unexpectedly']);
+    } finally {
+      await k.destroy();
+      await pool.end();
+      await server.close();
+    }
   });
 });
 
