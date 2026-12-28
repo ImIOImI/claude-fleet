@@ -36,3 +36,35 @@ export function windowsBrokerEndpoint(id: string, info: BrokerInspect, gatewayTl
   }
   return { host: '127.0.0.1', port: Number(binding.HostPort) };
 }
+
+export interface ReadyClient {
+  ready(): Promise<void>;
+  close(): void;
+}
+
+/**
+ * A ready broker client through the gateway, retrying while the gateway
+ * restarts and the workspace's shim relinks (its backoff tops out at 10 s).
+ */
+export async function readyThroughGateway<C extends ReadyClient>(
+  make: () => C,
+  opts: { budgetMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {}
+): Promise<C> {
+  const budget = opts.budgetMs ?? 20_000;
+  const sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const until = now() + budget;
+  let delay = 250;
+  for (;;) {
+    const client = make();
+    try {
+      await client.ready();
+      return client;
+    } catch (err) {
+      client.close();
+      if (now() + delay > until) throw err;
+      await sleep(delay);
+      delay = Math.min(delay * 2, 2_000);
+    }
+  }
+}
