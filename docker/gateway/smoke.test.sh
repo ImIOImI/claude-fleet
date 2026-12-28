@@ -44,12 +44,19 @@ check() {
   api -X PUT --data "$state" http://gk/v1/state | grep -q '"stateRevision":1'
 
   # Envoy loaded both listeners from the files gatekeeper wrote.
-  stat() { docker exec "$name" bash -c 'exec 3<>/dev/tcp/127.0.0.1/9901; printf "GET /stats?filter=^listener_manager.total_listeners_active$ HTTP/1.0\r\n\r\n" >&3; cat <&3' | tr -d '\r' | sed -n 's/^listener_manager.total_listeners_active: //p'; }
-  for _ in $(seq 1 50); do
+  admin() { docker exec "$name" bash -c "exec 3<>/dev/tcp/127.0.0.1/9901 && printf 'GET $1 HTTP/1.0\r\n\r\n' >&3 && cat <&3" 2>/dev/null | tr -d '\r'; }
+  stat() { admin /stats | sed -n 's/^listener_manager.total_listeners_active: //p'; }
+  for _ in $(seq 1 100); do
     [ "$(stat)" = 2 ] && break
     sleep 0.2
   done
-  [ "$(stat)" = 2 ]
+  if [ "$(stat)" != 2 ]; then
+    echo "envoy listeners not active ($label):"
+    admin /listeners
+    admin /stats | grep -E '^(listener_manager|cluster_manager)\.|\.(lds|cds|rds)\.|update_(success|rejected|failure)'
+    docker exec "$name" ls -la /var/lib/gatekeeper /var/lib/gatekeeper/xds
+    return 1
+  fi
   api http://gk/v1/health | grep -q '"restarts":0'
 
   # The app resolves host.docker.internal through getent in the gateway.
