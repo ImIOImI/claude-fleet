@@ -55,9 +55,10 @@ export const msgUnauthorized = (repo: string): string =>
   `claude-fleet: GitHub refused the client secret or your sign-in (401) for ${repo}. Check the client secret in Settings → Account, or sign in again.`;
 export const msgRefused = (repo: string, status: number, githubMessage?: string): string =>
   `claude-fleet: GitHub refused a token for ${repo}: ${status}${githubMessage ? ` (${githubMessage.replace(/\.$/, '')})` : ''}.`;
-export const msgPermissions = (repo: string, level: GithubAccessLevel, permissions: Permissions): string =>
+export const msgPermissions = (repo: string, level: GithubAccessLevel, permissions: Permissions, githubMessage?: string): string =>
   `claude-fleet: GitHub refused a ${level} token for ${repo}: the GitHub App installation on ${repo.slice(0, repo.indexOf('/'))} or your sign-in doesn't grant ${formatPermissions(permissions)}. ` +
-  'Accept the app\'s updated permissions on the installation, or sign in again in Settings → Account.';
+  'Check the App\'s repository permissions, accept any pending permission change on the installation, or sign in again in Settings → Account.' +
+  (githubMessage ? ` GitHub said: ${githubMessage.replace(/\.$/, '')}.` : '');
 
 const formatPermissions = (p: Permissions): string =>
   Object.entries(p)
@@ -189,7 +190,8 @@ function refusal(
   if (gs !== null && [403, 404, 422].includes(gs)) {
     const r = { code: String(gs), refused: true, ...withGm };
     if (!scope || gs === 404 || /not installed/i.test(gm ?? '')) return { message: noAccess(gs), ...r };
-    if (/permission/i.test(gm ?? '') && repo.includes('/')) return { message: msgPermissions(repo, scope.level, requested(repo, scope.level)), ...r };
+    // A bare 422 from the scope request is a permission set GitHub won't grant.
+    if ((/permission/i.test(gm ?? '') || (gs === 422 && !gm)) && repo.includes('/')) return { message: msgPermissions(repo, scope.level, requested(repo, scope.level), gm), ...r };
     return { message: msgRefused(repo, gs, gm), ...r };
   }
   const code = gs !== null ? String(gs) : typeof e?.name === 'string' ? e.name.slice(0, 64) : 'Error';

@@ -337,6 +337,11 @@ export function AccountSettings({
                   : `Workspaces: ${readiness.message}`}
               </p>
             )}
+            {readiness?.permissionWarnings?.map((w) => (
+              <p key={w.account} className="setting-desc account-notice gh-permission-warning">
+                {w.message}
+              </p>
+            ))}
           </div>
         )}
 

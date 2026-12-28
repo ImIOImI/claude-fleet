@@ -36,6 +36,7 @@ export type {
   GithubChange,
   GithubClientSecretStatus,
   GithubGrantDuration,
+  GithubPermissionWarning,
   GithubReadiness,
   GithubReadinessReason,
   GithubRequestPolicy,

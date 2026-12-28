@@ -16,11 +16,13 @@ export const READINESS_MESSAGES: Record<Exclude<GithubReadinessReason, 'ready'>,
   'not-expiring': "Your GitHub sign-in doesn't expire, so it isn't a GitHub App sign-in. Sign in with GitHub again in Settings → Account.",
   unavailable: "Your GitHub sign-in expired and couldn't be renewed. Check the connection, or sign in again in Settings → Account."
 };
+/** `signed-out` because the stored sign-in was issued by a different client ID. */
+export const APP_CHANGED_MESSAGE = 'Sign in again: the GitHub App changed. Use Sign in with GitHub in Settings → Account.';
 
 export type WorkspaceTokenState = 'available' | 'signed-out' | 'not-github-app';
 export type WorkspaceTokenResult =
   | { ok: true; token: string; expiresAt: number; login: string }
-  | { ok: false; reason: 'signed-out' | 'not-github-app' | 'unavailable' };
+  | { ok: false; reason: 'signed-out' | 'not-github-app' | 'unavailable'; appChanged?: true };
 
 export interface UserSourceDeps {
   clientId(): Promise<string | null>;
@@ -29,7 +31,7 @@ export interface UserSourceDeps {
   /** The saved secret, only when it was saved for `clientId`. */
   clientSecret(clientId: string): Promise<string | null>;
   /** No refresh, no network. */
-  tokenState(): Promise<{ state: WorkspaceTokenState; login: string | null }>;
+  tokenState(): Promise<{ state: WorkspaceTokenState; login: string | null; appChanged?: true }>;
   /** Refreshes the base token when due. */
   workspaceToken(): Promise<WorkspaceTokenResult>;
   http?: UserTokenHttp;
@@ -50,12 +52,15 @@ export interface UserMinter {
 
 export type UserSourceResult = { ok: true; minter: UserMinter } | { ok: false; reason: Exclude<GithubReadinessReason, 'ready'>; message: string };
 
-const notReady = (reason: Exclude<GithubReadinessReason, 'ready'>, login: string | null = null): GithubReadiness => ({
+const notReady = (reason: Exclude<GithubReadinessReason, 'ready'>, login: string | null = null, appChanged = false): GithubReadiness => ({
   ok: false,
   reason,
   login,
-  message: READINESS_MESSAGES[reason]
+  message: appChanged && reason === 'signed-out' ? APP_CHANGED_MESSAGE : READINESS_MESSAGES[reason]
 });
+
+const tokenMessage = (reason: Exclude<GithubReadinessReason, 'ready'>, appChanged?: true): string =>
+  appChanged && reason === 'signed-out' ? APP_CHANGED_MESSAGE : READINESS_MESSAGES[reason];
 
 export function createUserSource(deps: UserSourceDeps) {
   async function credentials(): Promise<GithubAppCredentials | Exclude<GithubReadinessReason, 'ready'>> {
@@ -71,9 +76,9 @@ export function createUserSource(deps: UserSourceDeps) {
     /** For the UI; never refreshes or calls GitHub. */
     async readiness(): Promise<GithubReadiness> {
       const c = await credentials();
-      const { state, login } = await deps.tokenState();
+      const { state, login, appChanged } = await deps.tokenState();
       if (typeof c === 'string') return notReady(c, state === 'available' ? login : null);
-      if (state === 'signed-out') return notReady('signed-out');
+      if (state === 'signed-out') return notReady('signed-out', null, !!appChanged);
       if (state === 'not-github-app') return notReady('not-expiring', login);
       return { ok: true, reason: 'ready', login, message: null };
     },
@@ -81,7 +86,7 @@ export function createUserSource(deps: UserSourceDeps) {
     /** GitHub reads that need no scoping (repo visibility, owner listings). The token never leaves main. */
     async withBaseToken<T>(fn: (baseToken: string, login: string) => Promise<T>): Promise<T> {
       const w = await deps.workspaceToken();
-      if (!w.ok) throw new Error(READINESS_MESSAGES[w.reason === 'not-github-app' ? 'not-expiring' : w.reason]);
+      if (!w.ok) throw new Error(tokenMessage(w.reason === 'not-github-app' ? 'not-expiring' : w.reason, w.appChanged));
       return fn(w.token, w.login);
     },
 
@@ -91,7 +96,7 @@ export function createUserSource(deps: UserSourceDeps) {
       const w = await deps.workspaceToken();
       if (!w.ok) {
         const reason = w.reason === 'not-github-app' ? 'not-expiring' : w.reason;
-        return { ok: false, reason, message: READINESS_MESSAGES[reason] };
+        return { ok: false, reason, message: tokenMessage(reason, w.appChanged) };
       }
       return {
         ok: true,
