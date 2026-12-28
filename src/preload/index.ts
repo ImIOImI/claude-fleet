@@ -25,6 +25,7 @@ import type {
   GithubRuleCoverage,
   GithubWorkspaceAccessView
 } from './githubTokenTypes';
+import type { WorkspaceNetwork } from './networkPolicy';
 export type {
   GithubAccess,
   GithubAccessAnswer,
@@ -886,6 +887,17 @@ const api = {
       const h = (_e: unknown, c: IdentityChange): void => cb(c);
       ipcRenderer.on('identity:changed', h);
       return () => ipcRenderer.removeListener('identity:changed', h);
+    }
+  },
+  network: {
+    /** A container workspace's network policy and mode (defaults filled in). */
+    get: (workspaceId: string): Promise<WorkspaceNetwork> => ipcRenderer.invoke('network:get', workspaceId),
+    /** Saves and applies live through the gateway (no restart); resolves with the normalized policy. */
+    set: (workspaceId: string, network: WorkspaceNetwork): Promise<WorkspaceNetwork> => ipcRenderer.invoke('network:set', workspaceId, network),
+    onChanged: (cb: (c: { workspaceId: string; network: WorkspaceNetwork }) => void): (() => void) => {
+      const h = (_e: unknown, c: { workspaceId: string; network: WorkspaceNetwork }): void => cb(c);
+      ipcRenderer.on('network:changed', h);
+      return () => ipcRenderer.removeListener('network:changed', h);
     }
   },
   docker: {

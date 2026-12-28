@@ -30,6 +30,7 @@ import { sanitizeMounts, type ExtraMount } from '../preload/extraMounts.js';
 import { sanitizeAwsRoleNames } from './aws/catalog.js';
 import { withAwsRolesLock } from './awsRoles.js';
 import { sanitizeGithubAccess, type GithubAccess } from '../preload/githubTokenTypes.js';
+import { normalizeNetwork, type WorkspaceNetwork } from '../preload/networkPolicy.js';
 
 export type WorkspaceState = 'running' | 'paused' | 'stopped' | 'deleted' | 'unreachable';
 
@@ -228,6 +229,8 @@ export interface WorkspaceSpec {
   githubAccess?: GithubAccess;
   /** kind 'container' only: Docker API proxy access (D221). Absent ⇒ off. */
   docker?: WorkspaceDocker;
+  /** kind 'container' only: network policy and mode (D251/D258). Absent ⇒ DEFAULT_NETWORK. Written via network:set. */
+  network?: WorkspaceNetwork;
   /** Local and container only: remote workspaces this one publishes transcripts to. */
   publish?: WorkspacePublish;
   /** Durable-transcript-mirror defaults. Factory `on`/`delete` when absent. */
@@ -351,6 +354,12 @@ export function sanitizeDocker(kind: WorkspaceKind | undefined, raw: unknown): W
   return (raw as { enabled?: unknown } | null | undefined)?.enabled === true ? { enabled: true } : undefined;
 }
 
+/** Normalized policy for a container workspace that has one stored; otherwise undefined. */
+export function sanitizeNetwork(kind: WorkspaceKind | undefined, raw: unknown): WorkspaceNetwork | undefined {
+  if ((kind ?? 'container') !== 'container' || raw === undefined || raw === null) return undefined;
+  return normalizeNetwork(raw);
+}
+
 export interface Workspace extends WorkspaceSpec {
   state: WorkspaceState;
   // Present iff there's a live backend (container) for this workspace.
@@ -369,6 +378,8 @@ export interface Workspace extends WorkspaceSpec {
   sharedNetwork?: boolean;
   /** Set by `workspace:list` only: a Windows container whose TCP broker was created without a token. */
   brokerTokenMissing?: boolean;
+  /** Container only: not on its `ws-<id>` behind the network gateway (D248); a recreate moves it. */
+  gatewayMissing?: boolean;
 }
 
 /**
@@ -433,6 +444,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       awsRoles: kind === 'container' ? sanitizeAwsRoleNames((parsed as { awsRoles?: unknown }).awsRoles) : undefined,
       githubAccess: kind === 'container' ? sanitizeGithubAccess((parsed as { githubAccess?: unknown }).githubAccess) : undefined,
       docker: sanitizeDocker(kind, (parsed as { docker?: unknown }).docker),
+      network: sanitizeNetwork(kind, (parsed as { network?: unknown }).network),
       publish: kind === 'remote' ? undefined : sanitizePublish((parsed as { publish?: unknown }).publish),
       mirror: {
         default: parsed.mirror?.default === 'off' ? 'off' : FACTORY_MIRROR.default,

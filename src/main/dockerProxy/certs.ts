@@ -93,7 +93,7 @@ function writePair(pair: CertPair, certPath: string, keyPath: string): void {
 }
 
 /** The app CA in `dir` (`ca.pem`, `ca-key.pem`), created on first use and kept. `dir` is never mounted. */
-export async function ensureCa(dir: string, now = new Date()): Promise<CertPair> {
+export async function ensureCa(dir: string, now = new Date(), name = 'CN=claude-fleet docker proxy CA'): Promise<CertPair> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const certPath = join(dir, 'ca.pem');
   const keyPath = join(dir, 'ca-key.pem');
@@ -102,7 +102,7 @@ export async function ensureCa(dir: string, now = new Date()): Promise<CertPair>
   const keys = await webcrypto.subtle.generateKey(ALG, true, ['sign', 'verify']);
   const cert = await x509.X509CertificateGenerator.createSelfSigned({
     serialNumber: serial(),
-    name: 'CN=claude-fleet docker proxy CA',
+    name,
     notBefore: new Date(now.getTime() - BACKDATE),
     notAfter: new Date(now.getTime() + CA_DAYS * DAY),
     keys,
@@ -118,29 +118,54 @@ export async function ensureCa(dir: string, now = new Date()): Promise<CertPair>
   return pair;
 }
 
-/** The listener's cert in `dir` (`server.pem`, `server-key.pem`), reissued when missing or within 30 days of expiry. */
-export async function ensureServerCert(dir: string, ca: CertPair, now = new Date()): Promise<CertPair> {
-  const certPath = join(dir, 'server.pem');
-  const keyPath = join(dir, 'server-key.pem');
+export type SanEntry = { type: 'dns' | 'ip'; value: string };
+
+/** The Docker proxy listener's names; `cf-gateway` because workspaces behind the gateway reach it there (D255). */
+export const DOCKER_SERVER_SANS: SanEntry[] = [
+  { type: 'dns', value: 'host.docker.internal' },
+  { type: 'dns', value: 'cf-gateway' },
+  { type: 'ip', value: '127.0.0.1' }
+];
+
+function sanText(e: SanEntry): string {
+  return e.type === 'dns' ? `DNS:${e.value}` : `IP Address:${e.value}`;
+}
+
+/**
+ * A server cert at `certPath`/`keyPath`, reissued when missing, within 30 days
+ * of expiry, not issued by `ca`, or missing one of `sans`.
+ */
+export async function ensureServerCertAt(
+  certPath: string,
+  keyPath: string,
+  ca: CertPair,
+  cn: string,
+  sans: SanEntry[],
+  now = new Date()
+): Promise<CertPair> {
   const existing = readPair(certPath, keyPath);
   if (existing) {
     const c = new X509Certificate(existing.certPem);
     const fresh = new Date(c.validTo).getTime() - now.getTime() > RENEW_WITHIN_DAYS * DAY;
-    if (fresh && c.checkIssued(new X509Certificate(ca.certPem))) return existing;
+    const have = new Set((c.subjectAltName ?? '').split(',').map((s) => s.trim()));
+    const named = sans.every((e) => have.has(sanText(e)));
+    if (fresh && named && c.checkIssued(new X509Certificate(ca.certPem))) return existing;
   }
-  const pair = await issue(ca, 'CN=host.docker.internal', SERVER_DAYS, [
+  const pair = await issue(ca, cn, SERVER_DAYS, [
     new x509.ExtendedKeyUsageExtension([SERVER_AUTH]),
-    new x509.SubjectAlternativeNameExtension([
-      { type: 'dns', value: 'host.docker.internal' },
-      { type: 'ip', value: '127.0.0.1' }
-    ])
+    new x509.SubjectAlternativeNameExtension(sans)
   ], now);
   writePair(pair, certPath, keyPath);
   return pair;
 }
 
-/** A new client key and cert for one workspace (CN = id). Not written; the caller places it. */
-export async function issueClientCert(ca: CertPair, workspaceId: string, now = new Date()): Promise<ClientCert> {
-  const pair = await issue(ca, `CN=${workspaceId}`, CLIENT_DAYS, [new x509.ExtendedKeyUsageExtension([CLIENT_AUTH])], now);
+/** The listener's cert in `dir` (`server.pem`, `server-key.pem`). */
+export function ensureServerCert(dir: string, ca: CertPair, now = new Date()): Promise<CertPair> {
+  return ensureServerCertAt(join(dir, 'server.pem'), join(dir, 'server-key.pem'), ca, 'CN=host.docker.internal', DOCKER_SERVER_SANS, now);
+}
+
+/** A new client key and cert (CN = `name`, a workspace id for the Docker proxy). Not written; the caller places it. */
+export async function issueClientCert(ca: CertPair, name: string, now = new Date()): Promise<ClientCert> {
+  const pair = await issue(ca, `CN=${name}`, CLIENT_DAYS, [new x509.ExtendedKeyUsageExtension([CLIENT_AUTH])], now);
   return { ...pair, fingerprint: fingerprintOf(pair.certPem) };
 }

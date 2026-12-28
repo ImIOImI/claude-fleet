@@ -17,6 +17,7 @@ import { DockerProxy } from './server';
 import { ensureCa, ensureServerCert, issueClientCert } from './certs';
 import { DockerTlsListener } from './tls';
 import type { AddressInfo } from 'node:net';
+import '../gateway/networks.dockerIt';
 
 const RUN = process.env.DOCKER_PROXY_IT === '1';
 const WS = `01JIT${randomBytes(8).toString('hex').toUpperCase()}`;
