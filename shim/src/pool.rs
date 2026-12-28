@@ -85,8 +85,9 @@ impl Pool {
         let mut c = self.counts.lock().unwrap();
         let out = f(&mut c);
         let reported = c.reported();
-        drop(c);
+        // Published under the lock so concurrent updates can't land out of order.
         self.report.send_if_modified(|r| std::mem::replace(r, reported) != reported);
+        drop(c);
         out
     }
 
