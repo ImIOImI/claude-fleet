@@ -56,7 +56,10 @@ async fn footprint() {
     let _child = Kill(child);
 
     gw.control_frame(Duration::from_secs(10), |v| v["t"] == "hello").await;
-    let _floor = [gw.broker_stream(Duration::from_secs(5)).await.unwrap(), gw.broker_stream(Duration::from_secs(5)).await.unwrap()];
+    let _floor = [
+        gw.broker_stream(Duration::from_secs(5)).await.unwrap(),
+        gw.broker_stream(Duration::from_secs(5)).await.unwrap(),
+    ];
     sleep(Duration::from_secs(2)).await;
     let idle_rss = rss_kib(pid);
 
