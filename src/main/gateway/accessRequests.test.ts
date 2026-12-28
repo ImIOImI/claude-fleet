@@ -124,7 +124,7 @@ describe('NetworkAccessRequests: gateway asks', () => {
   });
 
   it('a local destination grants its resolved address, never the name, and refuses Forever and wider scopes', async () => {
-    const r = rig({ network: { workspace: { internet: 'allow', local: 'ask' } } });
+    const r = rig({ network: normalizeNetwork({ workspace: { internet: 'allow', local: 'ask' } }) });
     const p = r.svc.fromGateway(r.ask({ subject: 'workspace', destination: 'host.docker.internal:5432', addresses: ['192.168.65.254'], category: 'local' }));
     await r.flush();
     const [req] = r.svc.pending();
@@ -244,7 +244,7 @@ describe('NetworkAccessRequests: request_network_access', () => {
     const r = rig();
     await expect(r.svc.request(A, { destination: 'pypi.org' })).resolves.toMatchObject({ granted: false, message: expect.stringContaining('not a host:port') });
     await expect(r.svc.request(A, { destination: '192.168.1.1:80' })).resolves.toEqual({ granted: false, message: msgNetworkPolicyDeny('192.168.1.1:80', 'workspace') });
-    const local = rig({ network: { workspace: { internet: 'allow', local: 'ask' } } });
+    const local = rig({ network: normalizeNetwork({ workspace: { internet: 'allow', local: 'ask' } }) });
     await expect(local.svc.request(A, { destination: 'host.docker.internal:5432' })).resolves.toEqual({ granted: false, message: msgNetworkLocalName('host.docker.internal:5432') });
     const lp = local.svc.request(A, { destination: '10.0.20.10:11434', reason: 'model' });
     await local.flush();

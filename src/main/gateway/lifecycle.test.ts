@@ -6,7 +6,7 @@ import { ensureGatewayContainer, ensureGatewayImage, gatewayContainerSpec, type 
 const base: GatewaySpecInput = { image: GATEWAY_IMAGE, windows: false, linux: true, uid: 1000, gid: 1000, runDir: '/ud/gateway/run', tlsDir: '/ud/gateway/tls' };
 
 describe('gatewayContainerSpec', () => {
-  it('runs unprivileged on fleet-egress with a read-only root and the Unix control socket', () => {
+  it('runs unprivileged on fleet-egress with a read-only root, the Unix control socket and the link certs', () => {
     const s = gatewayContainerSpec(base);
     expect(s.name).toBe('cf-gateway');
     expect(s.User).toBe('1000:1000');
@@ -18,7 +18,7 @@ describe('gatewayContainerSpec', () => {
       CapDrop: ['ALL'],
       SecurityOpt: ['no-new-privileges'],
       RestartPolicy: { Name: 'unless-stopped' },
-      Binds: ['/ud/gateway/run:/run/gatekeeper:rw'],
+      Binds: ['/ud/gateway/run:/run/gatekeeper:rw', '/ud/gateway/tls:/etc/gatekeeper/tls:ro'],
       Tmpfs: { '/var/lib/gatekeeper': 'rw,size=64m', '/tmp': 'rw,size=64m' },
       ExtraHosts: ['host.docker.internal:host-gateway']
     });

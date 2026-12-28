@@ -1,9 +1,10 @@
 // Builds the gatekeeper's desired state (CONTRACT.md `PUT /v1/state`) from
 // manifests and live facts. Pure.
 
-import type { NetworkSubject, SubjectPolicy, WorkspaceNetwork } from '../../preload/networkPolicy.js';
+import { MAX_TLS_EXEMPT, type NetworkSubject, type WorkspaceNetwork } from '../../preload/networkPolicy.js';
 import { WHOLE_INTERNET, type NetworkGrant } from '../../preload/networkAccess.js';
-import { BROKER_SNI_PORT, BROKER_TCP_PORT, PROXY_PORT } from './constants.js';
+import { BROKER_SNI_PORT, BROKER_TCP_PORT, LINK_DOCKER_PORT, LINK_MCP_PORT, LINK_PORT, PROXY_PORT } from './constants.js';
+import { linkSan } from './linkCerts.js';
 import type { GatewayService } from './services.js';
 
 export interface GatewayAllow {
@@ -15,15 +16,35 @@ export interface GatewayAllow {
 export interface GatewayWorkspaceState {
   id: string;
   listeners: { workspace: { address: string }; containers?: { address: string } };
+  /** CONTRACT v2: the workspace's container runs fleet-shim (D287). */
+  link?: { san: string; port: number };
   proxyPort: number;
-  appEndpoints: { port: number; target: string }[];
+  appEndpoints: GatewayAppEndpoint[];
   services: GatewayService[];
   brokerSni?: { target: string };
   policy: {
-    workspace: { internet: string; local: string };
-    containers: { internet: string; local: string };
+    workspace: GatewaySubjectPolicy;
+    containers: GatewaySubjectPolicy;
     allow: GatewayAllow[];
   };
+}
+
+export interface GatewayAppEndpoint {
+  port: number;
+  target: string;
+  /** v2, linked only: upstream mTLS (D280). */
+  tls?: true;
+  /** v2, linked only: PROXY v2 header with TLV 0xE0 = workspace id. */
+  proxyTlv?: true;
+}
+
+export interface GatewaySubjectPolicy {
+  internet: string;
+  local: string;
+  /** v2 only. */
+  tls?: 'allow-plain' | 'require';
+  /** v2 only: user exemptions plus model endpoint patterns, at most 50. */
+  tlsExempt?: string[];
 }
 
 export interface GatewayState {
@@ -50,6 +71,8 @@ export interface WorkspaceFacts {
   grants?: GatewayAllow[];
   /** Per subject: the expiry of a live "whole internet" grant, which turns that subject's internet category to allow. */
   internetUntil?: Partial<Record<NetworkSubject, number>>;
+  /** The container carries `claude-fleet.link=1`. Ignored under contract 1. */
+  linked?: boolean;
 }
 
 /** Manifest `networkGrants` → allow entries plus whole-internet expiries. */
@@ -65,11 +88,19 @@ export function grantFacts(grants: readonly NetworkGrant[] | undefined): Pick<Wo
   return { grants: allow, internetUntil };
 }
 
-function subjectPolicy(f: WorkspaceFacts, subject: NetworkSubject, now: number): SubjectPolicy {
-  const p = { ...f.network[subject] };
+function subjectPolicy(f: WorkspaceFacts, subject: NetworkSubject, now: number, v2: boolean): GatewaySubjectPolicy {
+  const n = f.network[subject];
   const until = f.internetUntil?.[subject];
-  if (until !== undefined && until > now) p.internet = 'allow';
+  const p: GatewaySubjectPolicy = { internet: until !== undefined && until > now ? 'allow' : n.internet, local: n.local };
+  if (!v2) return p;
+  p.tls = n.tls;
+  p.tlsExempt = tlsExemptPatterns(f.endpointPatterns ?? [], n.tlsExempt.map((e) => e.pattern));
   return p;
+}
+
+/** Model endpoint patterns first (D285), then the user's, deduplicated and capped at the contract's 50. */
+export function tlsExemptPatterns(automatic: readonly string[], user: readonly string[]): string[] {
+  return [...new Set([...automatic, ...user].map((p) => p.toLowerCase()))].slice(0, MAX_TLS_EXEMPT);
 }
 
 export interface BuildStateInput {
@@ -80,6 +111,10 @@ export interface BuildStateInput {
   /** Windows only: host loopback ports of the app's MCP and Docker proxy listeners. */
   mcpPort: number;
   dockerPort: number;
+  /** Windows only: the app's MCP TLS listener for linked workspaces (D280). */
+  mcpTlsPort?: number;
+  /** The running gateway's `GET /v1/health` `contract`; absent = 1. */
+  contract?: number;
   now?: number;
 }
 
@@ -104,27 +139,30 @@ function allowList(f: WorkspaceFacts, now: number): GatewayAllow[] {
 export function buildGatewayState(input: BuildStateInput): GatewayState {
   const now = input.now ?? Date.now();
   const workspaces: GatewayWorkspaceState[] = [];
+  const v2 = (input.contract ?? 1) >= 2;
   for (const f of [...input.workspaces].sort((a, b) => a.id.localeCompare(b.id))) {
     if (!f.wsGatewayIp) continue;
-    const appEndpoints = input.windows
-      ? [
-          { port: input.mcpPort, target: `${HOST_ENDPOINT}:${input.mcpPort}` },
-          ...(f.dockerEnabled ? [{ port: input.dockerPort, target: `${HOST_ENDPOINT}:${input.dockerPort}` }] : [])
-        ]
-      : [];
+    const linked = v2 && f.linked === true;
+    const docker = f.dockerEnabled ? [{ port: linked ? LINK_DOCKER_PORT : input.dockerPort, target: `${HOST_ENDPOINT}:${input.dockerPort}` }] : [];
+    const appEndpoints: GatewayAppEndpoint[] = !input.windows
+      ? []
+      : linked
+        ? [{ port: LINK_MCP_PORT, target: `${HOST_ENDPOINT}:${input.mcpTlsPort ?? input.mcpPort}`, tls: true, proxyTlv: true }, ...docker]
+        : [{ port: input.mcpPort, target: `${HOST_ENDPOINT}:${input.mcpPort}` }, ...docker];
     workspaces.push({
       id: f.id,
       listeners: {
         workspace: { address: f.wsGatewayIp },
         ...(f.backGatewayIp ? { containers: { address: f.backGatewayIp } } : {})
       },
+      ...(linked ? { link: { san: linkSan(f.id), port: LINK_PORT } } : {}),
       proxyPort: PROXY_PORT,
       appEndpoints,
       services: (f.services ?? []).map((x) => ({ ...x, names: [...x.names] })),
-      ...(input.windows && f.workspaceIp ? { brokerSni: { target: `${f.workspaceIp}:${BROKER_TCP_PORT}` } } : {}),
+      ...(input.windows && !linked && f.workspaceIp ? { brokerSni: { target: `${f.workspaceIp}:${BROKER_TCP_PORT}` } } : {}),
       policy: {
-        workspace: subjectPolicy(f, 'workspace', now),
-        containers: subjectPolicy(f, 'containers', now),
+        workspace: subjectPolicy(f, 'workspace', now, v2),
+        containers: subjectPolicy(f, 'containers', now, v2),
         allow: allowList(f, now)
       }
     });

@@ -23,7 +23,7 @@ class FakeClient extends EventEmitter {
   }
 }
 
-function setup(reply = { ok: true } as { ok: boolean; error?: string }, gateway?: () => Promise<{ address: string | null } | null>) {
+function setup(reply = { ok: true } as { ok: boolean; error?: string }, gateway?: () => Promise<{ address: string | null; link?: boolean } | null>) {
   let now = 0;
   const clients: FakeClient[] = [];
   const assertSupported = vi.fn(async () => undefined);
@@ -103,6 +103,15 @@ describe('BrokerDialer', () => {
       const stream = await parent!.dial();
       expect(clients[0].dials).toEqual([{ channel: 1, port: 3128, target: { host: '172.29.3.2', allow: ['172.29.3.2/32'], deny: [] } }]);
       stream.destroy();
+    });
+
+    it('linked: DIALs the shim on the container loopback without a host (D259 in link mode)', async () => {
+      const { dialer, clients } = setup(undefined, async () => ({ address: null, link: true }));
+      const parent = await dialer.parent('W1', 'example.com');
+      const stream = await parent!.dial();
+      expect(clients[0].dials).toEqual([{ channel: 1, port: 3128, target: undefined }]);
+      stream.destroy();
+      expect(await dialer.parent('W1', 'localhost')).toBeNull();
     });
 
     it('leaves the container loopback on the direct path', async () => {

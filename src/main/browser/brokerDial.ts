@@ -70,6 +70,7 @@ export class BrokerDialer {
   async parent(workspaceId: string, host: string): Promise<ParentProxy | null> {
     const up = selectUpstream(host, await this.gatewayRoute(workspaceId));
     if (up.kind === 'direct') return null;
+    if (up.kind === 'link') return { label: 'the network gateway', dial: () => this.dialTarget(workspaceId, up.port, undefined) };
     return {
       label: 'the network gateway',
       dial: () => this.dialTarget(workspaceId, up.port, { host: up.address, allow: [hostCidr(up.address)], deny: [] })
@@ -81,7 +82,8 @@ export class BrokerDialer {
     return this.dialTarget(workspaceId, port, { host, allow, deny });
   }
 
-  private async dialTarget(workspaceId: string, port: number, target: DialTarget): Promise<Duplex> {
+  /** No `target`: the broker dials its own loopback. */
+  private async dialTarget(workspaceId: string, port: number, target: DialTarget | undefined): Promise<Duplex> {
     await this.ensureSupported(workspaceId);
     const endpoint = await this.deps.endpoint(workspaceId);
     const client = this.deps.makeClient?.(endpoint) ?? new BrokerClient(endpoint);

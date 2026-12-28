@@ -1147,7 +1147,13 @@ export function WorkspaceForm({
       )}
 
       {kind === 'container' && !isRemote && (
-        <NetworkAccessField workspaceId={mode === 'edit' ? (initial?.id ?? null) : null} draft={networkDraft} onDraft={setNetworkDraft} disabled={busy} />
+        <NetworkAccessField
+          workspaceId={mode === 'edit' ? (initial?.id ?? null) : null}
+          draft={networkDraft}
+          onDraft={setNetworkDraft}
+          disabled={busy}
+          endpointBaseUrl={model.kind === 'endpoint' ? endpoints.find((e) => e.id === model.endpointId)?.baseUrl : undefined}
+        />
       )}
       {kind === 'local' && !remoteMode && (
         <div className="form-row net-access-field" id="ws-network-access">

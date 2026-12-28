@@ -21,6 +21,8 @@ describe('selectUpstream', () => {
     expect(selectUpstream('app', gw)).toEqual({ kind: 'gateway', address: '172.29.3.2', port: 3128 });
     expect(selectUpstream('10.0.20.10', gw)).toEqual({ kind: 'gateway', address: '172.29.3.2', port: 3128 });
     expect(selectUpstream('localhost', gw)).toEqual({ kind: 'direct' });
+    expect(selectUpstream('example.com', { address: null, link: true })).toEqual({ kind: 'link', port: 3128 });
+    expect(selectUpstream('127.0.0.1', { address: null, link: true })).toEqual({ kind: 'direct' });
     expect(selectUpstream('127.0.0.1', gw)).toEqual({ kind: 'direct' });
   });
 

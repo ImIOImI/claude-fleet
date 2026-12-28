@@ -196,3 +196,25 @@ describe('not behind the network gateway', () => {
     expect(credsRecreateCopy({ gatewayMissing: true, brokerTokenMissing: true }).title).toBe('Recreate to move behind the network gateway');
   });
 });
+
+describe('not on the encrypted link (linkMissing, D287)', () => {
+  const none = new Set<string>();
+  const c = { id: 'a', kind: 'container' as const, state: 'running' as const, linkMissing: true };
+
+  it('banners a live container and prompts a stopped one', () => {
+    expect(recreateBanner(c, none, none)).toBe('creds-container');
+    expect(startAction({ ...c, state: 'stopped' })).toBe('prompt');
+  });
+
+  it('has its own wording, after the gateway reason and before the broker token', () => {
+    expect(credsRecreateCopy({ linkMissing: true })).toEqual({
+      title: 'Recreate to encrypt the link to the gateway',
+      note: 'Recreate to move this workspace onto an encrypted link to the gateway.',
+      start: 'Recreate to move this workspace onto an encrypted link to the gateway.'
+    });
+    expect(credsRecreateCopy({ gatewayMissing: true, linkMissing: true }).title).toBe('Recreate to move behind the network gateway');
+    const both = credsRecreateCopy({ linkMissing: true, brokerTokenMissing: true });
+    expect(both.title).toBe('Recreate to encrypt the link to the gateway');
+    expect(both.note).toContain('no password');
+  });
+});

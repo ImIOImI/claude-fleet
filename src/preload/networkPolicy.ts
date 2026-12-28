@@ -5,10 +5,23 @@ export type InternetPolicy = 'allow' | 'ask' | 'deny';
 export type LocalPolicy = 'ask' | 'deny';
 export type NetworkSubject = 'workspace' | 'containers';
 export type NetworkMode = 'filtered' | 'direct';
+/** Require TLS egress (D284); absent in a manifest = `allow-plain`. */
+export type TlsPolicy = 'allow-plain' | 'require';
+
+/** A destination exempt from Require TLS (D290). It skips only the TLS check, never policy. */
+export interface TlsExemptEntry {
+  pattern: string;
+  note?: string;
+  /** Signed-in GitHub login, stamped by main. */
+  addedBy?: string;
+  addedAt: number;
+}
 
 export interface SubjectPolicy {
   internet: InternetPolicy;
   local: LocalPolicy;
+  tls: TlsPolicy;
+  tlsExempt: TlsExemptEntry[];
 }
 
 export interface NetworkAllowEntry {
@@ -27,12 +40,13 @@ export interface WorkspaceNetwork {
 
 export const DEFAULT_NETWORK: WorkspaceNetwork = Object.freeze({
   mode: 'filtered',
-  workspace: Object.freeze({ internet: 'allow', local: 'deny' }),
-  containers: Object.freeze({ internet: 'ask', local: 'deny' }),
+  workspace: Object.freeze({ internet: 'allow', local: 'deny', tls: 'allow-plain', tlsExempt: Object.freeze([]) as unknown as TlsExemptEntry[] }),
+  containers: Object.freeze({ internet: 'ask', local: 'deny', tls: 'allow-plain', tlsExempt: Object.freeze([]) as unknown as TlsExemptEntry[] }),
   allow: Object.freeze([]) as unknown as NetworkAllowEntry[]
 }) as WorkspaceNetwork;
 
 const MAX_ALLOW = 200;
+export const MAX_TLS_EXEMPT = 50;
 const MAX_NOTE = 200;
 const HOST_LABEL = '[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?';
 const HOST_RE = new RegExp(`^(\\*\\.)?${HOST_LABEL}(\\.${HOST_LABEL})*$`);
@@ -62,11 +76,35 @@ export function isValidNetworkPattern(raw: string): boolean {
   return HOST_RE.test(host);
 }
 
+function tlsExemptEntry(raw: unknown): TlsExemptEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { pattern?: unknown; note?: unknown; addedBy?: unknown; addedAt?: unknown };
+  if (typeof r.pattern !== 'string' || !isValidNetworkPattern(r.pattern)) return null;
+  const out: TlsExemptEntry = { pattern: r.pattern.trim().toLowerCase(), addedAt: typeof r.addedAt === 'number' && Number.isFinite(r.addedAt) ? r.addedAt : 0 };
+  if (typeof r.note === 'string' && r.note.trim()) out.note = r.note.trim().slice(0, MAX_NOTE);
+  if (typeof r.addedBy === 'string' && r.addedBy.trim()) out.addedBy = r.addedBy.trim().slice(0, 100);
+  return out;
+}
+
+function tlsExemptList(raw: unknown): TlsExemptEntry[] {
+  const out: TlsExemptEntry[] = [];
+  const seen = new Set<string>();
+  for (const e of Array.isArray(raw) ? raw : []) {
+    const entry = tlsExemptEntry(e);
+    if (!entry || seen.has(entry.pattern)) continue;
+    seen.add(entry.pattern);
+    out.push(entry);
+    if (out.length >= MAX_TLS_EXEMPT) break;
+  }
+  return out;
+}
+
 function subjectPolicy(raw: unknown, fallback: SubjectPolicy): SubjectPolicy {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as { internet?: unknown; local?: unknown };
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { internet?: unknown; local?: unknown; tls?: unknown; tlsExempt?: unknown };
   const internet = r.internet === 'allow' || r.internet === 'ask' || r.internet === 'deny' ? r.internet : fallback.internet;
   const local = r.local === 'ask' || r.local === 'deny' ? r.local : fallback.local;
-  return { internet, local };
+  const tls = r.tls === 'require' || r.tls === 'allow-plain' ? r.tls : fallback.tls;
+  return { internet, local, tls, tlsExempt: tlsExemptList(r.tlsExempt) };
 }
 
 function allowEntry(raw: unknown): NetworkAllowEntry | null {
@@ -101,13 +139,43 @@ export function normalizeNetwork(raw: unknown): WorkspaceNetwork {
   };
 }
 
+const SUBJECT_TITLE: Record<NetworkSubject, string> = { workspace: 'this workspace', containers: 'containers it launches' };
+
 /** Strict form for `network:set`: invalid patterns are an error, not silently dropped. */
 export function validateNetwork(raw: unknown): WorkspaceNetwork {
-  const bad = (Array.isArray((raw as { allow?: unknown })?.allow) ? (raw as { allow: unknown[] }).allow : [])
-    .map((e) => (e as { pattern?: unknown })?.pattern)
-    .filter((p) => typeof p !== 'string' || !isValidNetworkPattern(p));
+  const patternsOf = (list: unknown) => (Array.isArray(list) ? list : []).map((e) => (e as { pattern?: unknown })?.pattern);
+  const bad = patternsOf((raw as { allow?: unknown })?.allow).filter((p) => typeof p !== 'string' || !isValidNetworkPattern(p));
   if (bad.length) throw new Error(`Invalid network pattern: ${String(bad[0])}`);
+  for (const s of ['workspace', 'containers'] as const) {
+    const sub = (raw as Record<string, unknown> | null)?.[s] as { tls?: unknown; tlsExempt?: unknown } | undefined;
+    if (sub?.tls !== undefined && sub.tls !== 'allow-plain' && sub.tls !== 'require') throw new Error(`Invalid TLS setting for ${SUBJECT_TITLE[s]}: ${String(sub.tls)}`);
+    if (sub?.tlsExempt === undefined) continue;
+    if (!Array.isArray(sub.tlsExempt)) throw new Error(`Invalid plain HTTP exemptions for ${SUBJECT_TITLE[s]}`);
+    const pats = patternsOf(sub.tlsExempt);
+    const badEx = pats.find((p) => typeof p !== 'string' || !isValidNetworkPattern(p));
+    if (badEx !== undefined) throw new Error(`Invalid exemption pattern: ${String(badEx)}`);
+    const norm = (pats as string[]).map((p) => p.trim().toLowerCase());
+    const dup = norm.find((p, i) => norm.indexOf(p) !== i);
+    if (dup) throw new Error(`${dup} is already exempt for ${SUBJECT_TITLE[s]}.`);
+    if (norm.length > MAX_TLS_EXEMPT) throw new Error(`At most ${MAX_TLS_EXEMPT} plain HTTP exemptions for ${SUBJECT_TITLE[s]}.`);
+  }
   return normalizeNetwork(raw);
+}
+
+/** `host:port` of a model endpoint as a container dials it (loopback → host.docker.internal); null when unparseable. */
+export function modelEndpointPattern(baseUrl: string | undefined | null): string | null {
+  if (!baseUrl) return null;
+  let u: URL;
+  try {
+    u = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  const port = u.port || (u.protocol === 'https:' ? '443' : u.protocol === 'http:' ? '80' : '');
+  const raw = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!port || !raw) return null;
+  const host = raw === 'localhost' || raw === '127.0.0.1' || raw === '::1' ? 'host.docker.internal' : raw;
+  return `${host}:${port}`;
 }
 
 export function networkEquals(a: WorkspaceNetwork, b: WorkspaceNetwork): boolean {

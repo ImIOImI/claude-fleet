@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allowPatternError, browserPolicyLine, defaultDuration, destinationDetail, scopeOptions, waitsLine } from './networkAccessView';
+import { allowPatternError, browserPolicyLine, defaultDuration, destinationDetail, modelEndpointTlsNote, scopeOptions, tlsExemptError, tlsExemptRows, waitsLine } from './networkAccessView';
 import { normalizeNetwork } from '../../preload/networkPolicy';
 import { hostGroupFor } from '../../preload/networkAccess';
 
@@ -39,5 +39,41 @@ describe('network access popup rules', () => {
     expect(browserPolicyLine(net, grants, 5)).toBe('network policy: internet ask · local deny · 2 allowed destinations');
     expect(browserPolicyLine(normalizeNetwork({}), [], 0)).toBe('network policy: internet allow · local deny · 0 allowed destinations');
     expect(browserPolicyLine(normalizeNetwork({ mode: 'direct' }), [], 0)).toBe('network: direct (not filtered)');
+  });
+});
+
+describe('Require TLS view model (D284, D285, D290)', () => {
+  const ex = [{ pattern: 'deb.debian.org:80', note: 'apt mirrors', addedBy: 'troy', addedAt: 1 }, { pattern: '10.0.0.0/8:80', addedAt: 2 }];
+
+  it('lists the model endpoint first as automatic, then user exemptions with note and login', () => {
+    expect(tlsExemptRows({ tls: 'allow-plain', tlsExempt: ex }, 'http://10.0.20.10:11434')).toEqual([
+      { pattern: '10.0.20.10:11434', automatic: true, detail: 'Model endpoint (automatic)' },
+      { pattern: 'deb.debian.org:80', automatic: false, detail: 'apt mirrors · added by troy' },
+      { pattern: '10.0.0.0/8:80', automatic: false, detail: '' }
+    ]);
+  });
+
+  it('reads "plain HTTP allowed" on every row while Require TLS is on', () => {
+    expect(tlsExemptRows({ tls: 'require', tlsExempt: ex }, 'http://localhost:8099').map((r) => r.detail)).toEqual([
+      'Model endpoint (automatic) · plain HTTP allowed',
+      'apt mirrors · added by troy · plain HTTP allowed',
+      'plain HTTP allowed'
+    ]);
+    expect(tlsExemptRows({ tls: 'require', tlsExempt: [] }, undefined)).toEqual([]);
+  });
+
+  it('validates new exemptions', () => {
+    expect(tlsExemptError('', ex)).toBe('Enter a destination.');
+    expect(tlsExemptError('http://x', ex)).toMatch(/host:port/);
+    expect(tlsExemptError('Deb.Debian.org:80', ex)).toBe('deb.debian.org:80 is already exempt.');
+    expect(tlsExemptError('10.0.20.10:11434', ex, 'http://10.0.20.10:11434')).toMatch(/model endpoint/);
+    expect(tlsExemptError('a.example:80', Array.from({ length: 50 }, (_, i) => ({ pattern: `h${i}:80`, addedAt: 0 })))).toBe('At most 50 exemptions.');
+    expect(tlsExemptError('*.corp.example:80', ex)).toBeNull();
+  });
+
+  it('notes a plain-HTTP model endpoint only', () => {
+    expect(modelEndpointTlsNote('http://10.0.20.10:11434/v1')).toBe('Model endpoint 10.0.20.10:11434 stays reachable over plain HTTP.');
+    expect(modelEndpointTlsNote('https://api.example.com')).toBeNull();
+    expect(modelEndpointTlsNote(undefined)).toBeNull();
   });
 });

@@ -15,7 +15,10 @@ function setup(kind: 'container' | 'local' | null = 'container') {
     }),
     apply: vi.fn(async () => {}),
     broadcast: vi.fn(),
-    onApplyError: vi.fn()
+    onApplyError: vi.fn(),
+    login: vi.fn(async () => 'troy'),
+    audit: vi.fn(),
+    now: () => 1000
   };
   const access: NetworkAccessIpcApi = {
     accessRequests: vi.fn(() => []),
@@ -70,5 +73,42 @@ describe('network IPC', () => {
     expect(access.revokeGrant).toHaveBeenCalledWith(ID, 'g1');
     await expect(setup('local').call('network:grants', ID)).rejects.toThrow(/container workspaces only/);
     expect(await call('network:grants', ID)).toEqual([]);
+  });
+});
+
+describe('Require TLS exemptions over network:set (D290)', () => {
+  it('stamps new exemptions with login and time, keeps existing metadata, and audits adds and removes', async () => {
+    const { call, deps } = setup();
+    const first = (await call('network:set', ID, { containers: { tls: 'require', tlsExempt: [{ pattern: 'Deb.Debian.org:80', note: 'apt', addedBy: 'spoofed', addedAt: 5 }] } })) as WorkspaceNetwork;
+    expect(first.containers.tls).toBe('require');
+    expect(first.containers.tlsExempt).toEqual([{ pattern: 'deb.debian.org:80', note: 'apt', addedBy: 'troy', addedAt: 1000 }]);
+    expect(vi.mocked(deps.audit!).mock.calls.map(([r]) => [r.extra.outcome, r.extra.pattern, r.extra.subject, r.extra.login])).toEqual([
+      ['tls-exempt-added', 'deb.debian.org:80', 'containers', 'troy']
+    ]);
+    deps.now = () => 2000;
+    const second = (await call('network:set', ID, {
+      containers: { tls: 'require', tlsExempt: [{ pattern: 'deb.debian.org:80', addedAt: 9 }, { pattern: '*.corp.example:80', addedAt: 9 }] }
+    })) as WorkspaceNetwork;
+    expect(second.containers.tlsExempt).toEqual([
+      { pattern: 'deb.debian.org:80', note: 'apt', addedBy: 'troy', addedAt: 1000 },
+      { pattern: '*.corp.example:80', addedBy: 'troy', addedAt: 2000 }
+    ]);
+    await call('network:set', ID, { containers: { tls: 'require', tlsExempt: [{ pattern: '*.corp.example:80' }] } });
+    const outcomes = vi.mocked(deps.audit!).mock.calls.map(([r]) => `${r.extra.outcome} ${r.extra.pattern}`);
+    expect(outcomes).toEqual(['tls-exempt-added deb.debian.org:80', 'tls-exempt-added *.corp.example:80', 'tls-exempt-removed deb.debian.org:80']);
+    expect(vi.mocked(deps.audit!).mock.calls.at(-1)![0]).toMatchObject({ type: 'network-access', level: 'info', message: 'plain HTTP exemption deb.debian.org:80 removed for containers by troy' });
+  });
+
+  it('rejects an invalid exemption without writing', async () => {
+    const { call, deps } = setup();
+    await expect(call('network:set', ID, { workspace: { tlsExempt: [{ pattern: 'nope nope' }] } })).rejects.toThrow('Invalid exemption pattern');
+    expect(deps.writeNetwork).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for the login when exemptions are unchanged', async () => {
+    const { call, deps } = setup();
+    await call('network:set', ID, { workspace: { tls: 'require' } });
+    expect(deps.login).not.toHaveBeenCalled();
+    expect(deps.audit).not.toHaveBeenCalled();
   });
 });

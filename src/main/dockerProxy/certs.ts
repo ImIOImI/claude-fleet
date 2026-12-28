@@ -118,7 +118,7 @@ export async function ensureCa(dir: string, now = new Date(), name = 'CN=claude-
   return pair;
 }
 
-export type SanEntry = { type: 'dns' | 'ip'; value: string };
+export type SanEntry = { type: 'dns' | 'ip' | 'url'; value: string };
 
 /** The Docker proxy listener's names; `cf-gateway` because workspaces behind the gateway reach it there (D255). */
 export const DOCKER_SERVER_SANS: SanEntry[] = [
@@ -128,14 +128,45 @@ export const DOCKER_SERVER_SANS: SanEntry[] = [
 ];
 
 function sanText(e: SanEntry): string {
-  return e.type === 'dns' ? `DNS:${e.value}` : `IP Address:${e.value}`;
+  return e.type === 'dns' ? `DNS:${e.value}` : e.type === 'url' ? `URI:${e.value}` : `IP Address:${e.value}`;
+}
+
+/** `new X509Certificate(pem).subjectAltName` entries, e.g. `URI:spiffe://fleet/gateway`. */
+export function sanTexts(certPem: string): Set<string> {
+  return new Set((new X509Certificate(certPem).subjectAltName ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+}
+
+export interface CertAtOptions {
+  cn: string;
+  sans: SanEntry[];
+  eku: 'server' | 'client';
+  days?: number;
+  renewWithinDays?: number;
 }
 
 /**
- * A server cert at `certPath`/`keyPath`, reissued when missing, within 30 days
- * of expiry, not issued by `ca`, or missing one of `sans`.
+ * The cert at `certPath`/`keyPath`, reissued when missing, within the renewal
+ * window, not issued by `ca`, or missing one of `sans`.
  */
-export async function ensureServerCertAt(
+export async function ensureCertAt(certPath: string, keyPath: string, ca: CertPair, o: CertAtOptions, now = new Date()): Promise<CertPair> {
+  const existing = readPair(certPath, keyPath);
+  if (existing) {
+    const c = new X509Certificate(existing.certPem);
+    const fresh = new Date(c.validTo).getTime() - now.getTime() > (o.renewWithinDays ?? RENEW_WITHIN_DAYS) * DAY;
+    const have = sanTexts(existing.certPem);
+    const named = o.sans.every((e) => have.has(sanText(e)));
+    if (fresh && named && c.checkIssued(new X509Certificate(ca.certPem))) return existing;
+  }
+  const pair = await issue(ca, o.cn, o.days ?? (o.eku === 'server' ? SERVER_DAYS : CLIENT_DAYS), [
+    new x509.ExtendedKeyUsageExtension([o.eku === 'server' ? SERVER_AUTH : CLIENT_AUTH]),
+    ...(o.sans.length ? [new x509.SubjectAlternativeNameExtension(o.sans)] : [])
+  ], now);
+  writePair(pair, certPath, keyPath);
+  return pair;
+}
+
+/** A server cert at `certPath`/`keyPath` (see `ensureCertAt`). */
+export function ensureServerCertAt(
   certPath: string,
   keyPath: string,
   ca: CertPair,
@@ -143,20 +174,7 @@ export async function ensureServerCertAt(
   sans: SanEntry[],
   now = new Date()
 ): Promise<CertPair> {
-  const existing = readPair(certPath, keyPath);
-  if (existing) {
-    const c = new X509Certificate(existing.certPem);
-    const fresh = new Date(c.validTo).getTime() - now.getTime() > RENEW_WITHIN_DAYS * DAY;
-    const have = new Set((c.subjectAltName ?? '').split(',').map((s) => s.trim()));
-    const named = sans.every((e) => have.has(sanText(e)));
-    if (fresh && named && c.checkIssued(new X509Certificate(ca.certPem))) return existing;
-  }
-  const pair = await issue(ca, cn, SERVER_DAYS, [
-    new x509.ExtendedKeyUsageExtension([SERVER_AUTH]),
-    new x509.SubjectAlternativeNameExtension(sans)
-  ], now);
-  writePair(pair, certPath, keyPath);
-  return pair;
+  return ensureCertAt(certPath, keyPath, ca, { cn, sans, eku: 'server' }, now);
 }
 
 /** The listener's cert in `dir` (`server.pem`, `server-key.pem`). */
@@ -165,7 +183,10 @@ export function ensureServerCert(dir: string, ca: CertPair, now = new Date()): P
 }
 
 /** A new client key and cert (CN = `name`, a workspace id for the Docker proxy). Not written; the caller places it. */
-export async function issueClientCert(ca: CertPair, name: string, now = new Date()): Promise<ClientCert> {
-  const pair = await issue(ca, `CN=${name}`, CLIENT_DAYS, [new x509.ExtendedKeyUsageExtension([CLIENT_AUTH])], now);
+export async function issueClientCert(ca: CertPair, name: string, now = new Date(), opts: { sans?: SanEntry[]; days?: number } = {}): Promise<ClientCert> {
+  const pair = await issue(ca, `CN=${name}`, opts.days ?? CLIENT_DAYS, [
+    new x509.ExtendedKeyUsageExtension([CLIENT_AUTH]),
+    ...(opts.sans?.length ? [new x509.SubjectAlternativeNameExtension(opts.sans)] : [])
+  ], now);
   return { ...pair, fingerprint: fingerprintOf(pair.certPem) };
 }

@@ -80,3 +80,6 @@ export const CONTAINER_MCP_TOKEN = '/fleet/mcp/token';
  *  create-time and a paused container must keep reconnecting to the same port
  *  across host/app restarts. Override with CLAUDE_FLEET_MCP_TCP_PORT. */
 export const MCP_TCP_PORT = Number(process.env.CLAUDE_FLEET_MCP_TCP_PORT) || 7071;
+
+/** Windows: the MCP TLS listener the gateway reaches for linked workspaces (D280). Override with CLAUDE_FLEET_MCP_TLS_PORT. */
+export const MCP_TLS_PORT = Number(process.env.CLAUDE_FLEET_MCP_TLS_PORT) || 7075;

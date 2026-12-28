@@ -158,6 +158,7 @@ export interface WorkspaceSummary {
   brokerTokenMissing?: boolean;
   /** Container not yet behind the network gateway; a recreate moves it. */
   gatewayMissing?: boolean;
+  linkMissing?: boolean;
   status?: string;
   workspaceRoot: string;
   workspaceSubdir: string;

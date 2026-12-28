@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkspaceNetwork } from '../../preload/networkPolicy';
+import { normalizeNetwork, type WorkspaceNetwork } from '../../preload/networkPolicy';
 import { FakeDocker } from './__fixtures__/fakeDocker';
 import { GATEWAY_IMAGE } from './constants';
 import type { GatekeeperEvent } from './control';
@@ -94,7 +94,7 @@ describe('GatewayManager', () => {
   it('applies direct mode live and pushes a policy change without touching the container', async () => {
     const t = setup();
     const { cid } = await createWorkspace(t, A);
-    const net: WorkspaceNetwork = { mode: 'direct', workspace: { internet: 'deny', local: 'ask' }, containers: { internet: 'ask', local: 'deny' }, allow: [{ pattern: 'pypi.org:443' }] };
+    const net: WorkspaceNetwork = normalizeNetwork({ mode: 'direct', workspace: { internet: 'deny', local: 'ask' }, containers: { internet: 'ask', local: 'deny' }, allow: [{ pattern: 'pypi.org:443' }] });
     t.workspaces[0].network = net;
     await t.m.applyNetwork(A, net);
     expect(t.d.calls).toContain(`connect fleet-egress ${cid}`);
@@ -110,7 +110,7 @@ describe('GatewayManager', () => {
     const t = setup();
     await t.m.ensureRunning();
     const cid = t.d.addContainer(`cf-${A}`);
-    await t.m.applyNetwork(A, { mode: 'direct', workspace: { internet: 'allow', local: 'deny' }, containers: { internet: 'ask', local: 'deny' }, allow: [] });
+    await t.m.applyNetwork(A, normalizeNetwork({ mode: 'direct' }));
     expect(t.d.calls).not.toContain(`connect fleet-egress ${cid}`);
   });
 
@@ -243,5 +243,67 @@ describe('GatewayManager', () => {
     await t.m.reconcileServices(A);
     await t.m.reconcileServices(A);
     expect(t.logs.filter((l) => l.includes('gateway-services not forwarded'))).toEqual(['warn gateway-services not forwarded: web:3000 conflicts with api:3000; one service per port']);
+  });
+});
+
+describe('GatewayManager link mode (CONTRACT v2)', () => {
+  function linkedSetup(contract: number | undefined) {
+    const audits: unknown[] = [];
+    const sweeps = vi.fn(async () => {});
+    const prepared = vi.fn(async () => {});
+    const t = setup({ audit: (r) => audits.push(r), sweepLinkCerts: sweeps, prepareLinkTls: prepared });
+    t.client.health.mockImplementation(async () => ({ ok: true, stateRevision: 0, ...(contract === undefined ? {} : { contract }) }));
+    return { ...t, audits, sweeps, prepared };
+  }
+
+  it('creates linked containers only when the gateway reports contract 2', async () => {
+    const v2 = linkedSetup(2);
+    const p = await v2.m.prepareWorkspace(A, { dockerEnabled: true });
+    expect(p.link).toBe(true);
+    expect(p.env.FLEET_SHIM_GATEWAY).toBe('cf-gateway:7443');
+    expect(p.env.HTTPS_PROXY).toBe('http://127.0.0.1:3128');
+    expect(v2.m.contract).toBe(2);
+    expect(v2.prepared).toHaveBeenCalledTimes(1);
+    expect(v2.sweeps).toHaveBeenCalledTimes(1);
+
+    const v1 = linkedSetup(undefined);
+    const q = await v1.m.prepareWorkspace(A);
+    expect(q.link).toBe(false);
+    expect(q.env.HTTPS_PROXY).toBe('http://cf-gateway:3128');
+    expect(q.env.FLEET_SHIM_GATEWAY).toBeUndefined();
+    expect(v1.m.contract).toBe(1);
+  });
+
+  it('pushes link for a labelled container under contract 2 and never under contract 1', async () => {
+    for (const [contract, linked] of [[2, true], [1, false]] as const) {
+      const t = linkedSetup(contract);
+      const { cid } = await createWorkspace(t, A);
+      const real = t.d.inspectContainer.bind(t.d);
+      t.m['deps'].workspaceContainer = async (id: string) => {
+        const c = await real(`cf-${id}`);
+        return c ? { id: cid, name: `cf-${id}`, networks: c.NetworkSettings?.Networks ?? null, labels: { 'claude-fleet.link': '1' } } : null;
+      };
+      await t.m.workspaceUp(A);
+      const w = t.pushed.at(-1)!.workspaces[0];
+      expect(w.link !== undefined).toBe(linked);
+      if (linked) expect(w.link).toEqual({ san: `spiffe://fleet/ws/${A.toLowerCase()}`, port: 7443 });
+    }
+  });
+
+  it('writes Require TLS refusals and exemption use as network-access audit rows', async () => {
+    const t = linkedSetup(2);
+    await t.m.ensureRunning();
+    t.emit({ type: 'decision', workspaceId: A, subject: 'containers', destination: 'deb.debian.org:80', decision: 'allow', source: 'policy', reason: 'tls-exempt', at: 1 });
+    t.emit({ type: 'decision', workspaceId: A, subject: 'workspace', destination: 'example.com:80', decision: 'deny', source: 'policy', reason: 'require-tls', at: 2 });
+    expect(t.audits).toMatchObject([
+      { type: 'network-access', level: 'info', workspaceId: A, extra: { outcome: 'tls-exempt-used', subject: 'containers', destination: 'deb.debian.org:80' } },
+      { type: 'network-access', level: 'warn', workspaceId: A, extra: { outcome: 'require-tls', subject: 'workspace', destination: 'example.com:80' } }
+    ]);
+    expect(t.logs.some((l) => l.includes('gateway-decision'))).toBe(false);
+  });
+
+  it('reserves the link port for services', () => {
+    const t = setup();
+    expect((t.m as unknown as { reservedPorts(): number[] }).reservedPorts()).toContain(7443);
   });
 });
