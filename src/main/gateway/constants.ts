@@ -2,7 +2,7 @@
 
 export const GATEWAY_IMAGE_REPO = 'ghcr.io/imioimi/claude-fleet/gateway';
 /** Bump deliberately; a change recreates `cf-gateway` on the next app start. */
-export const GATEWAY_IMAGE_TAG = '0.2.0';
+export const GATEWAY_IMAGE_TAG = '0.2.1';
 export const GATEWAY_IMAGE = `${GATEWAY_IMAGE_REPO}:${GATEWAY_IMAGE_TAG}`;
 
 export const GATEWAY_CONTAINER = 'cf-gateway';
