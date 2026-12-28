@@ -16,6 +16,7 @@ import {
   scrubInfo,
   tagTarget,
   checkWriteTarget,
+  withForcedCapDrop,
   isRunnerImageRef,
   repoOf,
   type Ownership,
@@ -228,6 +229,22 @@ describe('container create: allowed and rewritten', () => {
     if (!d.ok) return;
     expect(d.networks).toEqual(['mine-net', 'mine-other']);
     expect(d.createVolumes).toEqual(['new-v', 'new-v2']);
+  });
+
+  it('drops NET_RAW, merged with the client CapDrop', async () => {
+    const capDrop = async (hc: Record<string, unknown>) => {
+      const d = await host(hc);
+      return d.ok ? (d.body.HostConfig as { CapDrop: unknown }).CapDrop : d.message;
+    };
+    expect(await capDrop({})).toEqual(['NET_RAW']);
+    expect(await capDrop({ CapDrop: null })).toEqual(['NET_RAW']);
+    expect(await capDrop({ CapDrop: ['MKNOD', 'SETUID'] })).toEqual(['MKNOD', 'SETUID', 'NET_RAW']);
+    expect(await capDrop({ CapDrop: ['cap_net_raw'] })).toEqual(['cap_net_raw']);
+    expect(await capDrop({ CapDrop: ['ALL'] })).toEqual(['ALL']);
+    expect(await capDrop({ CapDrop: ['all', 'CHOWN'] })).toEqual(['all', 'CHOWN']);
+    expect(await capDrop({ CapDrop: 'NET_RAW' })).toMatch(/HostConfig\.CapDrop/);
+    expect(await capDrop({ CapDrop: [1] })).toMatch(/HostConfig\.CapDrop/);
+    expect(withForcedCapDrop(undefined)).toEqual(['NET_RAW']);
   });
 
   it('allows network_mode none and container:<owned>', async () => {
