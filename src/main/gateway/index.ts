@@ -8,7 +8,8 @@ import Docker from 'dockerode';
 import { logError } from '../errorLog.js';
 import { pullErrorFromEvent } from '../imagePull.js';
 import { containerEndpointUrl, getEndpoint } from '../endpoints.js';
-import { MCP_TCP_PORT } from '../mcpSocket.js';
+import { MCP_TCP_PORT, MCP_TLS_PORT } from '../mcpSocket.js';
+import { startMcpTlsListener } from '../mcpServer.js';
 import { dockerTcpPort } from '../dockerProxy/index.js';
 import { listWorkspaceManifests } from '../workspaces.js';
 import { OWNER_LABEL } from '../workspaceNetwork.js';
@@ -20,6 +21,7 @@ import { GatekeeperClient } from './control.js';
 import type { GatewayContainerInfo, GatewayDocker } from './lifecycle.js';
 import { GatewayManager } from './manager.js';
 import { gatewayDir, gatewayRunDir, gatewayTlsDir } from './tlsFiles.js';
+import { GATEWAY_PEER_SAN, ensureLinkGatewayFiles, sweepWorkspaceLinkCerts } from './linkCerts.js';
 
 const isWindows = process.platform === 'win32';
 const docker = new Docker();
@@ -128,7 +130,7 @@ export function getGateway(): GatewayManager {
       const info = await gatewayDocker.inspectContainer(`cf-${id}`);
       if (!info) return null;
       const name = (info as unknown as { Name?: string }).Name?.replace(/^\//, '');
-      return { id: info.Id, name, networks: (info.NetworkSettings?.Networks ?? null) as Record<string, unknown> | null };
+      return { id: info.Id, name, networks: (info.NetworkSettings?.Networks ?? null) as Record<string, unknown> | null, labels: info.Config?.Labels ?? null };
     },
     async listOwnedContainers(id) {
       const list = await docker.listContainers({ filters: { label: [`${OWNER_LABEL}=${id}`], status: ['running'] } });
@@ -142,7 +144,15 @@ export function getGateway(): GatewayManager {
       }
       return out;
     },
+    async prepareLinkTls() {
+      const files = await ensureLinkGatewayFiles(userData);
+      if (isWindows) startMcpTlsListener({ cert: files.mcpServer.certPem, key: files.mcpServer.keyPem, ca: files.gatewayCaPem, peerSan: GATEWAY_PEER_SAN });
+    },
+    async sweepLinkCerts() {
+      for (const id of await sweepWorkspaceLinkCerts(userData)) logError({ source: 'main', level: 'info', type: 'gateway-link-tls', message: 'link certificate reissued', workspaceId: id });
+    },
     async makeClient() {
+      mkdirSync(tlsDir, { recursive: true });
       if (!isWindows) {
         mkdirSync(runDir, { recursive: true, mode: 0o700 });
         return new GatekeeperClient({ kind: 'unix', socketPath: join(runDir, CONTAINER_CONTROL_SOCKET.split('/').pop()!) });
@@ -162,7 +172,9 @@ export function getGateway(): GatewayManager {
     },
     mcpPort: MCP_TCP_PORT,
     dockerPort: dockerTcpPort(),
-    log: (level, type, message, workspaceId) => logError({ source: 'main', level, type, message, ...(workspaceId ? { workspaceId } : {}) })
+    mcpTlsPort: MCP_TLS_PORT,
+    log: (level, type, message, workspaceId) => logError({ source: 'main', level, type, message, ...(workspaceId ? { workspaceId } : {}) }),
+    audit: (row) => logError(row)
   });
   return instance;
 }

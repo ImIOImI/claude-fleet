@@ -85,13 +85,14 @@ import {
   removeWorkspaceNetwork,
   type NetworkDocker
 } from './workspaceNetwork.js';
-import { CONTAINER_DOCKER_DIR, containerDockerEnv, dockerSocketDir, dockerTransport, imageStoreFor } from './dockerProxy/index.js';
+import { CONTAINER_DOCKER_DIR, containerDockerEnv, dockerSocketDir, dockerTcpPort, dockerTransport, imageStoreFor } from './dockerProxy/index.js';
 import type { WorkspaceNetwork } from '../preload/networkPolicy.js';
 import { gatewayClientTls, getGateway } from './gateway/index.js';
 import { containerIpOn, isBehindGateway } from './gateway/networks.js';
-import { GATEWAY_CONTAINER, wsNetworkName } from './gateway/constants.js';
+import { GATEWAY_CONTAINER, LINK_LABEL, LINK_MCP_PORT, wsNetworkName } from './gateway/constants.js';
 import type { GatewayRoute } from './browser/upstream.js';
-import { appEndpointHost } from './gateway/containerEnv.js';
+import { appDockerPort, appEndpointHost, type AppEndpointMode } from './gateway/containerEnv.js';
+import { CONTAINER_LINK_DIR, issueWorkspaceLinkCert, removeWorkspaceLinkDir } from './gateway/linkCerts.js';
 import { windowsBrokerEndpoint } from './gateway/brokerEndpoint.js';
 import { countOwned, removeOwnedObjects, stopOwnedContainers, type OwnedCounts, type OwnedDocker } from './dockerProxy/lifecycle.js';
 
@@ -452,9 +453,11 @@ export async function listLiveWorkspaces(): Promise<Workspace[]> {
     all: true,
     filters: { label: [FLEET_LABEL] }
   });
+  const linkReady = gatewayServesLink();
   return raw
     .map((c): Workspace | null => {
       const id = c.Labels[ID_LABEL];
+      const behind = !!id && isBehindGateway(id, c.NetworkSettings?.Networks);
       const name = c.Labels[NAME_LABEL] ?? c.Names[0]?.replace(/^\//, '') ?? '';
       // Containers without the id label are pre-migration; the migration
       // step removes them before this list is ever consulted.
@@ -481,7 +484,8 @@ export async function listLiveWorkspaces(): Promise<Workspace[]> {
         containerId: c.Id,
         status: c.Status,
         sharedNetwork: onDefaultBridge({ networks: c.NetworkSettings?.Networks, networkMode: c.HostConfig?.NetworkMode }),
-        gatewayMissing: !isBehindGateway(id, c.NetworkSettings?.Networks)
+        gatewayMissing: !behind,
+        linkMissing: behind && linkReady && c.Labels[LINK_LABEL] !== '1'
       };
     })
     .filter((w): w is Workspace => w !== null);
@@ -540,7 +544,7 @@ export async function ensureSharedRemoteSettingsFile(): Promise<string> {
  * is stateless per-connection, so a reconnected socket serves tool calls
  * without re-initializing. (#18)
  */
-function managedMcpServerEntry(behindGateway: boolean): {
+function managedMcpServerEntry(mode: AppEndpointMode): {
   type: string;
   command: string;
   args: string[];
@@ -558,7 +562,7 @@ function managedMcpServerEntry(behindGateway: boolean): {
   // per-workspace socket, where the path itself is the identity.
   const env: Record<string, string> = isWindows
     ? {
-        CLAUDE_FLEET_MCP_TCP: `${appEndpointHost(behindGateway)}:${MCP_TCP_PORT}`,
+        CLAUDE_FLEET_MCP_TCP: `${appEndpointHost(mode)}:${mode === 'link' ? LINK_MCP_PORT : MCP_TCP_PORT}`,
         CLAUDE_FLEET_MCP_TOKEN_FILE: CONTAINER_MCP_TOKEN
       }
     : { CLAUDE_FLEET_MCP_UNIX: CONTAINER_MCP_SOCKET };
@@ -574,7 +578,7 @@ function managedMcpServerEntry(behindGateway: boolean): {
  *  what a knowledge-capture fork passes with `--strict-mcp-config` (#483 §5)
  *  so no other MCP server in the container's ~/.claude.json is loaded. */
 export async function managedMcpConfigJson(workspaceId: string): Promise<string> {
-  const entry = managedMcpServerEntry(await containerBehindGateway(workspaceId));
+  const entry = managedMcpServerEntry(await containerAppEndpointMode(workspaceId));
   return JSON.stringify({ mcpServers: { 'claude-fleet-state': entry } });
 }
 
@@ -590,6 +594,28 @@ export async function containerBehindGateway(id: string): Promise<boolean> {
     return isBehindGateway(id, info.NetworkSettings?.Networks);
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode === 404) return true;
+    throw e;
+  }
+}
+
+/** Whether the running gateway serves linked workspaces (CONTRACT v2); false while it isn't running. */
+function gatewayServesLink(): boolean {
+  try {
+    return (getGateway().contract ?? 0) >= 2;
+  } catch {
+    return false;
+  }
+}
+
+/** How the workspace's container reaches app endpoints on Windows: through its shim, through `cf-gateway`, or directly. */
+export async function containerAppEndpointMode(id: string): Promise<AppEndpointMode> {
+  if (!isWindows) return true;
+  try {
+    const info = await docker.getContainer(containerNameFor(id)).inspect();
+    if (!isBehindGateway(id, info.NetworkSettings?.Networks)) return false;
+    return info.Config.Labels?.[LINK_LABEL] === '1' ? 'link' : true;
+  } catch (e) {
+    if ((e as { statusCode?: number }).statusCode === 404) return gatewayServesLink() ? 'link' : true;
     throw e;
   }
 }
@@ -617,11 +643,11 @@ export async function containerBehindGateway(id: string): Promise<boolean> {
 export async function ensureWorkspaceClaudeJson(
   id: string,
   workingDir: string,
-  behindGateway?: boolean
+  mode?: AppEndpointMode
 ): Promise<string> {
   const filePath = workspaceClaudeJsonPath(id);
   await mkdir(dirname(filePath), { recursive: true });
-  const desired = managedMcpServerEntry(behindGateway ?? (await containerBehindGateway(id)));
+  const desired = managedMcpServerEntry(mode ?? (await containerAppEndpointMode(id)));
   const existing = await readFile(filePath, 'utf8').catch(() => null);
   if (existing === null) {
     const seed = {
@@ -691,13 +717,16 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     { stripPat: await githubPatStrip().catch(() => false), imagePath: await imagePathEnv(image) }
   );
   // D248: `ws-<id>` (internal) is the container's only network; the gateway is its only way out.
-  const gateway = await getGateway().prepareWorkspace(spec.id);
+  const gateway = await getGateway().prepareWorkspace(spec.id, { dockerEnabled: spec.docker?.enabled === true });
+  const endpointMode: AppEndpointMode = gateway.link ? 'link' : true;
   const envArr = ['HOME=/home/fleet', ...Object.entries({ ...resolvedEnv, ...gateway.env }).map(([k, v]) => `${k}=${v}`)];
   // Windows: the broker listens on TCP instead of a unix socket. The host
-  // reaches it through the gateway's SNI listener (D257); the gateway and
-  // anything else on `ws-<id>` can reach 7070, so it requires the token.
+  // reaches it through the gateway's SNI listener (D257). Unlinked, the gateway
+  // and anything else on `ws-<id>` can reach 7070; linked, it binds loopback
+  // (CLAUDE_FLEET_BROKER_TCP_ADDR in the link env) and the shim dials it. The token stays either way.
   const brokerToken = isWindows ? newBrokerToken() : null;
-  if (brokerToken) envArr.push(`CLAUDE_FLEET_BROKER_TCP_PORT=${BROKER_TCP_PORT}`, `${BROKER_TOKEN_ENV}=${brokerToken}`);
+  if (brokerToken) envArr.push(...(gateway.link ? [] : [`CLAUDE_FLEET_BROKER_TCP_PORT=${BROKER_TCP_PORT}`]), `${BROKER_TOKEN_ENV}=${brokerToken}`);
+  const linkDir = gateway.link ? await issueWorkspaceLinkCert(app.getPath('userData'), spec.id) : null;
   envArr.push(...awsConfigEnv(resolvedEnv));
 
   // In-container cwd. Reused for the WorkingDir below and for seeding the
@@ -751,7 +780,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     const dir = dockerSocketDir(app.getPath('userData'), spec.id);
     await mkdir(dir, { recursive: true });
     binds.push(`${dir}:${CONTAINER_DOCKER_DIR}:rw`);
-    envArr.push(...containerDockerEnv(dockerTransport(), undefined, appEndpointHost(true)));
+    envArr.push(...containerDockerEnv(dockerTransport(), appDockerPort(endpointMode, dockerTcpPort()), appEndpointHost(endpointMode)));
   }
 
   // The dir, not the file: an app update replaces the file (new inode).
@@ -761,7 +790,7 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   // outside the .claude bind, so without this every new container re-runs
   // the onboarding wizard. Applies to all auth modes — the trust/setup
   // wizard isn't OAuth-specific.
-  const claudeJson = await ensureWorkspaceClaudeJson(spec.id, workingDir, true);
+  const claudeJson = await ensureWorkspaceClaudeJson(spec.id, workingDir, endpointMode);
   binds.push(`${claudeJson}:/home/fleet/.claude.json:rw`);
 
   // OAuth mode: file-bind the shared credentials file on top of the
@@ -799,7 +828,12 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
     NetworkMode: network,
     // Mounts, not Binds strings: Windows drive letters make host:ctr:ro ambiguous,
     // and Binds silently creates a missing host dir as root.
-    Mounts: [...(await toDockerMounts(spec.mounts, mountCtx)), githubShimMount(app.getPath('userData'))],
+    Mounts: [
+      ...(await toDockerMounts(spec.mounts, mountCtx)),
+      githubShimMount(app.getPath('userData')),
+      // This container's own link cert dir only (D279).
+      ...(linkDir ? [{ Type: 'bind' as const, Source: linkDir, Target: CONTAINER_LINK_DIR, ReadOnly: true }] : [])
+    ],
     AutoRemove: false,
     // Survive a host reboot / docker daemon restart: bring the container
     // back automatically so its broker re-launches and the user can resume
@@ -829,7 +863,8 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
       [ID_LABEL]: spec.id,
       [NAME_LABEL]: spec.name,
       [SUBDIR_LABEL]: spec.workspaceSubdir,
-      [WORKSPACE_ROOT_LABEL]: privateDir
+      [WORKSPACE_ROOT_LABEL]: privateDir,
+      ...(gateway.link ? { [LINK_LABEL]: '1' } : {})
     },
     HostConfig: hostCfg,
     NetworkingConfig: { EndpointsConfig: { [network]: {} } }
@@ -888,6 +923,7 @@ async function startWorkspaceInner(id: string): Promise<string | null> {
 
   const behind = isBehindGateway(id, found.NetworkSettings?.Networks);
   if (!behind) await joinWorkspaceNetworkQuietly(id, found);
+  if (found.Labels?.[LINK_LABEL] === '1') await reissueLinkCertQuietly(id);
   const c = docker.getContainer(found.Id);
   if (found.State === 'paused') {
     try {
@@ -904,6 +940,15 @@ async function startWorkspaceInner(id: string): Promise<string | null> {
   }
   if (behind) await gatewayWorkspaceUpQuietly(id);
   return found.Id;
+}
+
+/** A fresh 30-day link cert at every start (D279); a failure leaves the previous one in place. */
+async function reissueLinkCertQuietly(id: string): Promise<void> {
+  try {
+    await issueWorkspaceLinkCert(app.getPath('userData'), id);
+  } catch (e) {
+    logError({ source: 'main', level: 'warn', type: 'gateway-link-tls', message: `link certificate reissue failed: ${String(e)}`, workspaceId: id });
+  }
 }
 
 /** Applies direct mode and pushes gateway state; a gateway failure is logged, not thrown, so the workspace still starts. */
@@ -1069,6 +1114,11 @@ export async function removeWorkspace(
     await getGateway().workspaceRemoved(id).catch((e) =>
       logError({ source: 'main', level: 'warn', type: 'gateway-network', message: String(e), workspaceId: id }));
     await rm(workspaceStateDir(id), { recursive: true, force: true });
+    try {
+      removeWorkspaceLinkDir(app.getPath('userData'), id);
+    } catch (e) {
+      logError({ source: 'main', level: 'warn', type: 'gateway-link-tls', message: String(e), workspaceId: id });
+    }
   }
 }
 
@@ -1317,6 +1367,7 @@ export async function workspaceNetworkFacts(workspaceId: string): Promise<{ atta
 export async function browserGatewayRoute(workspaceId: string): Promise<GatewayRoute> {
   const info = await docker.getContainer(containerNameFor(workspaceId)).inspect();
   if (!isBehindGateway(workspaceId, info.NetworkSettings?.Networks)) return null;
+  if (info.Config.Labels?.[LINK_LABEL] === '1') return { address: null, link: true };
   const ws = await docker.getNetwork(wsNetworkName(workspaceId)).inspect().catch(() => null);
   return { address: containerIpOn(ws, GATEWAY_CONTAINER, GATEWAY_CONTAINER) };
 }

@@ -101,7 +101,7 @@ import { registerNetworkIpc } from './networkIpc.js';
 import { forgetNetworkWorkspace, getNetworkAccessIpc, getNetworkAccessRequests, installNetworkAccess } from './networkAccessInstance.js';
 import { withAwsRolesLock } from './awsRoles.js';
 import { getGateway } from './gateway/index.js';
-import { appEndpointHost } from './gateway/containerEnv.js';
+import { appDockerPort, appEndpointHost } from './gateway/containerEnv.js';
 import { getAwsCredBroker, getAwsRolesService, installAwsCredentials, refreshAwsFiles } from './awsRolesInstance.js';
 import { registerVaultIpc, resolveVaultWorkspaceKind, watchPatWrites, type VaultIpcDeps, type VaultWorkspaceKind } from './vaultIpc.js';
 import { isEnvPending, readEnvApplied, withEnvStale } from './envApplied.js';
@@ -122,7 +122,8 @@ import {
   installGithubTokens,
   refreshGithubFiles,
   setGithubAccessWrittenHook,
-  setGithubSignIn
+  setGithubSignIn,
+  signedInLogin
 } from './githubTokensInstance.js';
 import { liveEnvHashes } from './localSessions.js';
 import { IdentityService } from './identity/identityService.js';
@@ -253,6 +254,7 @@ import { injectAndSubmit } from './ptyInput.js';
 import { mergeWorkspaces } from './workspaceMerge.js';
 import {
   dockerEndpoint,
+  dockerTcpPort,
   ensureDockerProxy,
   isDockerProxyRunning,
   stopDockerProxy
@@ -1989,8 +1991,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     const owned = MOCK_MODE || m?.kind !== 'container'
       ? { containers: 0, networks: 0, volumes: 0 }
       : await realDocker.ownedDockerCounts(workspaceId).catch(() => null);
-    const behind = enabled && running ? await realDocker.containerBehindGateway(workspaceId).catch(() => true) : true;
-    return { enabled, endpoint: enabled && running ? dockerEndpoint(undefined, undefined, appEndpointHost(behind)) : null, owned };
+    const mode = enabled && running ? await realDocker.containerAppEndpointMode(workspaceId).catch(() => true as const) : true;
+    return { enabled, endpoint: enabled && running ? dockerEndpoint(undefined, appDockerPort(mode, dockerTcpPort()), appEndpointHost(mode)) : null, owned };
   });
 
   ipcMain.handle('workspace:stop', async (_e, containerId: string) => {
@@ -3113,7 +3115,9 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         try { win.webContents.send('network:changed', change); } catch { /* mid-teardown */ }
       }
     },
-    onApplyError: (id, e) => logError({ source: 'main', level: 'warn', type: 'gateway', message: `network:set apply failed: ${String(e)}`, workspaceId: id })
+    onApplyError: (id, e) => logError({ source: 'main', level: 'warn', type: 'gateway', message: `network:set apply failed: ${String(e)}`, workspaceId: id }),
+    login: signedInLogin,
+    audit: (row) => logError(row)
   }, getNetworkAccessIpc());
   installNetworkAccess({ mock: MOCK_MODE });
   setTabsHandler(async (allowed, workspaceId) => {

@@ -1,7 +1,8 @@
 // Env for a workspace container behind the gateway (D250, D255). Set at create;
 // policy changes never touch it.
 
-import { GATEWAY_ALIAS, PROXY_PORT } from './constants.js';
+import { BROKER_TCP_PORT, GATEWAY_ALIAS, LINK_DOCKER_PORT, LINK_MCP_PORT, LINK_PORT, PROXY_PORT, SHIM_PROXY } from './constants.js';
+import { CONTAINER_LINK_DIR } from './linkCerts.js';
 import { MCP_TCP_PORT } from '../mcpSocket.js';
 
 // No `.internal`: a model endpoint on `host.docker.internal` must go through the proxy, the only route to it.
@@ -36,9 +37,45 @@ export function gatewayWorkspaceEnv(platform: NodeJS.Platform = process.platform
   return { ...gatewayProxyEnv(), ...(platform === 'win32' ? { CLAUDE_FLEET_MCP_TCP: `${GATEWAY_ALIAS}:${MCP_TCP_PORT}` } : {}) };
 }
 
+/**
+ * Env for a linked workspace container (D286, spec Data model). The shim
+ * listens on the container's loopback; the broker binds loopback only.
+ */
+export function linkedWorkspaceEnv(platform: NodeJS.Platform, dockerEnabled: boolean): Record<string, string> {
+  const url = `http://${SHIM_PROXY}`;
+  const noProxy = 'localhost,127.0.0.1';
+  const win = platform === 'win32';
+  return {
+    FLEET_SHIM_GATEWAY: `${GATEWAY_ALIAS}:${LINK_PORT}`,
+    FLEET_SHIM_CERT_DIR: CONTAINER_LINK_DIR,
+    FLEET_SHIM_LISTEN: win ? ['proxy', 'mcp', ...(dockerEnabled ? ['docker'] : [])].join(',') : 'proxy',
+    HTTPS_PROXY: url,
+    HTTP_PROXY: url,
+    https_proxy: url,
+    http_proxy: url,
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
+    ...(win
+      ? {
+          FLEET_SHIM_BROKER: `127.0.0.1:${BROKER_TCP_PORT}`,
+          CLAUDE_FLEET_MCP_TCP: `127.0.0.1:${LINK_MCP_PORT}`,
+          CLAUDE_FLEET_BROKER_TCP_ADDR: `127.0.0.1:${BROKER_TCP_PORT}`
+        }
+      : {})
+  };
+}
+
+/** How an in-container client reaches the app's endpoints on Windows: direct, through `cf-gateway`, or through the shim. */
+export type AppEndpointMode = boolean | 'link';
+
 /** Host an in-container client uses for an app endpoint on Windows (MCP 7071, Docker proxy 7072). */
-export function appEndpointHost(behindGateway: boolean): string {
-  return behindGateway ? GATEWAY_ALIAS : 'host.docker.internal';
+export function appEndpointHost(mode: AppEndpointMode): string {
+  return mode === 'link' ? '127.0.0.1' : mode ? GATEWAY_ALIAS : 'host.docker.internal';
+}
+
+/** The Docker proxy port an in-container client dials: the shim's fixed one when linked. */
+export function appDockerPort(mode: AppEndpointMode, hostPort: number): number {
+  return mode === 'link' ? LINK_DOCKER_PORT : hostPort;
 }
 
 const PROXY_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY'];

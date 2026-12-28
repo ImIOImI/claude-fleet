@@ -1,11 +1,20 @@
-// Workspace form → Network access (container workspaces): Internet and local
-// policy for the workspace and for the containers it launches, the allowed
+// Workspace form → Network access (container workspaces): Internet, local
+// and Require TLS policy for the workspace and for the containers it launches,
+// each subject's plain HTTP exemptions, the allowed
 // destinations (permanent entries and temporary grants with countdowns), and
 // the filtered/direct switch. On a saved workspace every change applies live
 // through network:set; while creating, the parent sends it with the create.
 import { useEffect, useState } from 'react';
 import type { NetworkGrant } from '../../../preload/networkAccess';
-import { DEFAULT_NETWORK, type InternetPolicy, type LocalPolicy, type NetworkSubject, type WorkspaceNetwork } from '../../../preload/networkPolicy';
+import {
+  DEFAULT_NETWORK,
+  type InternetPolicy,
+  type LocalPolicy,
+  type NetworkSubject,
+  type SubjectPolicy,
+  type TlsPolicy,
+  type WorkspaceNetwork
+} from '../../../preload/networkPolicy';
 import { answerError, expiresLabel } from '../accessRequestView';
 import {
   DIRECT_WARNING,
@@ -13,8 +22,14 @@ import {
   INTERNET_OPTIONS,
   LOCAL_OPTIONS,
   PATTERN_HINT,
+  TLS_EXEMPT_HINT,
+  TLS_HINT,
+  TLS_OPTIONS,
   allowPatternError,
-  subjectLabel
+  modelEndpointTlsNote,
+  subjectLabel,
+  tlsExemptError,
+  tlsExemptRows
 } from '../networkAccessView';
 
 interface Props {
@@ -23,9 +38,11 @@ interface Props {
   draft: WorkspaceNetwork;
   onDraft: (n: WorkspaceNetwork) => void;
   disabled: boolean;
+  /** The workspace's model endpoint, exempt from Require TLS automatically (D285). */
+  endpointBaseUrl?: string;
 }
 
-const tone = (v: string): string => (v === 'allow' ? 'ok' : v === 'deny' ? 'no' : 'ask');
+const tone = (v: string): string => (v === 'allow' || v === 'require' ? 'ok' : v === 'deny' ? 'no' : v === 'allow-plain' ? 'plain' : 'ask');
 
 function Seg<T extends string>({ label, value, options, disabled, onPick }: { label: string; value: T; options: ReadonlyArray<{ value: T; label: string }>; disabled: boolean; onPick: (v: T) => void }) {
   return (
@@ -52,7 +69,99 @@ const SUBJECTS: ReadonlyArray<{ subject: NetworkSubject; title: string; internet
   { subject: 'containers', title: 'Containers it launches', internetHint: 'Containers never reach the workspace itself.' }
 ];
 
-export function NetworkAccessField({ workspaceId, draft, onDraft, disabled }: Props) {
+function TlsExemptions({ title, subject, policy, endpointBaseUrl, busy, apply }: {
+  title: string;
+  subject: NetworkSubject;
+  policy: SubjectPolicy;
+  endpointBaseUrl?: string;
+  busy: boolean;
+  apply: (s: NetworkSubject, patch: Partial<SubjectPolicy>) => Promise<boolean>;
+}) {
+  const [pattern, setPattern] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const rows = tlsExemptRows(policy, endpointBaseUrl);
+
+  async function add(): Promise<void> {
+    const err = tlsExemptError(pattern, policy.tlsExempt, endpointBaseUrl);
+    if (err) {
+      setError(err);
+      return;
+    }
+    const entry = { pattern: pattern.trim().toLowerCase(), ...(note.trim() ? { note: note.trim() } : {}), addedAt: Date.now() };
+    if (await apply(subject, { tlsExempt: [...policy.tlsExempt, entry] })) {
+      setPattern('');
+      setNote('');
+    }
+  }
+
+  return (
+    <div className="net-tls-exempt" data-subject={subject}>
+      <div className="net-tls-exempt-h">Plain HTTP exemptions</div>
+      <div className="net-grants" aria-label={`${title}: Plain HTTP exemptions`}>
+        {rows.map((r) => (
+          <div key={r.pattern} className={r.automatic ? 'net-grant auto' : 'net-grant'} data-pattern={r.pattern}>
+            <span className="n" title={r.detail}>
+              {r.pattern}
+              {r.detail && <i>{r.detail}</i>}
+            </span>
+            {r.automatic ? (
+              <span className="gh-exp">automatic</span>
+            ) : (
+              <button
+                type="button"
+                className="gh-x"
+                disabled={busy}
+                aria-label={`Remove ${r.pattern}`}
+                title="Remove"
+                onClick={() => void apply(subject, { tlsExempt: policy.tlsExempt.filter((e) => e.pattern !== r.pattern) })}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+        {rows.length === 0 && <div className="net-grant empty">No exemptions.</div>}
+      </div>
+      <div className="net-add">
+        <input
+          aria-label={`${title}: New exemption`}
+          value={pattern}
+          placeholder="host:port, *.domain or 10.0.20.0/24"
+          disabled={busy}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(e) => {
+            setPattern(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void add();
+            }
+          }}
+        />
+        <input
+          className="note"
+          aria-label={`${title}: Exemption note`}
+          value={note}
+          placeholder="note (optional)"
+          disabled={busy}
+          autoComplete="off"
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <button type="button" className="btn-mini primary" disabled={busy || pattern.trim() === ''} onClick={() => void add()}>
+          Exempt
+        </button>
+      </div>
+      {error && <span className="form-hint error-text">{error}</span>}
+      <span className="form-hint">{TLS_EXEMPT_HINT}</span>
+    </div>
+  );
+}
+
+export function NetworkAccessField({ workspaceId, draft, onDraft, disabled, endpointBaseUrl }: Props) {
   const [live, setLive] = useState<WorkspaceNetwork | null>(null);
   const [grants, setGrants] = useState<NetworkGrant[]>([]);
   const [pattern, setPattern] = useState('');
@@ -105,8 +214,10 @@ export function NetworkAccessField({ workspaceId, draft, onDraft, disabled }: Pr
     }
   }
 
-  const setPolicy = (s: NetworkSubject, patch: Partial<{ internet: InternetPolicy; local: LocalPolicy }>) =>
+  const setPolicy = (s: NetworkSubject, patch: Partial<{ internet: InternetPolicy; local: LocalPolicy; tls: TlsPolicy }>) =>
     void apply({ ...net, [s]: { ...net[s], ...patch } });
+  const patchSubject = (s: NetworkSubject, patch: Partial<SubjectPolicy>) => apply({ ...net, [s]: { ...net[s], ...patch } });
+  const endpointNote = modelEndpointTlsNote(endpointBaseUrl);
 
   async function add(): Promise<void> {
     const subj = subject || undefined;
@@ -147,7 +258,16 @@ export function NetworkAccessField({ workspaceId, draft, onDraft, disabled }: Pr
               {s === 'workspace' && <small>Host ports, home LAN, corporate routes. claude-fleet's own endpoints always work.</small>}
             </div>
             <Seg label={`${title}: Your computer and local network`} value={net[s].local} options={LOCAL_OPTIONS} disabled={busy} onPick={(v) => setPolicy(s, { local: v })} />
+            <div className="c">
+              Unencrypted traffic
+              <small>
+                {TLS_HINT}
+                {s === 'workspace' && endpointNote ? ` ${endpointNote}` : ''}
+              </small>
+            </div>
+            <Seg label={`${title}: Unencrypted traffic`} value={net[s].tls} options={TLS_OPTIONS} disabled={busy} onPick={(v) => setPolicy(s, { tls: v })} />
           </div>
+          <TlsExemptions title={title} subject={s} policy={net[s]} endpointBaseUrl={endpointBaseUrl} busy={busy} apply={patchSubject} />
         </div>
       ))}
       <div className="net-subh">Allowed destinations</div>

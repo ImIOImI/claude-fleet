@@ -383,6 +383,8 @@ export interface Workspace extends WorkspaceSpec {
   brokerTokenMissing?: boolean;
   /** Container only: not on its `ws-<id>` behind the network gateway (D248); a recreate moves it. */
   gatewayMissing?: boolean;
+  /** Container only: behind the gateway, which serves CONTRACT v2, but created without the shim (no `claude-fleet.link` label, D287); a recreate links it. */
+  linkMissing?: boolean;
 }
 
 /**

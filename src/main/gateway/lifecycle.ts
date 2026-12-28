@@ -41,7 +41,7 @@ export interface GatewaySpecInput {
   linux: boolean;
   uid: number;
   gid: number;
-  /** Host dirs: `run` (Unix control socket) or `tls` (Windows certs). */
+  /** Host dirs: `run` (Unix control socket, Linux/macOS) and `tls` (certs; link files on every platform). */
   runDir: string;
   tlsDir: string;
 }
@@ -64,7 +64,9 @@ export function gatewayContainerSpec(i: GatewaySpecInput) {
     Labels: { [ROLE_LABEL]: 'gateway', [MANAGED_LABEL]: 'true', [GATEWAY_IMAGE_LABEL]: i.image },
     ExposedPorts: ports ? Object.fromEntries(Object.keys(ports).map((k) => [k, {}])) : undefined,
     HostConfig: {
-      Binds: i.windows ? [`${i.tlsDir}:${CONTAINER_TLS_DIR}:ro`] : [`${i.runDir}:${CONTAINER_CONTROL_DIR}:rw`],
+      Binds: i.windows
+        ? [`${i.tlsDir}:${CONTAINER_TLS_DIR}:ro`]
+        : [`${i.runDir}:${CONTAINER_CONTROL_DIR}:rw`, `${i.tlsDir}:${CONTAINER_TLS_DIR}:ro`],
       NetworkMode: EGRESS_NETWORK,
       ReadonlyRootfs: true,
       Tmpfs: { '/var/lib/gatekeeper': 'rw,size=64m', '/tmp': 'rw,size=64m' },

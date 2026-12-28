@@ -9,12 +9,17 @@ import {
   CONTROL_CONTAINER_PORT,
   GATEWAY_CONTAINER,
   GATEWAY_IMAGE,
+  LINK_CONTRACT,
+  LINK_LABEL,
+  LINK_PORT,
   PROXY_PORT,
   backNetworkName,
   wsNetworkName
 } from './constants.js';
-import { GatekeeperClient, subscribeEvents, type EventsSubscription, type GatekeeperEvent } from './control.js';
-import { gatewayWorkspaceEnv } from './containerEnv.js';
+import { GatekeeperClient, subscribeEvents, type EventsSubscription, type GatekeeperEvent, type GatekeeperHealth } from './control.js';
+import { gatewayWorkspaceEnv, linkedWorkspaceEnv } from './containerEnv.js';
+import { tlsAuditRow } from './audit.js';
+import type { AccessAuditRow } from '../access/audit.js';
 import { ensureGatewayContainer, ensureGatewayImage, type GatewayDocker } from './lifecycle.js';
 import {
   attachGateway,
@@ -53,7 +58,7 @@ export interface GatewayManagerDeps {
   image?: string;
   /** Container workspaces on this Docker backend. */
   listWorkspaces(): Promise<GatewayWorkspaceRef[]>;
-  workspaceContainer(id: string): Promise<{ id: string; name?: string; networks: Record<string, unknown> | null } | null>;
+  workspaceContainer(id: string): Promise<{ id: string; name?: string; networks: Record<string, unknown> | null; labels?: Record<string, string> | null } | null>;
   /** Inspects of the containers a workspace launched through its Docker proxy (D256). */
   listOwnedContainers?(id: string): Promise<OwnedContainerInfo[]>;
   servicesDebounceMs?: number;
@@ -64,7 +69,16 @@ export interface GatewayManagerDeps {
   resolveHostIps(gatewayId: string): Promise<string[]>;
   mcpPort: number;
   dockerPort: number;
+  /** Windows: the app's MCP TLS listener for linked workspaces (D280). */
+  mcpTlsPort?: number;
+  /** Writes the v2 cert files (all platforms) and, on Windows, starts the MCP TLS listener. Runs before the gateway container is created. */
+  prepareLinkTls?(): Promise<void>;
+  /** Reissues workspace link certs within 10 days of expiry; run at start and daily. */
+  sweepLinkCerts?(): Promise<void>;
+  sweepMs?: number;
   log(level: GatewayLogLevel, type: string, message: string, workspaceId?: string): void;
+  /** `network-access` audit rows (Require TLS refusals and exemption use). */
+  audit?(row: AccessAuditRow): void;
   onProgress?(message: string): void;
   onStatePushed?(state: GatewayState): void;
   readyAttempts?: number;
@@ -82,6 +96,7 @@ interface Running {
   events: EventsSubscription;
   denyCidrs: string[];
   dockerHostIp: string | null;
+  contract: number;
 }
 
 const status = (e: unknown) => (e as { statusCode?: number })?.statusCode;
@@ -90,6 +105,7 @@ export class GatewayManager {
   private running: Running | null = null;
   private starting: Promise<Running> | null = null;
   private watchdog: unknown = null;
+  private sweeper: unknown = null;
   private stopped = false;
   private lastRevision = 0;
   private readonly lastDropped = new Map<string, string>();
@@ -131,11 +147,22 @@ export class GatewayManager {
     this.asks.setHandler(h, onSettled);
   }
 
-  /** The network and env a new workspace container is created with. */
-  async prepareWorkspace(id: string): Promise<{ network: string; env: Record<string, string> }> {
+  /** The running gateway's contract version; null while it isn't running. */
+  get contract(): number | null {
+    return this.running?.contract ?? null;
+  }
+
+  /**
+   * The network and env a new workspace container is created with. `link`:
+   * the gateway serves CONTRACT v2, so the container gets the shim env and
+   * the `claude-fleet.link` label (D287).
+   */
+  async prepareWorkspace(id: string, opts: { dockerEnabled?: boolean } = {}): Promise<{ network: string; env: Record<string, string>; link: boolean }> {
     const r = await this.ensureRunning();
     const { network } = await ensureWorkspaceGatewayNetwork(this.deps.docker, id, { id: r.gatewayId, name: GATEWAY_CONTAINER });
-    return { network, env: gatewayWorkspaceEnv() };
+    const link = r.contract >= LINK_CONTRACT;
+    const platform = this.deps.windows ? 'win32' : 'linux';
+    return { network, env: link ? linkedWorkspaceEnv(platform, opts.dockerEnabled === true) : gatewayWorkspaceEnv(platform), link };
   }
 
   /** After a workspace container is created or started: apply direct mode, sync service aliases and push state. */
@@ -198,8 +225,11 @@ export class GatewayManager {
   stop(): void {
     this.stopped = true;
     this.services.cancelAll();
-    if (this.watchdog !== null) (this.deps.clearInterval ?? ((h) => clearInterval(h as NodeJS.Timeout)))(this.watchdog);
+    const clear = this.deps.clearInterval ?? ((h) => clearInterval(h as NodeJS.Timeout));
+    if (this.watchdog !== null) clear(this.watchdog);
+    if (this.sweeper !== null) clear(this.sweeper);
     this.watchdog = null;
+    this.sweeper = null;
     this.running?.events.close();
     this.running?.pusher.stop();
     if (this.running) this.lastRevision = this.running.pusher.currentRevision;
@@ -220,6 +250,9 @@ export class GatewayManager {
       d.log(cached ? 'warn' : 'error', 'gateway-image-pull', `pull ${this.image} failed: ${String(e)}${cached ? ' (using cached image)' : ''}`)
     );
     const client = await d.makeClient();
+    if (d.prepareLinkTls) {
+      await d.prepareLinkTls().catch((e) => d.log('warn', 'gateway-link-tls', `link certificates failed: ${String(e)}`));
+    }
     const g = await ensureGatewayContainer(
       d.docker,
       { image: this.image, windows: d.windows, linux: d.linux, uid: d.uid, gid: d.gid, runDir: d.runDir, tlsDir: d.tlsDir },
@@ -230,13 +263,14 @@ export class GatewayManager {
     for (const w of await d.listWorkspaces()) {
       await this.syncAliases(g.id, w.id).catch((e) => d.log('warn', 'gateway-services', `updating service names failed: ${String(e)}`, w.id));
     }
-    await this.waitReady(client);
+    const health = await this.waitReady(client);
+    const contract = typeof health.contract === 'number' ? health.contract : 1;
     const denyCidrs = await this.detectDenyCidrs(g.id);
     const dockerHostIp = denyCidrs.find((c) => c.endsWith('/32'))?.slice(0, -3) ?? (denyCidrs.length ? '192.168.65.254' : null);
     const pusher = new StatePusher({
       client,
       initialRevision: Math.max(Date.now(), this.lastRevision),
-      collect: () => this.collect(g.id, denyCidrs, dockerHostIp),
+      collect: () => this.collect(g.id, denyCidrs, dockerHostIp, contract),
       onError: (e) => d.log('warn', 'gateway-state', `state push failed: ${String(e)}`),
       onPushed: (s) => d.onStatePushed?.(s)
     });
@@ -246,7 +280,7 @@ export class GatewayManager {
       onDisconnect: (err) => d.log('warn', 'gateway-events', `events stream closed${err ? `: ${err.message}` : ''}`)
     });
     await pusher.push();
-    return { gatewayId: g.id, client, pusher, events, denyCidrs, dockerHostIp };
+    return { gatewayId: g.id, client, pusher, events, denyCidrs, dockerHostIp, contract };
   }
 
   private onEvent(client: Pick<GatekeeperClient, 'decideAsk'>, e: GatekeeperEvent): void {
@@ -254,18 +288,25 @@ export class GatewayManager {
       this.asks.handle(client, e).catch((err) => this.deps.log('warn', 'gateway-ask', `deciding ${e.askId} failed: ${String(err)}`, e.workspaceId));
     } else if (e.type === 'decision') {
       if (e.askId && e.source !== 'app') this.asks.settled(e);
+      if (e.reason === 'tls-exempt' || e.reason === 'require-tls') {
+        this.deps.audit?.(
+          tlsAuditRow({ workspaceId: e.workspaceId, subject: e.subject, destination: e.destination, outcome: e.reason === 'tls-exempt' ? 'tls-exempt-used' : 'require-tls' })
+        );
+        return;
+      }
       if (e.decision !== 'allow') this.deps.log('info', 'gateway-decision', `${e.decision} ${e.subject} → ${e.destination} (${e.source})`, e.workspaceId);
     }
   }
 
-  private async waitReady(client: Pick<GatekeeperClient, 'health'>): Promise<void> {
+  private async waitReady(client: Pick<GatekeeperClient, 'health'>): Promise<GatekeeperHealth> {
     const attempts = this.deps.readyAttempts ?? 60;
     const delay = this.deps.readyDelayMs ?? 500;
     const sleep = this.deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let last: unknown = null;
     for (let i = 0; i < attempts; i++) {
       try {
-        if ((await client.health()).ok) return;
+        const h = await client.health();
+        if (h.ok) return h;
       } catch (e) {
         last = e;
       }
@@ -306,7 +347,7 @@ export class GatewayManager {
 
   /** Ports a service can't take: the proxy port on every listener, and on Windows the ports gatekeeper binds on all addresses. */
   private reservedPorts(): number[] {
-    return [PROXY_PORT, ...(this.deps.windows ? [this.deps.mcpPort, this.deps.dockerPort, BROKER_SNI_PORT, CONTROL_CONTAINER_PORT] : [])];
+    return [PROXY_PORT, LINK_PORT, ...(this.deps.windows ? [this.deps.mcpPort, this.deps.dockerPort, BROKER_SNI_PORT, CONTROL_CONTAINER_PORT] : [])];
   }
 
   private async derive(id: string) {
@@ -332,7 +373,7 @@ export class GatewayManager {
     if (ip !== (ep.IPAddress || null)) this.deps.log('warn', 'gateway-services', `gateway address on ${ws} changed ${ep.IPAddress ?? '-'} → ${ip ?? '-'}`, id);
   }
 
-  private async collect(gatewayId: string, denyCidrs: string[], dockerHostIp: string | null): Promise<Omit<GatewayState, 'revision'>> {
+  private async collect(gatewayId: string, denyCidrs: string[], dockerHostIp: string | null, contract: number): Promise<Omit<GatewayState, 'revision'>> {
     const facts: WorkspaceFacts[] = [];
     for (const w of await this.deps.listWorkspaces()) {
       const ws = await this.inspectOrNull(wsNetworkName(w.id));
@@ -358,7 +399,8 @@ export class GatewayManager {
         dockerEnabled: w.dockerEnabled,
         services,
         endpointPatterns: endpointPatterns(w.endpointBaseUrl, dockerHostIp),
-        ...grantFacts(w.grants)
+        ...grantFacts(w.grants),
+        linked: container?.labels?.[LINK_LABEL] === '1'
       });
     }
     const { revision: _r, ...rest } = buildGatewayState({
@@ -367,7 +409,9 @@ export class GatewayManager {
       workspaces: facts,
       denyCidrs,
       mcpPort: this.deps.mcpPort,
-      dockerPort: this.deps.dockerPort
+      dockerPort: this.deps.dockerPort,
+      mcpTlsPort: this.deps.mcpTlsPort,
+      contract
     });
     return rest;
   }
@@ -377,6 +421,18 @@ export class GatewayManager {
     const every = this.deps.watchdogMs ?? 30_000;
     const set = this.deps.setInterval ?? ((fn, ms) => setInterval(fn, ms));
     this.watchdog = set(() => void this.check(), every);
+    if (this.deps.sweepLinkCerts && this.sweeper === null) {
+      void this.sweep();
+      this.sweeper = set(() => void this.sweep(), this.deps.sweepMs ?? 86_400_000);
+    }
+  }
+
+  private async sweep(): Promise<void> {
+    try {
+      await this.deps.sweepLinkCerts?.();
+    } catch (e) {
+      this.deps.log('warn', 'gateway-link-tls', `link certificate sweep failed: ${String(e)}`);
+    }
   }
 
   /** Recreates a removed or stopped gateway and replays state. */

@@ -14,6 +14,8 @@ export interface GatekeeperHealth {
   version?: string;
   envoy?: { running: boolean; restarts: number };
   stateRevision?: number;
+  /** CONTRACT v2+; absent on a v1 gateway. */
+  contract?: number;
 }
 
 export type GatewaySubjectName = 'workspace' | 'containers';
@@ -37,6 +39,8 @@ export interface DecisionEvent {
   destination: string;
   decision: 'allow' | 'deny' | 'timeout';
   source: 'policy' | 'grant' | 'app';
+  /** v2: `require-tls` (deny) or `tls-exempt` (allow). */
+  reason?: string;
   at: number | string;
 }
 

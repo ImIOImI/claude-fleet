@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeNetwork } from '../../preload/networkPolicy';
-import { buildGatewayState, dockerHostDenyCidrs, endpointPatterns, type WorkspaceFacts } from './state';
+import { buildGatewayState, dockerHostDenyCidrs, endpointPatterns, tlsExemptPatterns, type WorkspaceFacts } from './state';
 
 const ws = (over: Partial<WorkspaceFacts> = {}): WorkspaceFacts => ({
   id: 'WS1',
@@ -99,5 +99,60 @@ describe('dockerHostDenyCidrs', () => {
     expect(dockerHostDenyCidrs({ operatingSystem: 'Docker Desktop' }, ['192.168.65.254', '192.168.65.254', 'fe80::1'])).toEqual(['192.168.65.0/24', '192.168.65.254/32']);
     expect(dockerHostDenyCidrs({ operatingSystem: 'Ubuntu 24.04' }, [])).toEqual([]);
     expect(dockerHostDenyCidrs({ operatingSystem: null }, ['172.17.0.1'])).toEqual(['172.17.0.1/32']);
+  });
+});
+
+describe('buildGatewayState v2 (CONTRACT v2, D287)', () => {
+  const base = { revision: 1, denyCidrs: [], mcpPort: 7071, dockerPort: 7072, mcpTlsPort: 7075 };
+
+  it('stays v1 under contract 1: no link, no tls fields, brokerSni kept', () => {
+    const s = buildGatewayState({ ...base, windows: true, contract: 1, workspaces: [ws({ linked: true })] });
+    const w = s.workspaces[0];
+    expect(w.link).toBeUndefined();
+    expect(w.brokerSni).toEqual({ target: '172.29.3.3:7070' });
+    expect(w.policy.workspace).toEqual({ internet: 'allow', local: 'deny' });
+  });
+
+  it('links a Windows workspace: MCP over TLS with the PROXY TLV, Docker on 7072, no brokerSni', () => {
+    const s = buildGatewayState({ ...base, dockerPort: 7172, windows: true, contract: 2, workspaces: [ws({ id: '01KWABC', linked: true, dockerEnabled: true })] });
+    const w = s.workspaces[0];
+    expect(w.link).toEqual({ san: 'spiffe://fleet/ws/01kwabc', port: 7443 });
+    expect(w.brokerSni).toBeUndefined();
+    expect(w.appEndpoints).toEqual([
+      { port: 7071, target: 'host.docker.internal:7075', tls: true, proxyTlv: true },
+      { port: 7072, target: 'host.docker.internal:7172' }
+    ]);
+    expect(s.broker).toEqual({ port: 7073 });
+  });
+
+  it('keeps an unlinked workspace on v1 transport under contract 2, with tls fields', () => {
+    const s = buildGatewayState({ ...base, windows: true, contract: 2, workspaces: [ws()] });
+    const w = s.workspaces[0];
+    expect(w.link).toBeUndefined();
+    expect(w.brokerSni).toEqual({ target: '172.29.3.3:7070' });
+    expect(w.appEndpoints).toEqual([{ port: 7071, target: 'host.docker.internal:7071' }]);
+    expect(w.policy.workspace).toEqual({ internet: 'allow', local: 'deny', tls: 'allow-plain', tlsExempt: [] });
+  });
+
+  it('links a Linux workspace with no app endpoints', () => {
+    const s = buildGatewayState({ ...base, windows: false, contract: 2, workspaces: [ws({ linked: true })] });
+    expect(s.workspaces[0].link).toEqual({ san: 'spiffe://fleet/ws/ws1', port: 7443 });
+    expect(s.workspaces[0].appEndpoints).toEqual([]);
+  });
+
+  it('sends tls and exemptions per subject, model endpoints first', () => {
+    const network = normalizeNetwork({
+      workspace: { tls: 'require', tlsExempt: [{ pattern: 'deb.debian.org:80', addedAt: 1 }] },
+      containers: { tls: 'require', tlsExempt: [{ pattern: '*.corp.example:80', addedAt: 1 }, { pattern: '10.0.20.10:11434', addedAt: 1 }] }
+    });
+    const s = buildGatewayState({ ...base, windows: false, contract: 2, workspaces: [ws({ network, endpointPatterns: ['10.0.20.10:11434'] })] });
+    expect(s.workspaces[0].policy.workspace).toEqual({ internet: 'allow', local: 'deny', tls: 'require', tlsExempt: ['10.0.20.10:11434', 'deb.debian.org:80'] });
+    expect(s.workspaces[0].policy.containers.tlsExempt).toEqual(['10.0.20.10:11434', '*.corp.example:80']);
+  });
+
+  it('caps exemptions at 50 per subject', () => {
+    const user = Array.from({ length: 50 }, (_, i) => `h${i}.example:80`);
+    expect(tlsExemptPatterns(['10.0.0.1:80', 'host.docker.internal:80'], user)).toHaveLength(50);
+    expect(tlsExemptPatterns(['10.0.0.1:80'], user)[0]).toBe('10.0.0.1:80');
   });
 });

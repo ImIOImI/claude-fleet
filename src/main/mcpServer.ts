@@ -18,7 +18,8 @@ import { logError } from './errorLog.js';
 import { ensureContainerBridgeScript } from './mcpContainerBridge.js';
 import { describeListenerError, type ListenerScope } from './mcpListenerError.js';
 import { type McpStatus } from './mcpStatusBroadcast.js';
-import { mcpWorkspaceSocketDir, mcpWorkspaceSocketPath, mcpWorkspaceTokenPath, MCP_TCP_PORT } from './mcpSocket.js';
+import { mcpWorkspaceSocketDir, mcpWorkspaceSocketPath, mcpWorkspaceTokenPath, MCP_TCP_PORT, MCP_TLS_PORT } from './mcpSocket.js';
+import { createLinkListener, linkedCaller } from './mcpLink.js';
 import { getPerfStatus, reconfigurePerf, getEffectivePerf } from './perf.js';
 import { getPerfTelemetry, setPerfTelemetry, getPerfOtlp } from './config.js';
 import { resolvePerfConfig } from './perfConfig.js';
@@ -63,6 +64,7 @@ const listeners = new Map<string, Server>();
 // carries no identity. tokenToId is the authority; idToToken makes token
 // issuance idempotent and lets removeWorkspaceSocket revoke.
 let tcpListener: Server | null = null;
+let tlsListener: Server | null = null;
 const tokenToId = new Map<string, string>();
 const idToToken = new Map<string, string>();
 
@@ -229,27 +231,42 @@ export async function stopMcpServer(): Promise<void> {
     }
   }
   listeners.clear();
-  if (tcpListener) {
+  for (const l of [tcpListener, tlsListener]) {
     try {
-      tcpListener.close();
+      l?.close();
     } catch {
       /* ignore */
     }
-    tcpListener = null;
   }
+  tcpListener = null;
+  tlsListener = null;
   tokenToId.clear();
   idToToken.clear();
   userDataDir = null;
   await releaseReadSource();
 }
 
+/** Windows MCP TLS listener (127.0.0.1:MCP_TLS_PORT) for linked workspaces (D280).
+ *  Started once the gateway certs exist; a second call is a no-op. */
+export function startMcpTlsListener(t: { cert: string; key: string; ca: string; peerSan: string }): void {
+  if (!isWindows || tlsListener || !userDataDir) return;
+  const srv = createLinkListener({
+    ...t,
+    onConnection: (sock, workspaceId) => handleTcpConnection(sock, workspaceId),
+    onReject: (reason) => logError({ source: 'main', type: 'mcp-auth-failed', level: 'warn', message: `mcp tls connection refused: ${reason}` })
+  });
+  srv.on('error', (err) => reportListenerError({ scope: 'tcp', port: MCP_TLS_PORT }, err));
+  srv.listen(MCP_TLS_PORT, '127.0.0.1', () => console.log(`[mcp] tls listening on 127.0.0.1:${MCP_TLS_PORT}`));
+  tlsListener = srv;
+}
+
 /** Windows TCP connection handler. The first non-empty line authenticates the
  *  connection: it must be a registered per-workspace token, which resolves the
- *  caller id. The source address is always 127.0.0.1 (NAT'd through the host
- *  loopback) so it proves nothing — the token is the sole identity. Subsequent
- *  lines are the normal newline-delimited JSON-RPC stream. An unknown token
- *  drops the connection before any tool can run. */
-function handleTcpConnection(sock: Socket): void {
+ *  caller id. On the plain listener the source address is always 127.0.0.1
+ *  (NAT'd through the host loopback), so the token is the sole identity; on the
+ *  TLS listener `expectedId` (the gateway's PROXY TLV) must name the same
+ *  workspace. Subsequent lines are the normal newline-delimited JSON-RPC stream. */
+function handleTcpConnection(sock: Socket, expectedId?: string): void {
   let callerId: string | null = null;
   let conn: { rpcCount: number } | null = null;
   sock.setEncoding('utf8');
@@ -258,19 +275,24 @@ function handleTcpConnection(sock: Socket): void {
     const line = raw.trim();
     if (callerId === null) {
       if (!line) return; // tolerate leading blank lines before the token
-      const id = tokenToId.get(line);
-      if (!id) {
-        console.warn('[mcp] tcp connection presented an unknown token; closing');
+      const r = expectedId === undefined
+        ? (tokenToId.has(line) ? { ok: true as const, id: tokenToId.get(line)! } : { ok: false as const, reason: 'unknown-token' as const })
+        : linkedCaller(line, expectedId, (t) => tokenToId.get(t));
+      if (!r.ok) {
+        const mismatch = r.reason === 'mismatch';
         logError({
           source: 'main',
-          type: 'mcp-auth-failed',
+          type: mismatch ? 'mcp-identity-mismatch' : 'mcp-auth-failed',
           level: 'warn',
-          message: 'mcp tcp connection presented an unknown token; closed'
+          message: mismatch
+            ? `mcp tls connection: the gateway named ${expectedId} but the token belongs to ${r.tokenId}; closed`
+            : `mcp ${expectedId === undefined ? 'tcp' : 'tls'} connection presented an unknown token; closed`,
+          ...(expectedId ? { workspaceId: expectedId } : {})
         });
         sock.destroy();
         return false;
       }
-      callerId = id;
+      callerId = r.id;
       conn = trackConnection('tcp', callerId, sock);
       return;
     }
