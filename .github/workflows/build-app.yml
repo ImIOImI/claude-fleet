@@ -186,6 +186,12 @@ jobs:
           DOCKER_PROXY_IT: '1'
         run: npx vitest run src/main/dockerProxy/proxy.docker.test.ts
 
+      - name: Workspace mTLS link end to end (real Docker)
+        timeout-minutes: 15
+        env:
+          LINK_IT: '1'
+        run: npx vitest run src/main/gateway/link.docker.test.ts
+
       - name: Bundle fleet-host
         run: npm run build:host
 
