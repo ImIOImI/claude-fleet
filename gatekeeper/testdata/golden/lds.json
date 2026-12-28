@@ -107,6 +107,18 @@
                           "object_key": "fleet.dest_port",
                           "shared_with_upstream": "TRANSITIVE",
                           "skip_if_empty": true
+                        },
+                        {
+                          "factory_key": "envoy.hashable_string",
+                          "format_string": {
+                            "omit_empty_values": true,
+                            "text_format_source": {
+                              "inline_string": "%REQ(x-fleet-host)%:%REQ(x-fleet-port)%"
+                            }
+                          },
+                          "object_key": "fleet.dest",
+                          "shared_with_upstream": "TRANSITIVE",
+                          "skip_if_empty": true
                         }
                       ]
                     }
@@ -448,6 +460,18 @@
                             }
                           },
                           "object_key": "fleet.dest_port",
+                          "shared_with_upstream": "TRANSITIVE",
+                          "skip_if_empty": true
+                        },
+                        {
+                          "factory_key": "envoy.hashable_string",
+                          "format_string": {
+                            "omit_empty_values": true,
+                            "text_format_source": {
+                              "inline_string": "%REQ(x-fleet-host)%:%REQ(x-fleet-port)%"
+                            }
+                          },
+                          "object_key": "fleet.dest",
                           "shared_with_upstream": "TRANSITIVE",
                           "skip_if_empty": true
                         }
@@ -865,6 +889,18 @@
                           "object_key": "fleet.dest_port",
                           "shared_with_upstream": "TRANSITIVE",
                           "skip_if_empty": true
+                        },
+                        {
+                          "factory_key": "envoy.hashable_string",
+                          "format_string": {
+                            "omit_empty_values": true,
+                            "text_format_source": {
+                              "inline_string": "%REQ(x-fleet-host)%:%REQ(x-fleet-port)%"
+                            }
+                          },
+                          "object_key": "fleet.dest",
+                          "shared_with_upstream": "TRANSITIVE",
+                          "skip_if_empty": true
                         }
                       ]
                     }
@@ -1206,6 +1242,18 @@
                             }
                           },
                           "object_key": "fleet.dest_port",
+                          "shared_with_upstream": "TRANSITIVE",
+                          "skip_if_empty": true
+                        },
+                        {
+                          "factory_key": "envoy.hashable_string",
+                          "format_string": {
+                            "omit_empty_values": true,
+                            "text_format_source": {
+                              "inline_string": "%REQ(x-fleet-host)%:%REQ(x-fleet-port)%"
+                            }
+                          },
+                          "object_key": "fleet.dest",
                           "shared_with_upstream": "TRANSITIVE",
                           "skip_if_empty": true
                         }
@@ -1550,6 +1598,18 @@
                             }
                           },
                           "object_key": "fleet.dest_port",
+                          "shared_with_upstream": "TRANSITIVE",
+                          "skip_if_empty": true
+                        },
+                        {
+                          "factory_key": "envoy.hashable_string",
+                          "format_string": {
+                            "omit_empty_values": true,
+                            "text_format_source": {
+                              "inline_string": "%REQ(x-fleet-host)%:%REQ(x-fleet-port)%"
+                            }
+                          },
+                          "object_key": "fleet.dest",
                           "shared_with_upstream": "TRANSITIVE",
                           "skip_if_empty": true
                         }

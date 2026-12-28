@@ -1147,6 +1147,108 @@ fn require_tls() {
     assert_eq!(unix_http(&gk.sock, "GET", "/v1/health", None).1["envoy"]["pid"].as_u64().unwrap(), envoy_pid);
 }
 
+/// An HTTPS server for `name` (cert from `ca`); answers every request with
+/// a 200 whose body is `name`.
+fn https_server(ip: IpAddr, ca: &link::Ca, name: &str) -> u16 {
+    let cfg = std::sync::Arc::new(link::server_config(&ca.leaf(&[name], None), None));
+    let l = TcpListener::bind((ip, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let name = name.to_string();
+    thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (cfg, name) = (cfg.clone(), name.clone());
+            thread::spawn(move || {
+                let mut s = s;
+                let mut conn = rustls::ServerConnection::new(cfg).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut s);
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut b) {
+                        Ok(1) => head.push(b[0]),
+                        _ => return,
+                    }
+                }
+                let _ =
+                    write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{name}", name.len());
+                let _ = tls.flush();
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    port
+}
+
+/// `GET /` over TLS to `name` (SNI and cert checked) through an open tunnel.
+fn https_get(mut s: TcpStream, name: &str, ca: &link::Ca) -> Result<String, String> {
+    let cfg = std::sync::Arc::new(link::client_config(&ca.pem(), None, &[]));
+    let sn = rustls::pki_types::ServerName::try_from(name.to_string()).map_err(|e| e.to_string())?;
+    let mut conn = rustls::ClientConnection::new(cfg, sn).map_err(|e| e.to_string())?;
+    let mut tls = rustls::Stream::new(&mut conn, &mut s);
+    write!(tls, "GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    match tls.read_to_end(&mut out) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !out.is_empty() => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let out = String::from_utf8_lossy(&out).to_string();
+    out.starts_with("HTTP/1.1 200")
+        .then(|| out.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default())
+        .ok_or(out)
+}
+
+/// Require TLS with a tunnel to a host name: the TLS session reaches the
+/// upstream that name resolves to (per name, not one address for all), and
+/// HTTP over it gets that upstream's reply. Over the link and a v1 listener.
+#[test]
+fn require_tls_by_name() {
+    let Some(envoy) = envoy_bin() else {
+        eprintln!("skipping: needs ENVOY_BIN or envoy on PATH");
+        return;
+    };
+    let ip = primary_ip().expect("a non-loopback IPv4 for the upstreams");
+    let ca = link::Ca::new("upstream");
+    let a_port = https_server(ip, &ca, "a.tls.test");
+    let b_port = https_server(ip, &ca, "b.tls.test");
+    let pki = link::Pki::new();
+    let gk = start_with(&envoy, &format!("{ip} a.tls.test\n{ip} b.tls.test\n"), &[pki.env()]);
+    let (lp, pp) = (free_port(), free_port());
+    let grants = json!([{ "pattern": format!("{ip}:{a_port}") }, { "pattern": format!("{ip}:{b_port}") }]);
+    let extra = json!({
+        "listeners": { "workspace": { "address": "127.0.0.23" }, "containers": { "address": "127.0.0.24" } },
+        "policy": {
+            "workspace": { "internet": "allow", "local": "deny", "tls": "require" },
+            "containers": { "internet": "deny", "local": "deny", "tls": "require" },
+            "allow": grants
+        }
+    });
+    put_state(&gk, &json!({ "revision": 1, "workspaces": [linked_ws("01KWTLSN", "127.0.0.23", lp, pp, extra)] }));
+    let link_addr = SocketAddr::from(([127, 0, 0, 23], lp));
+    let ct = SocketAddr::from(([127, 0, 0, 24], pp));
+    wait_for("listeners", || TcpStream::connect(link_addr).is_ok() && TcpStream::connect(ct).is_ok());
+    let shim = link::Shim::connect(link_addr, &pki.link_ca.pem(), &pki.workspace("01KWTLSN")).unwrap();
+    let proxy = shim.forward("proxy.fleet.internal:3128");
+
+    // A long-lived session to one name stays open while the others are made.
+    let (mut held, code, _) = connect(proxy, &format!("a.tls.test:{a_port}"));
+    assert_eq!(code, 200);
+    let cfg = std::sync::Arc::new(link::client_config(&ca.pem(), None, &[]));
+    let mut held_conn =
+        rustls::ClientConnection::new(cfg, rustls::pki_types::ServerName::try_from("a.tls.test").unwrap()).unwrap();
+    while held_conn.is_handshaking() {
+        held_conn.complete_io(&mut held).unwrap();
+    }
+    for (via, listener) in [("link", proxy), ("containers", ct), ("link", proxy), ("containers", ct)] {
+        for (name, port) in [("b.tls.test", b_port), ("a.tls.test", a_port), ("b.tls.test", b_port)] {
+            let (t, code, body) = connect(listener, &format!("{name}:{port}"));
+            assert_eq!(code, 200, "{via} CONNECT {name}: {body}");
+            assert_eq!(https_get(t, name, &ca).as_deref(), Ok(name), "{via} https://{name}:{port}/");
+        }
+    }
+}
+
 /// The workspace id from a PROXY v2 header's TLV 0xE0.
 fn read_proxy_tlv(s: &mut TcpStream) -> Option<String> {
     let mut head = [0u8; 16];
