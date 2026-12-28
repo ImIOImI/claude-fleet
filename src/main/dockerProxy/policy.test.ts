@@ -310,11 +310,69 @@ describe('volume create', () => {
 describe('images and build', () => {
   const q = (s: string) => new URLSearchParams(s);
   it('refuses host networking, remote contexts and runner tags on classic builds', () => {
-    expect(checkBuildQuery(q('networkmode=host')).ok).toBe(false);
-    expect(checkBuildQuery(q('networkmode=container:abc')).ok).toBe(false);
-    expect(checkBuildQuery(q('remote=http://127.0.0.1:8080/ctx.tar')).ok).toBe(false);
-    expect(checkBuildQuery(q('cgroupparent=/')).ok).toBe(false);
-    expect(checkBuildQuery(q('t=app:1&t=app:latest&version=2&networkmode=default'))).toEqual({ ok: true, tags: ['app:1', 'app:latest'] });
+    expect(checkBuildQuery(q('networkmode=host'), ctx).ok).toBe(false);
+    expect(checkBuildQuery(q('networkmode=container:abc'), ctx).ok).toBe(false);
+    expect(checkBuildQuery(q('remote=http://127.0.0.1:8080/ctx.tar'), ctx).ok).toBe(false);
+    expect(checkBuildQuery(q('cgroupparent=/'), ctx).ok).toBe(false);
+    const d = checkBuildQuery(q('t=app:1&t=app:latest&version=2&networkmode=default'), ctx);
+    expect(d.ok && d.tags).toEqual(['app:1', 'app:latest']);
+  });
+
+  it('leaves a build from a container not behind the gateway on the default bridge, flagged', () => {
+    const d = checkBuildQuery(q('t=app:1&networkmode=bridge&buildargs=%7B%7D'), ctx);
+    expect(d.ok && d.query.toString()).toBe('t=app%3A1&networkmode=bridge&buildargs=%7B%7D');
+    expect(d.ok && d.bridge).toBe(true);
+    const none = checkBuildQuery(q('networkmode=none'), ctx);
+    expect(none.ok && none.bridge).toBe(false);
+  });
+
+  describe('behind the gateway', () => {
+    const gctx = { workspaceId: WS, gateway: { backNetwork: `back-${WS}` } };
+    const URL_ = 'http://cf-gateway:3128';
+    const plan = (s: string, peers: string[] = []) => {
+      const d = checkBuildQuery(q(s), gctx, peers);
+      if (!d.ok) throw new Error(d.message);
+      return { ...d, net: d.query.get('networkmode'), args: JSON.parse(d.query.get('buildargs') ?? 'null') };
+    };
+
+    it.each(['', 'networkmode=default', 'networkmode=bridge'])('runs RUN steps on back-<id> for %j', (s) => {
+      const p = plan(s);
+      expect(p.net).toBe(`back-${WS}`);
+      expect(p.bridge).toBe(false);
+    });
+
+    it('keeps none, and refuses host, container:, the gateway networks and owned networks', () => {
+      const p = plan('networkmode=none&buildargs=%7B%22A%22%3A%221%22%7D');
+      expect(p.net).toBe('none');
+      expect(p.args).toEqual({ A: '1' });
+      for (const n of ['host', 'container:abc', `back-${WS}`, `ws-${WS}`, 'fleet-egress', 'mine-net', `fleet-${WS}`]) {
+        const d = checkBuildQuery(q(`networkmode=${encodeURIComponent(n)}`), gctx);
+        expect(d.ok, n).toBe(false);
+        expect(!d.ok && d.message).toBe(`claude-fleet: build networkmode ${n} is not allowed from a workspace`);
+      }
+    });
+
+    it('adds the gateway proxy as build args in both cases, with peers in NO_PROXY', () => {
+      const p = plan('t=app:1', ['db', 'app']);
+      expect(p.args).toEqual({
+        HTTP_PROXY: URL_, http_proxy: URL_, HTTPS_PROXY: URL_, https_proxy: URL_,
+        NO_PROXY: 'localhost,127.0.0.1,cf-gateway,db,app', no_proxy: 'localhost,127.0.0.1,cf-gateway,db,app'
+      });
+      expect(p.query.getAll('t')).toEqual(['app:1']);
+    });
+
+    it("keeps the client's build args and its proxy args, in either case, for both cases", () => {
+      const args = { VERSION: '2', https_proxy: 'http://mine:8080', NO_PROXY: 'corp', EMPTY: null };
+      const p = plan(`buildargs=${encodeURIComponent(JSON.stringify(args))}`);
+      expect(p.args).toEqual({ ...args, HTTP_PROXY: URL_, http_proxy: URL_ });
+    });
+
+    it('refuses buildargs that are not a JSON object', () => {
+      for (const b of ['not-json', '[1]', '"x"']) {
+        expect(checkBuildQuery(q(`buildargs=${encodeURIComponent(b)}`), gctx).ok, b).toBe(false);
+      }
+      expect(plan('buildargs=null').args.HTTP_PROXY).toBe(URL_);
+    });
   });
 
   it('refuses image import and runner re-tags', () => {
