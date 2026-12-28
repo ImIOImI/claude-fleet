@@ -91,6 +91,19 @@ export interface GithubReadiness {
   login: string | null;
   /** What to do when not ok. */
   message: string | null;
+  /** Present when ready and an installation lacks permissions the rules need (cached; warns, never blocks). */
+  permissionWarnings?: GithubPermissionWarning[];
+}
+
+/** An App installation missing repository permissions that `level` rules on its account need. */
+export interface GithubPermissionWarning {
+  /** The installation's account login. */
+  account: string;
+  /** The highest live rule level for that account. */
+  level: GithubAccessLevel;
+  missing: Array<{ permission: string; level: 'read' | 'write' }>;
+  /** Names the account, the missing permissions and the fix. */
+  message: string;
 }
 
 /** github:clientSecretStatus. Never the secret. */

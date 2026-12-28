@@ -16,6 +16,7 @@ import { createUserSource, type UserSource, type WorkspaceTokenResult, type Work
 import { GithubTokenBroker, type RecoverRevoke, type RevokeCause } from './github/tokenBroker.js';
 import { createTokenJournal, type TokenJournal } from './github/tokenJournal.js';
 import { revokeUserToken } from './github/userTokens.js';
+import { createAppPermissionCheck, fetchUserInstallations, type AppPermissionCheck } from './github/appPermissions.js';
 import { accessAuditRow, auditRow } from './github/audit.js';
 import { writeGithubFiles, writeGithubShim } from './github/filesWriter.js';
 import { githubShimDir } from './github/containerEnv.js';
@@ -24,7 +25,7 @@ import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setGithubTokenHandlers } from './mcpServer.js';
 import { logError } from './errorLog.js';
 import type { GithubAccountIpcApi } from './githubIpc.js';
-import type { GithubAccessRequestView, GithubChange, RepoVisibility } from '../preload/githubTokenTypes.js';
+import type { GithubAccessRequestView, GithubChange, GithubReadiness, RepoVisibility } from '../preload/githubTokenTypes.js';
 
 const SWEEP_EVERY_MS = 60_000;
 const TOKENS_PUSH_MS = 1_000;
@@ -43,6 +44,7 @@ let secrets: ClientSecretStore | null = null;
 let source: UserSource | null = null;
 let journal: TokenJournal | null = null;
 let requests: GithubAccessRequests | null = null;
+let permissionCheck: AppPermissionCheck | null = null;
 let accessWritten: () => void = () => undefined;
 
 const visibilityCache = new RepoVisibilityCache({ onChange: (repo, _prev, next) => void getGithubTokenBroker().visibilityChanged(repo, next) });
@@ -98,9 +100,37 @@ function getClientSecrets(): ClientSecretStore {
     vault,
     clientId,
     beforeChange: () => getGithubTokenBroker().revokeAll('client-secret'),
-    onChanged: () => broadcast({ cause: 'readiness' })
+    onChanged: () => {
+      permissionCheck?.invalidate();
+      broadcast({ cause: 'readiness' });
+    }
   });
   return secrets;
+}
+
+function getPermissionCheck(): AppPermissionCheck {
+  permissionCheck ??= createAppPermissionCheck({
+    installations: () => getUserSource().withBaseToken((t) => fetchUserInstallations(t)),
+    accesses: async () => (await listWorkspaceManifests()).filter((m) => (m.kind ?? 'container') === 'container').map((m) => m.githubAccess),
+    onUpdated: () => broadcast({ cause: 'readiness' }),
+    onError: (e) =>
+      logError({
+        source: 'main',
+        level: 'warn',
+        type: 'github-app-permissions',
+        // GithubScopeError and the readiness messages are token-free; nothing else is echoed.
+        message: e instanceof Error && e.name === 'GithubScopeError' ? e.message.slice(0, 160) : 'installation permissions check failed'
+      })
+  });
+  return permissionCheck;
+}
+
+/** Readiness plus, when ready, cached warnings about installation permissions the rules need. */
+async function readinessWithPermissions(): Promise<GithubReadiness> {
+  const r = await getUserSource().readiness();
+  if (!r.ok) return r;
+  const warnings = await getPermissionCheck().warnings().catch(() => []);
+  return warnings.length ? { ...r, permissionWarnings: warnings } : r;
 }
 
 function getJournal(): TokenJournal {
@@ -233,7 +263,7 @@ export async function signedInLogin(): Promise<string | null> {
 export function getGithubAccountService(): GithubAccountIpcApi {
   const s = getClientSecrets();
   return {
-    readiness: () => getUserSource().readiness(),
+    readiness: readinessWithPermissions,
     clientSecretStatus: () => s.status(),
     setClientSecret: (raw) => s.set(raw),
     clearClientSecret: () => s.clear()
@@ -242,7 +272,10 @@ export function getGithubAccountService(): GithubAccountIpcApi {
 
 /** The sign-in or client ID changed: a new or removed base token ends every outstanding scoped token. */
 export function githubSignInChanged(cause: RevokeCause | null): void {
-  if (cause) void getGithubTokenBroker().revokeAll(cause);
+  if (cause) {
+    void getGithubTokenBroker().revokeAll(cause);
+    permissionCheck?.invalidate();
+  }
   broadcast({ cause: 'readiness' });
 }
 
