@@ -7,6 +7,14 @@
       }
     }
   },
+  "bootstrap_extensions": [
+    {
+      "name": "envoy.bootstrap.internal_listener",
+      "typed_config": {
+        "@type": "type.googleapis.com/envoy.extensions.bootstrap.internal_listener.v3.InternalListener"
+      }
+    }
+  ],
   "dynamic_resources": {
     "cds_config": {
       "path_config_source": {

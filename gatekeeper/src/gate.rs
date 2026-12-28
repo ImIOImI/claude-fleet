@@ -81,7 +81,7 @@ struct Inner {
     deny_cache: HashMap<AskKey, u64>,
     once: Vec<OnceAllow>,
     streams: HashMap<String, Stream>,
-    recent: HashMap<(String, Subject, String, Decision, &'static str), u64>,
+    recent: HashMap<(String, Subject, String, Decision, &'static str, Option<&'static str>), u64>,
 }
 
 pub struct Gate {
@@ -154,9 +154,21 @@ impl Gate {
         decision: Decision,
         source: &'static str,
     ) {
+        self.emit_decision_why(inner, ask_id, key, decision, source, None)
+    }
+
+    fn emit_decision_why(
+        &self,
+        inner: &mut Inner,
+        ask_id: Option<String>,
+        key: &AskKey,
+        decision: Decision,
+        source: &'static str,
+        reason: Option<&'static str>,
+    ) {
         let now = now_ms();
         if ask_id.is_none() {
-            let k = (key.0.clone(), key.1, key.2.clone(), decision, source);
+            let k = (key.0.clone(), key.1, key.2.clone(), decision, source, reason);
             if inner.recent.get(&k).is_some_and(|t| now < t + DECISION_DEDUPE_MS) {
                 return;
             }
@@ -169,8 +181,17 @@ impl Gate {
             destination: key.2.clone(),
             decision,
             source,
+            reason,
             at: now,
         });
+    }
+
+    /// A policy decision with a reason (`require-tls`, `tls-exempt`),
+    /// de-duplicated like other policy decisions.
+    pub fn reasoned_decision(&self, ws: &str, subject: Subject, dest: &str, decision: Decision, reason: &'static str) {
+        let mut inner = self.inner.lock().unwrap();
+        let key: AskKey = (ws.to_string(), subject, dest.to_string());
+        self.emit_decision_why(&mut inner, None, &key, decision, "policy", Some(reason));
     }
 
     /// Replaces state. The caller has validated it and checked the revision.
@@ -466,9 +487,10 @@ mod tests {
                 app_endpoints: vec![],
                 services: vec![],
                 broker_sni: None,
+                link: None,
                 policy: Policy {
-                    workspace: Categories { internet, local: Mode::Ask },
-                    containers: Categories { internet, local: Mode::Ask },
+                    workspace: Categories::new(internet, Mode::Ask),
+                    containers: Categories::new(internet, Mode::Ask),
                     allow,
                 },
             }],

@@ -2,6 +2,153 @@
   "resources": [
     {
       "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "app_01KWLNK_7071",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "host.docker.internal",
+                      "port_value": 7075
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "app_01KWLNK_7071",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.upstream_proxy_protocol",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.proxy_protocol.v3.ProxyProtocolUpstreamTransport",
+          "allow_unspecified_address": true,
+          "config": {
+            "added_tlvs": [
+              {
+                "type": 224,
+                "value": "MDFLV0xOSw=="
+              }
+            ],
+            "version": "V2"
+          },
+          "transport_socket": {
+            "name": "envoy.transport_sockets.tls",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+              "common_tls_context": {
+                "tls_certificates": [
+                  {
+                    "certificate_chain": {
+                      "filename": "/etc/gatekeeper/tls/gateway-client.pem"
+                    },
+                    "private_key": {
+                      "filename": "/etc/gatekeeper/tls/gateway-client-key.pem"
+                    }
+                  }
+                ],
+                "validation_context": {
+                  "match_typed_subject_alt_names": [
+                    {
+                      "matcher": {
+                        "exact": "host.docker.internal"
+                      },
+                      "san_type": "DNS"
+                    }
+                  ],
+                  "trusted_ca": {
+                    "filename": "/etc/gatekeeper/tls/app-ca.pem"
+                  }
+                }
+              },
+              "sni": "host.docker.internal"
+            }
+          }
+        }
+      },
+      "type": "STRICT_DNS"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "app_01KWLNK_7072",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "host.docker.internal",
+                      "port_value": 7072
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "app_01KWLNK_7072",
+      "type": "STRICT_DNS"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "2s",
+      "load_assignment": {
+        "cluster_name": "ctl_ws_01KWLNK",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "127.0.0.1",
+                      "port_value": 9194
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "ctl_ws_01KWLNK",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.upstream_proxy_protocol",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.proxy_protocol.v3.ProxyProtocolUpstreamTransport",
+          "allow_unspecified_address": true,
+          "config": {
+            "added_tlvs": [
+              {
+                "type": 224,
+                "value": "MDFLV0xOSw=="
+              }
+            ],
+            "version": "V2"
+          },
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
       "cluster_type": {
         "name": "envoy.clusters.dynamic_forward_proxy",
         "typed_config": {
@@ -110,6 +257,388 @@
     },
     {
       "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "cluster_type": {
+        "name": "envoy.clusters.dynamic_forward_proxy",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+          "dns_cache_config": {
+            "dns_lookup_family": "V4_ONLY",
+            "dns_refresh_rate": "10s",
+            "host_ttl": "60s",
+            "max_hosts": 256,
+            "name": "dfp_01KWLNK_containers",
+            "typed_dns_resolver_config": {
+              "name": "envoy.network.dns_resolver.cares",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                "dns_resolver_options": {
+                  "no_default_search_domain": true
+                },
+                "resolvers": [
+                  {
+                    "socket_address": {
+                      "address": "127.53.0.5",
+                      "port_value": 5353
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "connect_timeout": "10s",
+      "lb_policy": "CLUSTER_PROVIDED",
+      "name": "dfp_01KWLNK_containers"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "cluster_type": {
+        "name": "envoy.clusters.dynamic_forward_proxy",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
+          "dns_cache_config": {
+            "dns_lookup_family": "V4_ONLY",
+            "dns_refresh_rate": "10s",
+            "host_ttl": "60s",
+            "max_hosts": 256,
+            "name": "dfp_01KWLNK_workspace",
+            "typed_dns_resolver_config": {
+              "name": "envoy.network.dns_resolver.cares",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig",
+                "dns_resolver_options": {
+                  "no_default_search_domain": true
+                },
+                "resolvers": [
+                  {
+                    "socket_address": {
+                      "address": "127.53.0.4",
+                      "port_value": 5353
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "connect_timeout": "10s",
+      "lb_policy": "CLUSTER_PROVIDED",
+      "name": "dfp_01KWLNK_workspace"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "load_assignment": {
+        "cluster_name": "int_proxy_01KWLNK",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "envoy_internal_address": {
+                      "server_listener_name": "lproxy_01KWLNK"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "int_proxy_01KWLNK",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.internal_upstream",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.internal_upstream.v3.InternalUpstreamTransport",
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "load_assignment": {
+        "cluster_name": "int_tls_01KWABC_containers",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "envoy_internal_address": {
+                      "server_listener_name": "tls_01KWABC_containers"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "int_tls_01KWABC_containers",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.internal_upstream",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.internal_upstream.v3.InternalUpstreamTransport",
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "load_assignment": {
+        "cluster_name": "int_tls_01KWABC_workspace",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "envoy_internal_address": {
+                      "server_listener_name": "tls_01KWABC_workspace"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "int_tls_01KWABC_workspace",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.internal_upstream",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.internal_upstream.v3.InternalUpstreamTransport",
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "load_assignment": {
+        "cluster_name": "int_tls_01KWDEF_workspace",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "envoy_internal_address": {
+                      "server_listener_name": "tls_01KWDEF_workspace"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "int_tls_01KWDEF_workspace",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.internal_upstream",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.internal_upstream.v3.InternalUpstreamTransport",
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "load_assignment": {
+        "cluster_name": "int_tls_01KWLNK_containers",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "envoy_internal_address": {
+                      "server_listener_name": "tls_01KWLNK_containers"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "int_tls_01KWLNK_containers",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.internal_upstream",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.internal_upstream.v3.InternalUpstreamTransport",
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "load_assignment": {
+        "cluster_name": "int_tls_01KWLNK_workspace",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "envoy_internal_address": {
+                      "server_listener_name": "tls_01KWLNK_workspace"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "int_tls_01KWLNK_workspace",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.internal_upstream",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.internal_upstream.v3.InternalUpstreamTransport",
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "2s",
+      "load_assignment": {
+        "cluster_name": "rdv_app_01KWLNK",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "127.0.0.1",
+                      "port_value": 9193
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "rdv_app_01KWLNK",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.upstream_proxy_protocol",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.proxy_protocol.v3.ProxyProtocolUpstreamTransport",
+          "allow_unspecified_address": true,
+          "config": {
+            "added_tlvs": [
+              {
+                "type": 224,
+                "value": "MDFLV0xOSw=="
+              }
+            ],
+            "version": "V2"
+          },
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "2s",
+      "load_assignment": {
+        "cluster_name": "rdv_ws_01KWLNK",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "127.0.0.1",
+                      "port_value": 9192
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "rdv_ws_01KWLNK",
+      "transport_socket": {
+        "name": "envoy.transport_sockets.upstream_proxy_protocol",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.transport_sockets.proxy_protocol.v3.ProxyProtocolUpstreamTransport",
+          "allow_unspecified_address": true,
+          "config": {
+            "added_tlvs": [
+              {
+                "type": 224,
+                "value": "MDFLV0xOSw=="
+              }
+            ],
+            "version": "V2"
+          },
+          "transport_socket": {
+            "name": "envoy.transport_sockets.raw_buffer",
+            "typed_config": {
+              "@type": "type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer"
+            }
+          }
+        }
+      },
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
       "connect_timeout": "5s",
       "dns_lookup_family": "V4_ONLY",
       "load_assignment": {
@@ -158,6 +687,32 @@
         ]
       },
       "name": "svc_01KWABC_80",
+      "type": "STATIC"
+    },
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "5s",
+      "dns_lookup_family": "V4_ONLY",
+      "load_assignment": {
+        "cluster_name": "svc_01KWLNK_5432",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "172.29.7.5",
+                      "port_value": 5432
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "svc_01KWLNK_5432",
       "type": "STATIC"
     },
     {

@@ -54,6 +54,7 @@ async fn run() -> Result<(), String> {
         tls_dir: tls_dir.clone(),
         authz: addr("GATEKEEPER_AUTHZ", "127.0.0.1:9191")?,
         admin: addr("GATEKEEPER_ADMIN", "127.0.0.1:9901")?,
+        rendezvous: addr("GATEKEEPER_RENDEZVOUS", "127.0.0.1:9192")?,
     };
     let mut timing = gate::Timing::default();
     if let Some(v) = ms("GATEKEEPER_ASK_HOLD_MS") {

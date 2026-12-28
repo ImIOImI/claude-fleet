@@ -29,6 +29,9 @@ pub enum Event {
         destination: String,
         decision: Decision,
         source: &'static str,
+        /// `require-tls` or `tls-exempt` (v2).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
         at: u64,
     },
     #[serde(rename_all = "camelCase")]

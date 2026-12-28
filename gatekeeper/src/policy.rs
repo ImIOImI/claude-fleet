@@ -8,7 +8,7 @@ use ipnet::IpNet;
 
 use crate::classify::{classify, normalize, Category};
 use crate::pattern::{normalize_host, Pattern};
-use crate::state::{AllowEntry, Mode, State, Subject};
+use crate::state::{AllowEntry, Categories, Mode, State, Subject};
 
 /// Where an address sits from the gateway's point of view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +105,8 @@ pub enum Verdict {
 pub struct Compiled {
     pub state: State,
     entries: Vec<(String, Vec<(Pattern, AllowEntry)>)>,
+    /// `tlsExempt` per workspace: [workspace subject, containers subject].
+    exempt: Vec<(String, [Vec<Pattern>; 2])>,
 }
 
 impl Compiled {
@@ -122,7 +124,37 @@ impl Compiled {
                 (w.id.clone(), list)
             })
             .collect();
-        Arc::new(Compiled { state, entries })
+        let parse = |c: &Categories| c.tls_exempt.iter().filter_map(|p| Pattern::parse(p).ok()).collect();
+        let exempt = state
+            .workspaces
+            .iter()
+            .map(|w| (w.id.clone(), [parse(&w.policy.workspace), parse(&w.policy.containers)]))
+            .collect();
+        Arc::new(Compiled { state, entries, exempt })
+    }
+
+    /// The subject's `tlsExempt` covers this destination, matched like an
+    /// allow entry: a name pattern covers public addresses only, an address
+    /// pattern the addresses it covers.
+    pub fn tls_exempt(
+        &self,
+        env: &NetEnv,
+        ws: &str,
+        subject: Subject,
+        host: &str,
+        port: u16,
+        addrs: &[IpAddr],
+    ) -> bool {
+        let Some((_, lists)) = self.exempt.iter().find(|(id, _)| id == ws) else { return false };
+        let list = &lists[match subject {
+            Subject::Workspace => 0,
+            Subject::Containers => 1,
+        }];
+        let (category, usable) = effective(env, addrs);
+        list.iter().any(|p| {
+            (category == Category::Internet && !p.is_address() && p.matches_host(host, port))
+                || usable.iter().any(|a| p.matches_addr(*a, port))
+        })
     }
 
     fn entries(&self, ws: &str) -> &[(Pattern, AllowEntry)] {
@@ -248,6 +280,7 @@ mod tests {
                 app_endpoints: vec![],
                 services: vec![],
                 broker_sni: None,
+                link: None,
                 policy: Policy { workspace: ws, containers: ct, allow },
             }],
         })
@@ -261,9 +294,9 @@ mod tests {
         s.iter().map(|a| a.parse().unwrap()).collect()
     }
 
-    const ALLOW_DENY: Categories = Categories { internet: Mode::Allow, local: Mode::Deny };
-    const ASK_DENY: Categories = Categories { internet: Mode::Ask, local: Mode::Deny };
-    const DENY_ASK: Categories = Categories { internet: Mode::Deny, local: Mode::Ask };
+    const ALLOW_DENY: Categories = Categories::new(Mode::Allow, Mode::Deny);
+    const ASK_DENY: Categories = Categories::new(Mode::Ask, Mode::Deny);
+    const DENY_ASK: Categories = Categories::new(Mode::Deny, Mode::Ask);
 
     fn env() -> NetEnv {
         NetEnv {
@@ -381,6 +414,20 @@ mod tests {
         let c2 = state(vec![entry("10.0.20.10", Some(Subject::Containers), None)], ASK_DENY, ASK_DENY);
         assert!(c2.address_grant("w1", Subject::Containers, "10.0.20.10".parse().unwrap(), 0));
         assert!(!c2.address_grant("w1", Subject::Workspace, "10.0.20.10".parse().unwrap(), 0), "another subject");
+    }
+
+    #[test]
+    fn tls_exemptions() {
+        let mut ws = ASK_DENY;
+        ws.tls_exempt = vec!["10.0.20.0/24:80".into(), "*.corp.example".into()];
+        let c = state(vec![], ws, ASK_DENY);
+        let e = |s, h: &str, port, a: &[&str]| c.tls_exempt(&env(), "w1", s, h, port, &ips(a));
+        assert!(e(Subject::Workspace, "ollama", 80, &["10.0.20.10"]), "address pattern covers a name");
+        assert!(!e(Subject::Workspace, "ollama", 81, &["10.0.20.10"]), "port");
+        assert!(e(Subject::Workspace, "a.corp.example", 80, &["93.184.216.34"]));
+        assert!(!e(Subject::Workspace, "a.corp.example", 80, &["10.9.9.9"]), "a name covers public addresses only");
+        assert!(!e(Subject::Containers, "a.corp.example", 80, &["93.184.216.34"]), "other subject");
+        assert!(!c.tls_exempt(&env(), "nope", Subject::Workspace, "a.corp.example", 80, &ips(&["93.184.216.34"])));
     }
 
     #[test]

@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
+use crate::events::Decision;
 use crate::gate::{destination, Gate, Outcome};
 use crate::resolver::Resolver;
-use crate::state::Subject;
+use crate::state::{Subject, TlsMode};
 
 pub mod pb {
     pub mod envoy {
@@ -111,24 +112,28 @@ fn deny(msg: String) -> CheckResponse {
     }
 }
 
-fn allow(sid: String, expires_at: Option<u64>, now: u64) -> CheckResponse {
-    let headers = expires_at
-        .map(|t| {
-            vec![core::HeaderValueOption {
-                header: Some(core::HeaderValue {
-                    key: "grpc-timeout".into(),
-                    value: grpc_timeout(t.saturating_sub(now)),
-                    raw_value: vec![],
-                }),
-                append: Some(false),
-            }]
-        })
-        .unwrap_or_default();
+fn header(key: &str, value: String) -> core::HeaderValueOption {
+    core::HeaderValueOption {
+        header: Some(core::HeaderValue { key: key.into(), value, raw_value: vec![] }),
+        append: Some(false),
+    }
+}
+
+/// Request headers the proxy route config reads (`xds::TLS_CHECK` etc.).
+pub const TLS_CHECK: &str = "x-fleet-tls-check";
+pub const DEST_HOST: &str = "x-fleet-host";
+pub const DEST_PORT: &str = "x-fleet-port";
+pub const PEER: &str = "x-fleet-peer";
+
+fn allow(sid: String, expires_at: Option<u64>, now: u64, extra: Vec<core::HeaderValueOption>) -> CheckResponse {
+    let mut headers: Vec<core::HeaderValueOption> =
+        expires_at.map(|t| header("grpc-timeout", grpc_timeout(t.saturating_sub(now)))).into_iter().collect();
+    headers.extend(extra);
     let mut fields = BTreeMap::new();
     fields.insert("sid".to_string(), prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(sid)) });
     CheckResponse {
         status: Some(pb::google::rpc::Status { code: 0, message: String::new(), details: vec![] }),
-        http_response: Some(HttpResponse::OkResponse(OkHttpResponse { headers, headers_to_remove: vec![] })),
+        http_response: Some(HttpResponse::OkResponse(OkHttpResponse { headers, headers_to_remove: vec![PEER.into()] })),
         dynamic_metadata: Some(prost_types::Struct { fields }),
     }
 }
@@ -153,10 +158,21 @@ impl Authz {
         };
         let c = self.gate.compiled();
         let Some(w) = c.state.workspace(ws) else { return deny("claude-fleet: unknown workspace".into()) };
-        let expected = w.listener(subject);
-        if let Some(got) = arrived_on(req) {
-            if Some(crate::classify::normalize(got)) != expected.map(crate::classify::normalize) {
-                return deny("claude-fleet: unknown listener".into());
+        let via_link = ext.get("via").is_some_and(|v| v == "link");
+        if via_link || (subject == Subject::Workspace && w.link.is_some()) {
+            // The link listener's RBAC pinned the SAN; this pins it to the workspace.
+            let ok = via_link
+                && subject == Subject::Workspace
+                && w.link.as_ref().is_some_and(|l| http.headers.get(PEER) == Some(&l.san));
+            if !ok {
+                return deny("claude-fleet: link identity mismatch".into());
+            }
+        } else {
+            let expected = w.listener(subject);
+            if let Some(got) = arrived_on(req) {
+                if Some(crate::classify::normalize(got)) != expected.map(crate::classify::normalize) {
+                    return deny("claude-fleet: unknown listener".into());
+                }
             }
         }
         let connect = http.method.eq_ignore_ascii_case("CONNECT");
@@ -180,8 +196,29 @@ impl Authz {
         }
         let (addrs, _) = self.resolver.lookup(&host).await;
         let Ok(addrs) = addrs else { return deny(format!("claude-fleet: {host} didn't resolve")) };
+        let require = w.policy.categories(subject).tls == TlsMode::Require;
+        let exempt = require && c.tls_exempt(&self.gate.env(), ws, subject, &host, port, &addrs);
+        if require && !exempt && !connect {
+            self.gate.reasoned_decision(ws, subject, &dest, Decision::Deny, "require-tls");
+            let who = match subject {
+                Subject::Workspace => "this workspace requires",
+                Subject::Containers => "containers launched by this workspace require",
+            };
+            return deny(format!("claude-fleet: {who} TLS; use https:// for {h}"));
+        }
         match self.gate.check(ws, subject, &host, port, &addrs).await {
-            Outcome::Allow { sid, expires_at } => allow(sid, expires_at, crate::events::now_ms()),
+            Outcome::Allow { sid, expires_at } => {
+                let mut extra = Vec::new();
+                if exempt {
+                    self.gate.reasoned_decision(ws, subject, &dest, Decision::Allow, "tls-exempt");
+                } else if require {
+                    // Re-routes the tunnel through tls_<id>_<subject> (tls_inspector).
+                    extra.push(header(TLS_CHECK, "1".into()));
+                    extra.push(header(DEST_HOST, h.clone()));
+                    extra.push(header(DEST_PORT, port.to_string()));
+                }
+                allow(sid, expires_at, crate::events::now_ms(), extra)
+            }
             Outcome::NotAllowed => deny(format!("claude-fleet: {dest} isn't allowed for this workspace")),
             Outcome::UserDenied => deny(format!("claude-fleet: you denied access to {dest}")),
             Outcome::Timeout => {

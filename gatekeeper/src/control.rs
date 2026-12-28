@@ -311,6 +311,7 @@ mod tests {
                 tls_dir: "/nonexistent".into(),
                 authz: "127.0.0.1:9191".parse().unwrap(),
                 admin: "127.0.0.1:9901".parse().unwrap(),
+                rendezvous: "127.0.0.1:9192".parse().unwrap(),
             })),
             envoy: Arc::new(EnvoyStatus::default()),
             probe: Probe { interfaces: false },

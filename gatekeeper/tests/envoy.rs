@@ -22,10 +22,19 @@ fn envoy_bin() -> Option<PathBuf> {
 }
 
 fn primary_ip() -> Option<IpAddr> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    let routed = || {
+        let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect("192.0.2.1:9").ok()?;
+        let ip = s.local_addr().ok()?.ip();
+        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    };
+    // No default route (e.g. a workspace behind the gateway): any interface address.
+    routed().or_else(|| {
+        nix::ifaddrs::getifaddrs()
+            .ok()?
+            .filter_map(|a| a.address?.as_sockaddr_in().map(|s| IpAddr::V4(s.ip())))
+            .find(|ip| !ip.is_loopback())
+    })
 }
 
 fn free_port() -> u16 {
