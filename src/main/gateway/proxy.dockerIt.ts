@@ -190,8 +190,14 @@ describe.skipIf(!RUN)('Docker proxy behind the gateway (real Docker)', () => {
       expect(r.out).not.toContain('workspace');
     }
     expect((await exec(app, ['wget', '-Y', 'off', '-T', '3', '-q', '-O-', 'http://1.1.1.1/'])).code).not.toBe(0);
-    // busybox nslookup exits 1 on internal networks even when the name resolves.
-    expect((await exec(app, ['ping', '-c', '1', '-W', '2', 'cf-gateway'])).code).toBe(0);
+    // TCP, not ping: the proxy drops NET_RAW from launched containers.
+    await exec(gw, ['socat', 'TCP-LISTEN:3128,fork,reuseaddr', 'SYSTEM:echo gateway'], true);
+    let out = '';
+    for (let i = 0; i < 10 && !out.includes('gateway'); i++) {
+      out = (await exec(app, ['sh', '-c', 'nc -w 2 cf-gateway 3128 </dev/null'])).out;
+      if (!out.includes('gateway')) await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(out).toContain('gateway');
   }, 60_000);
 
   it('the workspace reaches the service by name through the gateway alias', async () => {
