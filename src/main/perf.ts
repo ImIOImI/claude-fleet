@@ -377,7 +377,7 @@ export function initPerf(store: PerfStore, effective: EffectivePerfConfig, hooks
     Object.assign(lastWindow, w);
     if (w.max > STALL_THRESHOLD_MS) {
       const nowMs = Date.now();
-      const sv = sentinelWindowFor(nowMs);
+      const sv = sentinelWindowFor(nowMs, w.max);
       rt?.store.enqueue({
         ts: nowMs,
         kind: 'stall',

@@ -476,6 +476,8 @@ describe('stall rows: cpu + sentinel enrichment', () => {
     const rows = db.prepare(`SELECT meta FROM perf_events WHERE kind='stall' ORDER BY id`).all() as Array<{ meta: string }>;
     const metas = rows.map((r) => JSON.parse(r.meta));
     expect(metas.some((m) => m.sentinel?.aligned === true)).toBe(true); // while armed
+    // worker 200 ms vs main 120 ms → coverage capped at 1
+    expect(metas.some((m) => m.sentinel?.aligned === true && m.sentinel?.coverage === 1)).toBe(true);
     expect(metas.some((m) => m.sentinel === undefined)).toBe(true);     // after disarm
   });
 

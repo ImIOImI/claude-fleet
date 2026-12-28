@@ -32,7 +32,7 @@ export interface SentinelStatus {
 }
 
 export type SentinelWindowVerdict =
-  | { workerMaxMs: number; aligned: boolean; ageMs: number }
+  | { workerMaxMs: number; aligned: boolean; ageMs: number; coverage?: number }
   | { stale: true; ageMs: number }
   | { dead: true };
 
@@ -138,12 +138,16 @@ export function sentinelStatus(): SentinelStatus {
   };
 }
 
-/** Verdict for a stall observed at nowMs; null when not armed. A window
+/** Verdict for a stall observed at nowMs; null when not armed. With the
+ *  main window's max, `coverage` = worker max / main max (capped at 1, 2
+ *  decimals): `aligned` only says the worker crossed the stall threshold, so a
+ *  3 s main block beside a 70 ms worker hiccup is aligned at coverage 0.02 —
+ *  main-thread work stretched by a loaded host, not starvation alone. A window
  *  older than 2 sample intervals (or never received) reports stale — an
  *  armed-but-silent worker is itself starvation evidence. A dead worker
  *  (error/exit) reports { dead: true } so callers can distinguish starvation
  *  evidence from a crashed worker. */
-export function sentinelWindowFor(nowMs: number): SentinelWindowVerdict | null {
+export function sentinelWindowFor(nowMs: number, mainMaxMs?: number): SentinelWindowVerdict | null {
   const s = state;
   if (!s) return null;
   if (s.dead) return { dead: true };
@@ -151,5 +155,7 @@ export function sentinelWindowFor(nowMs: number): SentinelWindowVerdict | null {
   if (!w) return { stale: true, ageMs: nowMs - s.startedAt };
   const ageMs = nowMs - w.at;
   if (ageMs > 2 * s.sampleIntervalMs) return { stale: true, ageMs };
-  return { workerMaxMs: w.max, aligned: w.max > SENTINEL_STALL_THRESHOLD_MS, ageMs };
+  const verdict = { workerMaxMs: w.max, aligned: w.max > SENTINEL_STALL_THRESHOLD_MS, ageMs };
+  if (mainMaxMs === undefined || !(mainMaxMs > 0)) return verdict;
+  return { ...verdict, coverage: Math.round(Math.min(1, w.max / mainMaxMs) * 100) / 100 };
 }
