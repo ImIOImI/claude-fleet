@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
+use crate::events::Decision;
 use crate::gate::{destination, Gate, Outcome};
 use crate::resolver::Resolver;
-use crate::state::Subject;
+use crate::state::{Subject, TlsMode};
 
 pub mod pb {
     pub mod envoy {
@@ -111,24 +112,28 @@ fn deny(msg: String) -> CheckResponse {
     }
 }
 
-fn allow(sid: String, expires_at: Option<u64>, now: u64) -> CheckResponse {
-    let headers = expires_at
-        .map(|t| {
-            vec![core::HeaderValueOption {
-                header: Some(core::HeaderValue {
-                    key: "grpc-timeout".into(),
-                    value: grpc_timeout(t.saturating_sub(now)),
-                    raw_value: vec![],
-                }),
-                append: Some(false),
-            }]
-        })
-        .unwrap_or_default();
+fn header(key: &str, value: String) -> core::HeaderValueOption {
+    core::HeaderValueOption {
+        header: Some(core::HeaderValue { key: key.into(), value, raw_value: vec![] }),
+        append: Some(false),
+    }
+}
+
+/// Request headers only gatekeeper sets; `xds::header_guard` strips them from clients.
+pub const TLS_CHECK: &str = "x-fleet-tls-check";
+pub const DEST_HOST: &str = "x-fleet-host";
+pub const DEST_PORT: &str = "x-fleet-port";
+pub const PEER: &str = "x-fleet-peer";
+
+fn allow(sid: String, expires_at: Option<u64>, now: u64, extra: Vec<core::HeaderValueOption>) -> CheckResponse {
+    let mut headers: Vec<core::HeaderValueOption> =
+        expires_at.map(|t| header("grpc-timeout", grpc_timeout(t.saturating_sub(now)))).into_iter().collect();
+    headers.extend(extra);
     let mut fields = BTreeMap::new();
     fields.insert("sid".to_string(), prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(sid)) });
     CheckResponse {
         status: Some(pb::google::rpc::Status { code: 0, message: String::new(), details: vec![] }),
-        http_response: Some(HttpResponse::OkResponse(OkHttpResponse { headers, headers_to_remove: vec![] })),
+        http_response: Some(HttpResponse::OkResponse(OkHttpResponse { headers, headers_to_remove: vec![PEER.into()] })),
         dynamic_metadata: Some(prost_types::Struct { fields }),
     }
 }
@@ -153,10 +158,21 @@ impl Authz {
         };
         let c = self.gate.compiled();
         let Some(w) = c.state.workspace(ws) else { return deny("claude-fleet: unknown workspace".into()) };
-        let expected = w.listener(subject);
-        if let Some(got) = arrived_on(req) {
-            if Some(crate::classify::normalize(got)) != expected.map(crate::classify::normalize) {
-                return deny("claude-fleet: unknown listener".into());
+        let via_link = ext.get("via").is_some_and(|v| v == "link");
+        if via_link || (subject == Subject::Workspace && w.link.is_some()) {
+            // The link listener's RBAC pinned the SAN; this pins it to the workspace.
+            let ok = via_link
+                && subject == Subject::Workspace
+                && w.link.as_ref().is_some_and(|l| http.headers.get(PEER) == Some(&l.san));
+            if !ok {
+                return deny("claude-fleet: link identity mismatch".into());
+            }
+        } else {
+            let expected = w.listener(subject);
+            if let Some(got) = arrived_on(req) {
+                if Some(crate::classify::normalize(got)) != expected.map(crate::classify::normalize) {
+                    return deny("claude-fleet: unknown listener".into());
+                }
             }
         }
         let connect = http.method.eq_ignore_ascii_case("CONNECT");
@@ -180,8 +196,29 @@ impl Authz {
         }
         let (addrs, _) = self.resolver.lookup(&host).await;
         let Ok(addrs) = addrs else { return deny(format!("claude-fleet: {host} didn't resolve")) };
+        let require = w.policy.categories(subject).tls == TlsMode::Require;
+        let exempt = require && c.tls_exempt(&self.gate.env(), ws, subject, &host, port, &addrs);
+        if require && !exempt && !connect {
+            self.gate.reasoned_decision(ws, subject, &dest, Decision::Deny, "require-tls");
+            let who = match subject {
+                Subject::Workspace => "this workspace requires",
+                Subject::Containers => "containers launched by this workspace require",
+            };
+            return deny(format!("claude-fleet: {who} TLS; use https:// for {h}"));
+        }
         match self.gate.check(ws, subject, &host, port, &addrs).await {
-            Outcome::Allow { sid, expires_at } => allow(sid, expires_at, crate::events::now_ms()),
+            Outcome::Allow { sid, expires_at } => {
+                let mut extra = Vec::new();
+                if exempt {
+                    self.gate.reasoned_decision(ws, subject, &dest, Decision::Allow, "tls-exempt");
+                } else if require {
+                    // Re-routes the tunnel through tls_<id>_<subject> (tls_inspector).
+                    extra.push(header(TLS_CHECK, "1".into()));
+                    extra.push(header(DEST_HOST, h.clone()));
+                    extra.push(header(DEST_PORT, port.to_string()));
+                }
+                allow(sid, expires_at, crate::events::now_ms(), extra)
+            }
             Outcome::NotAllowed => deny(format!("claude-fleet: {dest} isn't allowed for this workspace")),
             Outcome::UserDenied => deny(format!("claude-fleet: you denied access to {dest}")),
             Outcome::Timeout => {
@@ -260,6 +297,108 @@ mod tests {
                 route_metadata_context: None,
             }),
         }
+    }
+
+    fn with(mut r: CheckRequest, ext: &[(&str, &str)], headers: &[(&str, &str)]) -> CheckRequest {
+        let a = r.attributes.as_mut().unwrap();
+        for (k, v) in ext {
+            a.context_extensions.insert(k.to_string(), v.to_string());
+        }
+        let http = a.request.as_mut().unwrap().http.as_mut().unwrap();
+        for (k, v) in headers {
+            http.headers.insert(k.to_string(), v.to_string());
+        }
+        r
+    }
+
+    fn ok_headers(r: &CheckResponse) -> Vec<(String, String)> {
+        match r.http_response.as_ref() {
+            Some(HttpResponse::OkResponse(ok)) => {
+                ok.headers.iter().filter_map(|h| h.header.as_ref().map(|h| (h.key.clone(), h.value.clone()))).collect()
+            }
+            _ => panic!("not allowed: {:?}", body(r)),
+        }
+    }
+
+    #[tokio::test]
+    async fn link_identity_and_require_tls() {
+        let gate = Gate::new(Timing::default());
+        gate.set_env(NetEnv::default());
+        // 01KWLNK: linked, workspace subject on require with one exemption.
+        gate.apply(crate::xds::tests::sample());
+        let resolver = Arc::new(Resolver::fixed(parse_hosts(
+            "93.184.216.34 example.com
+10.0.20.10 ollama",
+        )));
+        let a = Authz { gate: gate.clone(), resolver };
+        let mut ev = gate.subscribe();
+        let link = [("via", "link")];
+        let peer = [(PEER, "spiffe://fleet/ws/01kwlnk")];
+        let r = |m: &str, h: &str| req("01KWLNK", "workspace", "0.0.0.0", m, h);
+
+        // Identity: the peer header must name this workspace, and only via the link.
+        let d = a.decide(&with(r("CONNECT", "example.com:443"), &link, &[(PEER, "spiffe://fleet/ws/01kwabc")])).await;
+        assert_eq!(body(&d).unwrap(), "claude-fleet: link identity mismatch\n");
+        let d = a.decide(&with(r("CONNECT", "example.com:443"), &link, &[])).await;
+        assert_eq!(body(&d).unwrap(), "claude-fleet: link identity mismatch\n", "no peer header");
+        let d = a.decide(&with(r("CONNECT", "example.com:443"), &[], &peer)).await;
+        assert_eq!(body(&d).unwrap(), "claude-fleet: link identity mismatch\n", "not via the link");
+        let d = a.decide(&with(req("01KWABC", "workspace", "172.29.3.2", "GET", "example.com"), &link, &peer)).await;
+        assert_eq!(body(&d).unwrap(), "claude-fleet: link identity mismatch\n", "an unlinked workspace");
+
+        // Require TLS: plain refused, a tunnel marked for the check, an exemption passes plain.
+        let d = a.decide(&with(r("GET", "example.com"), &link, &peer)).await;
+        assert_eq!(body(&d).unwrap(), "claude-fleet: this workspace requires TLS; use https:// for example.com\n");
+        let d = a.decide(&with(r("CONNECT", "Example.com:443"), &link, &peer)).await;
+        let h = ok_headers(&d);
+        assert!(h.contains(&(TLS_CHECK.into(), "1".into())));
+        assert!(h.contains(&(DEST_HOST.into(), "example.com".into())));
+        assert!(h.contains(&(DEST_PORT.into(), "443".into())));
+        let Some(HttpResponse::OkResponse(ok)) = &d.http_response else { panic!() };
+        assert_eq!(ok.headers_to_remove, vec![PEER.to_string()]);
+
+        // 10.0.20.10:11434 is exempt but local, so policy (local: deny) still refuses it.
+        let d = a.decide(&with(r("GET", "ollama:11434"), &link, &peer)).await;
+        assert_eq!(body(&d).unwrap(), "claude-fleet: ollama:11434 isn't allowed for this workspace\n");
+
+        let mut reasons = Vec::new();
+        while let Ok(e) = ev.try_recv() {
+            let v = serde_json::to_value(e).unwrap();
+            if let Some(r) = v["reason"].as_str() {
+                reasons.push((r.to_string(), v["decision"].as_str().unwrap().to_string()));
+            }
+        }
+        assert_eq!(reasons, vec![("require-tls".to_string(), "deny".to_string())]);
+        drop(ev);
+
+        // Allow-plain on the containers subject of the same workspace: no check header.
+        let d = a.decide(&req("01KWLNK", "containers", "172.29.7.2", "CONNECT", "example.com:443")).await;
+        assert!(body(&d).unwrap().starts_with("claude-fleet: no answer"), "containers: internet ask");
+    }
+
+    #[tokio::test]
+    async fn exempt_destinations_pass_plain() {
+        let gate = Gate::new(Timing::default());
+        gate.set_env(NetEnv::default());
+        let mut s = crate::xds::tests::sample();
+        let w = &mut s.workspaces[0];
+        w.policy.workspace.tls = TlsMode::Require;
+        w.policy.workspace.tls_exempt = vec!["*.example.com:80".into()];
+        gate.apply(s);
+        let resolver = Arc::new(Resolver::fixed(parse_hosts("93.184.216.34 a.example.com b.example.org")));
+        let a = Authz { gate: gate.clone(), resolver };
+        let mut ev = gate.subscribe();
+        let d = a.decide(&req("01KWABC", "workspace", "172.29.3.2", "GET", "a.example.com")).await;
+        assert!(ok_headers(&d).is_empty(), "exempt: no tls check");
+        let e = std::iter::from_fn(|| ev.try_recv().ok())
+            .map(|e| serde_json::to_value(e).unwrap())
+            .find(|e| e["reason"].is_string())
+            .unwrap();
+        assert_eq!((e["reason"].as_str(), e["decision"].as_str()), (Some("tls-exempt"), Some("allow")));
+        let d = a.decide(&req("01KWABC", "workspace", "172.29.3.2", "GET", "b.example.org")).await;
+        assert!(body(&d).unwrap().contains("requires TLS"));
+        let d = a.decide(&req("01KWABC", "workspace", "172.29.3.2", "CONNECT", "a.example.com:80")).await;
+        assert!(!ok_headers(&d).iter().any(|(k, _)| k == TLS_CHECK), "an exempt tunnel isn't inspected");
     }
 
     fn body(r: &CheckResponse) -> Option<String> {

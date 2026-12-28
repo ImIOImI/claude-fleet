@@ -1,0 +1,149 @@
+{
+  "resources": [
+    {
+      "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+      "name": "link_route_01KWLNK",
+      "virtual_hosts": [
+        {
+          "domains": [
+            "proxy.fleet.internal:3128"
+          ],
+          "name": "proxy",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "int_proxy_01KWLNK",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "domains": [
+            "broker.fleet.internal:7070"
+          ],
+          "name": "broker",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "rdv_ws_01KWLNK",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "domains": [
+            "control.fleet.internal:7069"
+          ],
+          "name": "control",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "ctl_ws_01KWLNK",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "domains": [
+            "mcp.fleet.internal:7071"
+          ],
+          "name": "app_7071",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "app_01KWLNK_7071",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "domains": [
+            "docker.fleet.internal:7072"
+          ],
+          "name": "app_7072",
+          "routes": [
+            {
+              "match": {
+                "connect_matcher": {}
+              },
+              "route": {
+                "cluster": "app_01KWLNK_7072",
+                "timeout": "0s",
+                "upgrade_configs": [
+                  {
+                    "connect_config": {},
+                    "upgrade_type": "CONNECT"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "domains": [
+            "*"
+          ],
+          "name": "unknown",
+          "routes": [
+            {
+              "direct_response": {
+                "status": 404
+              },
+              "match": {
+                "connect_matcher": {}
+              }
+            },
+            {
+              "direct_response": {
+                "status": 404
+              },
+              "match": {
+                "prefix": "/"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

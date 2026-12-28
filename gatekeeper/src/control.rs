@@ -19,12 +19,13 @@ use tokio::sync::{mpsc, Mutex};
 use crate::gate::Gate;
 use crate::netenv::{self, Probe};
 use crate::resolver::Resolver;
-use crate::state::State;
+use crate::state::{State, Subject, TlsMode};
 use crate::supervisor::EnvoyStatus;
 use crate::xds::Writer;
 
 pub struct App {
     pub gate: Arc<Gate>,
+    pub rendezvous: Arc<crate::rendezvous::Rendezvous>,
     pub resolver: Arc<Resolver>,
     pub writer: Mutex<Writer>,
     pub dns: crate::dns::Pool,
@@ -35,6 +36,8 @@ pub struct App {
 type Body = BoxBody<Bytes, Infallible>;
 
 const MAX_STATE_BYTES: usize = 8 << 20;
+/// CONTRACT.md version this gatekeeper serves (v2: link, Require TLS).
+pub const CONTRACT: u32 = 2;
 const KEEPALIVE: Duration = Duration::from_secs(15);
 
 fn reply(code: StatusCode, v: serde_json::Value) -> Response<Body> {
@@ -62,6 +65,8 @@ impl App {
             },
             "stateRevision": self.gate.revision(),
             "streams": self.gate.live_streams(),
+            "contract": CONTRACT,
+            "rendezvous": self.rendezvous.health(),
         })
     }
 
@@ -74,8 +79,14 @@ impl App {
             return Err((StatusCode::CONFLICT, format!("revision {} is older than {current}", state.revision)));
         }
         let env = netenv::build(&self.probe, &state, &self.resolver).await;
+        let tls_drains = tls_drains(&self.gate.compiled().state, &state);
         self.gate.set_env(env);
         self.gate.apply(state.clone());
+        self.rendezvous.sync(&state);
+        for (ws, s) in &tls_drains {
+            tracing::info!("draining {ws}/{}: Require TLS now covers more of its traffic", s.as_str());
+            w.bump(ws, *s);
+        }
         w.resolvers = self.dns.sync(&state).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         w.sync(&state, true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("writing xds: {e}")))?;
         drop(w);
@@ -191,6 +202,26 @@ impl App {
     }
 }
 
+/// Subjects whose open connections Require TLS no longer covers: switched
+/// to `require`, or an exemption removed while on `require`.
+fn tls_drains(old: &State, new: &State) -> Vec<(String, Subject)> {
+    let mut out = Vec::new();
+    for w in &new.workspaces {
+        let Some(o) = old.workspace(&w.id) else { continue };
+        for s in [Subject::Workspace, Subject::Containers] {
+            let (a, b) = (o.policy.categories(s), w.policy.categories(s));
+            if b.tls != TlsMode::Require {
+                continue;
+            }
+            let removed = a.tls_exempt.iter().any(|p| !b.tls_exempt.contains(p));
+            if a.tls != TlsMode::Require || removed {
+                out.push((w.id.clone(), s));
+            }
+        }
+    }
+    out
+}
+
 async fn serve_conn<S>(app: Arc<App>, io: S)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -303,6 +334,7 @@ mod tests {
         let resolver = Arc::new(Resolver::fixed(Default::default()));
         let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         Arc::new(App {
+            rendezvous: crate::rendezvous::Rendezvous::new(Default::default()),
             dns: crate::dns::Pool::new(([127, 53, 1, 1], port).into(), gate.clone(), resolver.clone()).unwrap(),
             gate,
             resolver,
@@ -311,6 +343,7 @@ mod tests {
                 tls_dir: "/nonexistent".into(),
                 authz: "127.0.0.1:9191".parse().unwrap(),
                 admin: "127.0.0.1:9901".parse().unwrap(),
+                rendezvous: "127.0.0.1:9192".parse().unwrap(),
             })),
             envoy: Arc::new(EnvoyStatus::default()),
             probe: Probe { interfaces: false },
@@ -396,10 +429,57 @@ mod tests {
             json!({ "services": [{ "port": 3000, "target": "10.9.1.5:3000", "names": ["app.local"] }] }),
             json!({ "services": [{ "port": 3000, "target": "10.9.1.5:3000", "names": [""] }] }),
             json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7071", "names": ["mcp"] }] }),
+            json!({ "link": { "san": "spiffe://fleet/ws/W1", "port": 7443 } }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w2", "port": 7443 } }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w1", "port": 3128 } }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w1", "port": 7443 }, "services": [{ "port": 7443, "target": "10.9.1.5:80" }] }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w1", "port": 7443 }, "brokerSni": { "target": "10.9.0.3:7070" } }),
+            json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7075", "tls": true }] }),
+            json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7075", "proxyTlv": true }] }),
+            json!({ "policy": { "workspace": { "internet": "allow", "local": "deny", "tlsExempt": ["a b"] } } }),
+            json!({ "policy": { "containers": { "internet": "allow", "local": "deny", "tlsExempt": ["x.com", "X.com"] } } }),
+            json!({ "policy": { "containers": { "internet": "allow", "local": "deny", "tlsExempt": (0..51).map(|i| format!("h{i}.com")).collect::<Vec<_>>() } } }),
         ];
         for b in bad {
             assert_eq!(a.put_state(st(6, b.clone())).await.unwrap_err().0, StatusCode::BAD_REQUEST, "{b}");
         }
         assert_eq!(a.gate.revision(), 5);
+        // An unknown tls mode doesn't parse.
+        let bad = json!({ "revision": 6, "workspaces": [{ "id": "W1", "listeners": { "workspace": { "address": "10.9.0.2" } }, "proxyPort": 3128,
+            "policy": { "workspace": { "internet": "allow", "local": "deny", "tls": "maybe" } } }] });
+        assert!(serde_json::from_value::<State>(bad).is_err());
+        let ok = st(
+            6,
+            json!({
+                "link": { "san": "spiffe://fleet/ws/w1", "port": 7443 },
+                "appEndpoints": [{ "port": 7071, "target": "host.docker.internal:7075", "tls": true, "proxyTlv": true }],
+                "policy": { "workspace": { "internet": "allow", "local": "deny", "tls": "require", "tlsExempt": ["10.0.20.10:11434"] } }
+            }),
+        );
+        assert_eq!(a.put_state(ok).await.unwrap(), 6);
+        assert_eq!(a.health()["contract"], 2);
+        assert_eq!(a.health()["rendezvous"]["W1"]["idle"], 0);
+    }
+
+    #[test]
+    fn tls_changes_that_drain() {
+        let mk = |tls: &str, exempt: Vec<&str>| -> State {
+            serde_json::from_value(json!({ "revision": 1, "workspaces": [{ "id": "W1", "listeners": { "workspace": { "address": "10.9.0.2" } }, "proxyPort": 3128,
+                "policy": { "containers": { "internet": "ask", "local": "deny", "tls": tls, "tlsExempt": exempt } } }] }))
+            .unwrap()
+        };
+        let c = vec![("W1".to_string(), Subject::Containers)];
+        assert_eq!(tls_drains(&mk("allow-plain", vec![]), &mk("require", vec![])), c, "switch to require");
+        assert!(tls_drains(&mk("require", vec![]), &mk("allow-plain", vec![])).is_empty(), "switch to allow-plain");
+        assert!(tls_drains(&mk("require", vec!["a.com"]), &mk("require", vec!["a.com", "b.com"])).is_empty(), "added");
+        assert_eq!(tls_drains(&mk("require", vec!["a.com", "b.com"]), &mk("require", vec!["b.com"])), c, "removed");
+        assert!(
+            tls_drains(&mk("allow-plain", vec!["a.com"]), &mk("allow-plain", vec![])).is_empty(),
+            "removed, not on require"
+        );
+        assert!(
+            tls_drains(&State::default(), &mk("require", vec![])).is_empty(),
+            "a new workspace has nothing to drain"
+        );
     }
 }

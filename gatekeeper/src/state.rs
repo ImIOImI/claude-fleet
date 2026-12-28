@@ -40,6 +40,15 @@ pub struct Workspace {
     pub broker_sni: Option<BrokerSni>,
     #[serde(default)]
     pub policy: Policy,
+    /// v2: the workspace reaches the gateway over its mTLS link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Link {
+    pub san: String,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -62,6 +71,13 @@ pub struct Forward {
     /// `ws-<id>`; proxy requests for `<name>:<port>` route to `target`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    /// App endpoints of a linked workspace: the upstream is mTLS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls: bool,
+    /// App endpoints of a linked workspace: a PROXY v2 header carries the
+    /// workspace id (TLV 0xE0) before anything else.
+    #[serde(default, rename = "proxyTlv", skip_serializing_if = "std::ops::Not::not")]
+    pub proxy_tlv: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -106,11 +122,34 @@ pub enum Mode {
     Deny,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    #[default]
+    AllowPlain,
+    Require,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Categories {
     pub internet: Mode,
     pub local: Mode,
+    #[serde(default)]
+    pub tls: TlsMode,
+    /// Patterns exempt from `tls: require` (allow-list grammar).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_exempt: Vec<String>,
 }
+
+impl Categories {
+    pub const fn new(internet: Mode, local: Mode) -> Categories {
+        Categories { internet, local, tls: TlsMode::AllowPlain, tls_exempt: Vec::new() }
+    }
+}
+
+/// Most exemptions one subject may list.
+pub const MAX_TLS_EXEMPT: usize = 50;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Policy {
@@ -131,16 +170,16 @@ impl Default for Policy {
 impl Policy {
     // D251 defaults.
     fn workspace_default() -> Categories {
-        Categories { internet: Mode::Allow, local: Mode::Deny }
+        Categories::new(Mode::Allow, Mode::Deny)
     }
     fn containers_default() -> Categories {
-        Categories { internet: Mode::Ask, local: Mode::Deny }
+        Categories::new(Mode::Ask, Mode::Deny)
     }
 
-    pub fn categories(&self, s: Subject) -> Categories {
+    pub fn categories(&self, s: Subject) -> &Categories {
         match s {
-            Subject::Workspace => self.workspace,
-            Subject::Containers => self.containers,
+            Subject::Workspace => &self.workspace,
+            Subject::Containers => &self.containers,
         }
     }
 }
@@ -198,6 +237,42 @@ impl State {
             for f in &w.app_endpoints {
                 if !f.names.is_empty() {
                     return Err(format!("{}: appEndpoints take no names", w.id));
+                }
+                if (f.tls || f.proxy_tlv) && w.link.is_none() {
+                    return Err(format!("{}: appEndpoints tls/proxyTlv need link", w.id));
+                }
+            }
+            for f in &w.services {
+                if f.tls || f.proxy_tlv {
+                    return Err(format!("{}: services take no tls/proxyTlv", w.id));
+                }
+            }
+            if let Some(l) = &w.link {
+                let san = format!("spiffe://fleet/ws/{}", w.id.to_ascii_lowercase());
+                if l.san != san {
+                    return Err(format!("{}: link.san must be {san}", w.id));
+                }
+                if l.port == 0 || l.port == w.proxy_port {
+                    return Err(format!("{}: bad link.port {}", w.id, l.port));
+                }
+                if !binds.insert((w.listeners.workspace.address, l.port)) {
+                    return Err(format!("{}: link.port {} used twice", w.id, l.port));
+                }
+                if w.broker_sni.is_some() {
+                    return Err(format!("{}: brokerSni can't be set with link", w.id));
+                }
+            }
+            for s in [Subject::Workspace, Subject::Containers] {
+                let ex = &w.policy.categories(s).tls_exempt;
+                if ex.len() > MAX_TLS_EXEMPT {
+                    return Err(format!("{}: more than {MAX_TLS_EXEMPT} tlsExempt for {}", w.id, s.as_str()));
+                }
+                let mut seen = HashSet::new();
+                for p in ex {
+                    Pattern::parse(p).map_err(|err| format!("{}: tlsExempt: {err}", w.id))?;
+                    if !seen.insert(p.trim().to_ascii_lowercase()) {
+                        return Err(format!("{}: tlsExempt {p:?} listed twice", w.id));
+                    }
                 }
             }
             let mut names = HashSet::new();

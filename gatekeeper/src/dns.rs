@@ -191,6 +191,7 @@ mod tests {
                 app_endpoints: vec![],
                 services: vec![],
                 broker_sni: None,
+                link: None,
                 policy: Policy { allow, ..Policy::default() },
             }],
         });
