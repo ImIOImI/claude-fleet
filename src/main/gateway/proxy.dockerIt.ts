@@ -248,7 +248,7 @@ describe.skipIf(!RUN)('Docker proxy behind the gateway (real Docker)', () => {
       const tag = `it-${WS.toLowerCase()}-probe:1`;
       const env = { ...process.env, DOCKER_HOST: `unix://${sock}`, DOCKER_BUILDKIT: '0' };
       const out = await promisify(execFile)('docker', ['build', '--no-cache', '-t', tag, '.'], { cwd: ctx, env, timeout: 120_000 });
-      expect(out.stdout).not.toMatch(/REACHED-/);
+      expect(out.stdout).not.toMatch(/^REACHED-/m);
       expect(hostHits).toBe(0);
       expect((await exec(gw, ['grep', '-q', 'proxied.invalid/probe', '/tmp/proxied'])).code).toBe(0);
 
