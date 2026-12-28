@@ -68,16 +68,18 @@ export function schemaOf(pool: pg.Pool): string {
 async function connectInSchema(pool: pg.Pool): Promise<pg.PoolClient> {
   const client = await pool.connect();
   if (!inSchema.has(client)) {
+    inSchema.add(client);
+    // pg leaves a checked-out client's 'error' (server ended the session) unhandled, which would crash
+    // the process. Attached before the SET: a connection can drop while it runs.
+    client.on('error', (e) => pool.emit('error', e, client));
     const schema = poolSchema.get(pool);
     try {
       if (schema) await client.query(`SET search_path TO ${schema}, public${poolSession.get(pool) ?? ''}`);
     } catch (e) {
+      inSchema.delete(client);
       client.release(e as Error);
       throw e;
     }
-    inSchema.add(client);
-    // pg leaves a checked-out client's 'error' (server ended the session) unhandled, which would crash the process.
-    client.on('error', (e) => pool.emit('error', e, client));
   }
   return client;
 }

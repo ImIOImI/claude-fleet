@@ -683,14 +683,18 @@ describe.skipIf(!isPg)('runHost on Postgres: start and stop', () => {
   it(`a holder that loses the db exits ${EXIT_DB_UNAVAILABLE}, not 1`, async () => {
     const proxy = await gatedProxy();
     proxy.open();
+    let a: Awaited<ReturnType<typeof boot>> | undefined;
     try {
-      const a = await boot(proxy.url, { storeCloseMs: 500 });
-      await vi.waitFor(async () => expect((await fetch(`${a.url}/leader`)).status).toBe(200), { timeout: 10_000 });
+      a = await boot(proxy.url, { storeCloseMs: 500 });
+      const { url } = a;
+      await vi.waitFor(async () => expect((await fetch(`${url}/leader`)).status).toBe(200), { timeout: 10_000 });
       await vi.waitFor(() => expect(() => db.stateKysely()).not.toThrow(), { timeout: 10_000 });
       proxy.cut();
-      await vi.waitFor(() => expect(a.exit).toHaveBeenCalled(), { timeout: 15_000 });
+      await vi.waitFor(() => expect(a!.exit).toHaveBeenCalled(), { timeout: 15_000 });
       expect(a.exit).toHaveBeenCalledWith(EXIT_DB_UNAVAILABLE);
     } finally {
+      // The host's own shutdown (already under way) ends its pools before the proxy drops what's left.
+      await a?.host.shutdown(EXIT_DB_UNAVAILABLE);
       await proxy.close();
     }
   }, 30_000);
