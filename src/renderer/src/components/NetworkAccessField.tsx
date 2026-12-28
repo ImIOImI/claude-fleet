@@ -151,7 +151,7 @@ function TlsExemptions({ title, subject, policy, endpointBaseUrl, busy, apply }:
           autoComplete="off"
           onChange={(e) => setNote(e.target.value)}
         />
-        <button type="button" className="btn-mini" disabled={busy || pattern.trim() === ''} onClick={() => void add()}>
+        <button type="button" className="btn-mini primary" disabled={busy || pattern.trim() === ''} onClick={() => void add()}>
           Exempt
         </button>
       </div>

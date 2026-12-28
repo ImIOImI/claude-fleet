@@ -4622,7 +4622,7 @@ select.gh-lv.caution { color: var(--warn); border-color: color-mix(in oklab, var
 .gh-seg button.on.ask { color: var(--wait); }
 .gh-seg button.on.warn { color: var(--warn); border-color: color-mix(in oklab, var(--warn) 45%, var(--rule)); }
 .gh-seg button.on.plain { color: var(--ink); }
-.net-tls-exempt { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.net-tls-exempt { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
 .net-tls-exempt-h { font-size: 11.5px; color: var(--ink-2); }
 .net-grant.auto .n { color: var(--ink-1); }
 .form-row .net-add input.note { flex: 0 1 160px; font-family: var(--font-sans); }
