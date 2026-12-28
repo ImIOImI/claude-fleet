@@ -10,10 +10,10 @@ set -euo pipefail
 umask 077
 ROOT=${PG_TEST_ROOT:-/tmp/fleet-pg-test}
 PG_PKG_VERSION=16.15.0-beta.19
-PGVECTOR_DEB_VERSION=0.8.7-1.pgdg12+1
+PGVECTOR_DEB_VERSION=0.8.7-1.pgdg12+2
 case "$(uname -m)" in
-  x86_64) NPM_ARCH=x64; DEB_ARCH=amd64; DEB_SHA256=c1f350f3ed881535b242725510fb8f4d7a6031e3cb8f4c1d8019b2e67930be75 ;;
-  aarch64|arm64) NPM_ARCH=arm64; DEB_ARCH=arm64; DEB_SHA256=a50ea0d64ba3ab05f98910aa75f0dd238a466cfe5dbb1e1899896dd2a514e810 ;;
+  x86_64) NPM_ARCH=x64; DEB_ARCH=amd64; DEB_SHA256=bb8debb7df7393e31470af9cbf89945d4073eae2a9a153ab659636f86f18bb5f ;;
+  aarch64|arm64) NPM_ARCH=arm64; DEB_ARCH=arm64; DEB_SHA256=9f9dc9917220ecf9e924a1f976e8b6c22e61a0269229ada8c0d742c96952d168 ;;
   *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
 esac
 NATIVE="$ROOT/node_modules/@embedded-postgres/linux-$NPM_ARCH/native"
