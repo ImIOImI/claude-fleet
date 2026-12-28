@@ -247,3 +247,38 @@ func TestAuthToken(t *testing.T) {
 		t.Fatal("accepted a short token")
 	}
 }
+
+// Linked workspaces bind loopback only; nothing on the container network reaches it.
+func TestTCPAddrBindsLoopbackAndWinsOverPort(t *testing.T) {
+	addr := "127.0.0.1:" + freeTCPPort(t)
+	var logged []string
+	logf := func(f string, a ...any) { logged = append(logged, f) }
+	env := envOf(map[string]string{"CLAUDE_FLEET_BROKER_TCP_ADDR": addr, "CLAUDE_FLEET_BROKER_TCP_PORT": "7070"})
+	ln, got, err := listen(context.Background(), env, time.Millisecond, logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if got != addr || ln.Addr().String() != addr {
+		t.Fatalf("addr = %q, bound %s", got, ln.Addr())
+	}
+	if ln.Addr().Network() != "tcp" {
+		t.Fatalf("network = %s", ln.Addr().Network())
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "ignoring CLAUDE_FLEET_BROKER_TCP_PORT") {
+		t.Fatalf("logged %q", logged)
+	}
+}
+
+func TestInvalidTCPAddrRefuses(t *testing.T) {
+	for _, a := range []string{"7070", "localhost:7070", "127.0.0.1:0", "127.0.0.1:70000", "127.0.0.1:x", ":7070"} {
+		ln, _, err := listen(context.Background(), envOf(map[string]string{"CLAUDE_FLEET_BROKER_TCP_ADDR": a}), time.Millisecond, t.Logf)
+		if err == nil {
+			ln.Close()
+			t.Fatalf("%q: listened", a)
+		}
+		if !strings.Contains(err.Error(), "CLAUDE_FLEET_BROKER_TCP_ADDR must be ip:port") {
+			t.Fatalf("%q: err = %v", a, err)
+		}
+	}
+}

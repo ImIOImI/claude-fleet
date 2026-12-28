@@ -13,8 +13,8 @@ import (
 	"github.com/ImIOImI/claude-fleet/broker/internal/mesh"
 )
 
-// listen binds TCP when CLAUDE_FLEET_BROKER_TCP_PORT is set, else the Unix
-// socket. With CLAUDE_FLEET_BROKER_REQUIRE_MESH=1 it first needs the sidecar.
+// listen binds CLAUDE_FLEET_BROKER_TCP_ADDR (linked workspaces: loopback, reached
+// through fleet-shim), else 0.0.0.0:CLAUDE_FLEET_BROKER_TCP_PORT, else the Unix socket. With CLAUDE_FLEET_BROKER_REQUIRE_MESH=1 it first needs the sidecar.
 // TCP without the flag stays allowed for the Windows desktop's loopback-published
 // port; `fleet-host-entry workspace` always sets the flag.
 func listen(ctx context.Context, getenv func(string) string, meshWait time.Duration, logf func(string, ...any)) (net.Listener, string, error) {
@@ -35,6 +35,18 @@ func listen(ctx context.Context, getenv func(string) string, meshWait time.Durat
 		}
 	}
 	var lc net.ListenConfig
+	if addr := getenv("CLAUDE_FLEET_BROKER_TCP_ADDR"); addr != "" {
+		host, port, err := net.SplitHostPort(addr)
+		n, perr := strconv.Atoi(port)
+		if err != nil || net.ParseIP(host) == nil || perr != nil || n < 1 || n > 65535 {
+			return nil, "", fmt.Errorf("CLAUDE_FLEET_BROKER_TCP_ADDR must be ip:port, got %q", addr)
+		}
+		if tcpPort != "" {
+			logf("CLAUDE_FLEET_BROKER_TCP_ADDR is set; ignoring CLAUDE_FLEET_BROKER_TCP_PORT=%s", tcpPort)
+		}
+		ln, err := lc.Listen(ctx, "tcp", addr)
+		return ln, addr, err
+	}
 	if port := tcpPort; port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
