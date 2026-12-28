@@ -110,6 +110,7 @@ On first run the window greets you with the screen above — hit **Launch your f
 ## Docs
 
 - [`docs/SPEC.md`](docs/SPEC.md) — product spec. Single source of truth for what claude-fleet is, how it's built, and which decisions are pending. Start here if you're contributing.
+- [`docs/github-app.md`](docs/github-app.md) — set up the GitHub App that gives workspaces short-lived, repo-scoped `git`/`gh` tokens, and troubleshoot it.
 - [`docs/design/`](docs/design/) — per-surface design docs with screenshots (e.g. the [first-run landing](docs/design/first-run.md) and the [workspace modal](docs/design/workspace-modal.md)).
 - [`design/README.md`](design/README.md) — hi-fi visual reference. Canonical design tokens (`design/tokens.css`) and unpacked artboards (`design/components/*.jsx`); refer to these when implementing UI.
 
