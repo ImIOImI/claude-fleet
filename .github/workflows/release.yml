@@ -145,6 +145,8 @@ jobs:
   release:
     name: draft release
     needs: build
+    # A cancelled or failed macOS/Linux build must not block the Windows installer.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,9 +157,19 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Require the Windows installer; note missing platforms
+        id: platforms
+        run: |
+          ls artifacts/*.exe >/dev/null 2>&1 || { echo "::error::no Windows installer was built"; exit 1; }
+          missing=""
+          ls artifacts/*.dmg >/dev/null 2>&1 || missing="$missing macOS"
+          ls artifacts/*.AppImage >/dev/null 2>&1 || missing="$missing Linux"
+          echo "missing=${missing# }" >> "$GITHUB_OUTPUT"
+
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          MISSING: ${{ steps.platforms.outputs.missing }}
           TAG: ${{ inputs.tag }}
         run: |
           gh release create "$TAG" artifacts/* \
@@ -166,4 +178,4 @@ jobs:
             --title "$TAG" \
             --draft \
             --generate-notes \
-            --notes "Unsigned builds. macOS: Gatekeeper will warn; Windows: SmartScreen will warn."
+            --notes "Unsigned builds. macOS: Gatekeeper will warn; Windows: SmartScreen will warn.${MISSING:+ Not built this time: $MISSING (re-run the failed build job and upload it).}"
