@@ -237,6 +237,8 @@ describe.skipIf(!RUN)('Docker proxy behind the gateway (real Docker)', () => {
       expect(hostHits).toBeGreaterThan(0);
       hostHits = 0;
 
+      // Replaces the reachability listener on 3128 with one that records proxy requests.
+      await exec(gw, ['pkill', '-f', 'TCP-LISTEN:3128']);
       await exec(gw, ['socat', 'TCP-LISTEN:3128,fork,reuseaddr', 'SYSTEM:cat >> /tmp/proxied'], true);
       const ctx = join(dir, 'build-probe');
       mkdirSync(ctx, { recursive: true });
