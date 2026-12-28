@@ -497,10 +497,15 @@ export class DockerProxy {
         });
       }
       case 'imageBuild': {
-        const { tags } = ensure(checkBuildQuery(q));
-        for (const t of tags) await this.requireTagAvailable(t);
+        const ctx = await this.policyCtx();
+        const plan = ensure(checkBuildQuery(q, ctx, ctx.gateway ? await this.ownedPeerNames() : []));
+        for (const t of plan.tags) await this.requireTagAvailable(t);
+        if (ctx.gateway && plan.query.get('networkmode') === ctx.gateway.backNetwork) await this.requireBackNetwork();
+        if (plan.bridge) {
+          this.opts.onError?.(`build RUN steps use Docker's default bridge: ${this.opts.workspaceContainer} isn't behind the network gateway until it is recreated`);
+        }
         let tail = '';
-        return this.forward(req, res, req.url ?? pathname, {
+        return this.forward(req, res, pathWithQuery(pathname, plan.query), {
           tap: (chunk) => {
             const text = tail + chunk.toString('utf8');
             tail = text.slice(-256);
@@ -593,6 +598,7 @@ export class DockerProxy {
         }
         if (!SERVICE_ACTIONS.has(route.action) || !this.opts.gateway) return fwd(pinObject(url, 'container', id));
         const ctx = await this.policyCtx();
+        if (ctx.gateway && (route.action === 'start' || route.action === 'restart')) await this.requireInternalNetworks(id, ctx.gateway.backNetwork);
         return this.forward(req, res, pinObject(url, 'container', id), {
           done: (status) => {
             if (status < 300 || status === 304) this.changed(ctx);
@@ -686,17 +692,35 @@ export class DockerProxy {
       const l = await this.lookup('network', n);
       if (!l.internal) throw new Refused(DockerProxy.notInternal(n));
     }
+    await this.requireBackNetwork();
+    const body = plan.body as { Env?: string[] | null; NetworkingConfig?: { EndpointsConfig?: Record<string, { Aliases?: string[] | null }> | null } };
+    const own = new Set<string>();
+    if (name) own.add(name.replace(/^\//, '').toLowerCase());
+    for (const ep of Object.values(body.NetworkingConfig?.EndpointsConfig ?? {})) for (const a of ep?.Aliases ?? []) own.add(a.toLowerCase());
+    body.Env = withLaunchedProxyEnv(body.Env, [...(await this.ownedPeerNames()), ...own]);
+  }
+
+  /** A container launched before the recreate can still be on a network with a route out (`fleet-<id>`). */
+  private async requireInternalNetworks(containerId: string, back: string): Promise<void> {
+    const r = await this.upstreamJson('GET', `/containers/${encodeURIComponent(containerId)}/json`);
+    const nets = (r.json as { NetworkSettings?: { Networks?: Record<string, unknown> | null } } | null)?.NetworkSettings?.Networks ?? {};
+    for (const n of Object.keys(nets)) {
+      if (n === back || n === 'none') continue;
+      const l = await this.lookup('network', n);
+      if (l.o !== 'missing' && !l.internal) {
+        throw new Refused(refuse(400, `container ${containerId.slice(0, 12)} is on network ${n}, which is not internal; remove it and create it again behind the network gateway`));
+      }
+    }
+  }
+
+  /** `back-<id>` exists with the gateway on it, else 503. */
+  private async requireBackNetwork(): Promise<void> {
     if (!this.opts.gateway) throw new Refused(refuse(503, 'the network gateway is not available'));
     try {
       await this.opts.gateway.backNetwork();
     } catch (e) {
       throw new Refused(refuse(503, `the network gateway is not available: ${e instanceof Error ? e.message : String(e)}`));
     }
-    const body = plan.body as { Env?: string[] | null; NetworkingConfig?: { EndpointsConfig?: Record<string, { Aliases?: string[] | null }> | null } };
-    const own = new Set<string>();
-    if (name) own.add(name.replace(/^\//, '').toLowerCase());
-    for (const ep of Object.values(body.NetworkingConfig?.EndpointsConfig ?? {})) for (const a of ep?.Aliases ?? []) own.add(a.toLowerCase());
-    body.Env = withLaunchedProxyEnv(body.Env, [...(await this.ownedPeerNames()), ...own]);
   }
 
   private async isOwnNetwork(id: string): Promise<boolean> {

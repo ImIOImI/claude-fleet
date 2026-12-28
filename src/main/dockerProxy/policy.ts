@@ -4,6 +4,7 @@
 import { OWNER_LABEL, workspaceNetworkName } from '../workspaceNetwork.js';
 import { EGRESS_NETWORK, GATEWAY_CONTAINER } from '../gateway/constants.js';
 import { isReservedAlias } from '../gateway/services.js';
+import { gatewayProxyEnv } from '../gateway/containerEnv.js';
 
 export const MAX_OWNED_CONTAINERS = 32;
 export const PORTS_WARNING =
@@ -541,16 +542,54 @@ export function checkVolumeCreate(raw: unknown, ctx: PolicyCtx): Decision<{ body
 // ── images / build ─────────────────────────────────────────────────────────
 
 const BUILD_NETWORK_OK = new Set(['', 'default', 'bridge', 'none']);
+const PROXY_BUILD_ARGS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'];
 
-/** Classic `/build` query. Returns the requested tags. */
-export function checkBuildQuery(q: URLSearchParams): Decision<{ tags: string[] }> {
+export interface BuildPlan {
+  tags: string[];
+  query: URLSearchParams;
+  /** RUN steps use Docker's default bridge (a workspace container not yet behind the gateway). */
+  bridge: boolean;
+}
+
+/**
+ * Classic `/build` query. Behind the gateway, RUN steps run on `back-<id>` (D248) with the gateway
+ * proxy as predefined proxy build args, which Docker leaves out of image history unless the
+ * Dockerfile declares them with `ARG`. A build arg the client sets, in either case, is left alone.
+ * `peers` go into `NO_PROXY`.
+ */
+export function checkBuildQuery(q: URLSearchParams, ctx: PolicyCtx, peers: readonly string[] = []): Decision<BuildPlan> {
   const net = q.get('networkmode') ?? '';
   if (!BUILD_NETWORK_OK.has(net)) return deniedField(`build networkmode ${net}`);
   if (q.get('remote')) return deniedField('build remote', 'is not allowed; send the context from the workspace');
   if (q.get('cgroupparent')) return deniedField('build cgroupparent');
   if (q.get('isolation') && q.get('isolation') !== 'default') return deniedField('build isolation');
   const tags = q.getAll('t').filter((t) => t !== '');
-  return { ok: true, tags };
+  if (!ctx.gateway) return { ok: true, tags, query: q, bridge: net !== 'none' };
+  if (net === 'none') return { ok: true, tags, query: q, bridge: false };
+
+  let args: Obj = {};
+  const raw = q.get('buildargs');
+  if (raw) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return refuse(400, 'build buildargs is not valid JSON');
+    }
+    if (parsed !== null && !isObj(parsed)) return refuse(400, 'build buildargs must be a JSON object');
+    args = { ...(parsed ?? {}) };
+  }
+  const set = new Set(Object.keys(args).map((k) => k.toUpperCase()));
+  const add = gatewayProxyEnv(peers);
+  for (const v of PROXY_BUILD_ARGS) {
+    if (set.has(v)) continue;
+    args[v] = add[v];
+    args[v.toLowerCase()] = add[v.toLowerCase()];
+  }
+  const query = new URLSearchParams(q);
+  query.set('networkmode', ctx.gateway.backNetwork);
+  query.set('buildargs', JSON.stringify(args));
+  return { ok: true, tags, query, bridge: false };
 }
 
 export function checkPullQuery(q: URLSearchParams): Decision<{ ref: string }> {

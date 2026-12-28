@@ -4,7 +4,10 @@
 import Docker from 'dockerode';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -217,6 +220,47 @@ describe.skipIf(!RUN)('Docker proxy behind the gateway (real Docker)', () => {
     }
     expect(out).not.toBe('');
   }, 60_000);
+
+  it('runs build steps on back-<id>: no direct route to the host or the internet, the injected proxy reaches the gateway', async () => {
+    let hostHits = 0;
+    const listener = http.createServer((_q, r) => r.end('host'));
+    listener.on('connection', () => hostHits++);
+    await new Promise<void>((r) => listener.listen(0, '0.0.0.0', r));
+    try {
+      const port = (listener.address() as AddressInfo).port;
+      const hostIp = (await docker.getNetwork('bridge').inspect()).IPAM?.Config?.[0]?.Gateway as string;
+      // Control: the default bridge, where classic builds ran before, reaches the listener.
+      const control = await docker.createContainer({ Image: BUSYBOX, Cmd: ['nc', '-w', '3', hostIp, String(port)], HostConfig: { NetworkMode: 'bridge' } });
+      direct.push(control.id);
+      await control.start();
+      expect((await control.wait()).StatusCode).toBe(0);
+      expect(hostHits).toBeGreaterThan(0);
+      hostHits = 0;
+
+      await exec(gw, ['socat', 'TCP-LISTEN:3128,fork,reuseaddr', 'SYSTEM:cat >> /tmp/proxied'], true);
+      const ctx = join(dir, 'build-probe');
+      mkdirSync(ctx, { recursive: true });
+      const reached = (what: string, target: string) => `RUN if nc -w 3 ${target} </dev/null; then echo REACHED-${what}; exit 1; fi`;
+      writeFileSync(
+        join(ctx, 'Dockerfile'),
+        [`FROM ${BUSYBOX}`, 'RUN wget -T 3 -q -O- http://proxied.invalid/probe; true', reached('HOST', `${hostIp} ${port}`), reached('INTERNET', '1.1.1.1 443'), ''].join('\n')
+      );
+      const tag = `it-${WS.toLowerCase()}-probe:1`;
+      const env = { ...process.env, DOCKER_HOST: `unix://${sock}`, DOCKER_BUILDKIT: '0' };
+      const out = await promisify(execFile)('docker', ['build', '--no-cache', '-t', tag, '.'], { cwd: ctx, env, timeout: 120_000 });
+      expect(out.stdout).not.toMatch(/REACHED-/);
+      expect(hostHits).toBe(0);
+      expect((await exec(gw, ['grep', '-q', 'proxied.invalid/probe', '/tmp/proxied'])).code).toBe(0);
+
+      // Predefined proxy args stay out of the image's history and config.
+      const img = docker.getImage(tag);
+      const history = (await img.history()) as { CreatedBy: string }[];
+      expect(history.map((h) => h.CreatedBy).join('\n')).not.toMatch(/cf-gateway|_PROXY|_proxy/);
+      expect(((await img.inspect()).Config.Env ?? []).join('\n')).not.toMatch(/cf-gateway/);
+    } finally {
+      listener.close();
+    }
+  }, 180_000);
 
   it('refuses the gateway and gateway networks', async () => {
     expect((await call('GET', `/v1.43/containers/${gw}/json`)).json.message).toMatch(/network gateway/);

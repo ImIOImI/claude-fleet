@@ -51,6 +51,10 @@ Object.assign(containers, {
   'cf-gateway': { Id: 'gw-id', Name: '/cf-gateway', Config: { Labels: GW_LABELS } },
   'gw-id': { Id: 'gw-id', Name: '/cf-gateway', Config: { Labels: GW_LABELS } },
   mine2: { Id: 'mine2-id', Name: '/mine2', Config: { Labels: OWN2 } },
+  old2: { Id: 'old2-id', Name: '/old2', Config: { Labels: OWN2 }, NetworkSettings: { Networks: { [`back-${WS2}`]: {}, 'open-net': {} } } },
+  'old2-id': { Id: 'old2-id', Name: '/old2', Config: { Labels: OWN2 }, NetworkSettings: { Networks: { [`back-${WS2}`]: {}, 'open-net': {} } } },
+  int2: { Id: 'int2-id', Name: '/int2', Config: { Labels: OWN2 }, NetworkSettings: { Networks: { [`back-${WS2}`]: {}, 'int-net': {} } } },
+  'int2-id': { Id: 'int2-id', Name: '/int2', Config: { Labels: OWN2 }, NetworkSettings: { Networks: { [`back-${WS2}`]: {}, 'int-net': {} } } },
   'mine2-id': { Id: 'mine2-id', Name: '/mine2', Config: { Labels: OWN2 } }
 });
 Object.assign(networks, {
@@ -408,7 +412,8 @@ describe('DockerProxy', () => {
   it('records a built image id and refuses host-network builds', async () => {
     expect((await call('POST', '/build?networkmode=host&t=x:1')).status).toBe(400);
     const fresh = new ImageStore(join(dir, 'state2', 'images.json'));
-    const p2 = new DockerProxy({ workspaceId: WS, upstreamSocket: upstreamSock, images: fresh, workspaceContainer: `cf-${WS}` });
+    const logged: string[] = [];
+    const p2 = new DockerProxy({ workspaceId: WS, upstreamSocket: upstreamSock, images: fresh, workspaceContainer: `cf-${WS}`, onError: (m) => logged.push(m) });
     const sock2 = join(dir, 'p2.sock');
     await p2.listen(sock2);
     await new Promise<void>((resolve, reject) => {
@@ -421,6 +426,8 @@ describe('DockerProxy', () => {
     });
     p2.close();
     expect(await fresh.list()).toEqual([{ id: IMG_MINE, source: 'build' }]);
+    expect(seen.filter((x) => x.url.startsWith('/build')).map((x) => x.url)).toEqual(['/build?t=newapp%3A1']);
+    expect(logged).toEqual([`build RUN steps use Docker's default bridge: cf-${WS} isn't behind the network gateway until it is recreated`]);
   });
 
   it('refuses network ops on foreign networks and removing the workspace network', async () => {
@@ -656,6 +663,38 @@ describe('DockerProxy behind the network gateway', () => {
     await c2('GET', '/containers/mine2/json');
     await new Promise((res) => setTimeout(res, 20));
     expect(changes).toBe(3);
+  });
+
+  it('runs build steps on back-<id> with the gateway proxy as build args', async () => {
+    const r = await c2('POST', `/v1.47/build?t=gwapp:1&networkmode=default&buildargs=${encodeURIComponent('{"V":"1"}')}`);
+    expect(r.status).toBe(200);
+    const fwd = seen.find((x) => x.url.startsWith('/v1.47/build'))!;
+    const sent = new URL(fwd.url, 'http://x').searchParams;
+    expect(sent.get('networkmode')).toBe(`back-${WS2}`);
+    expect(sent.get('t')).toBe('gwapp:1');
+    expect(JSON.parse(sent.get('buildargs')!)).toMatchObject({ V: '1', HTTP_PROXY: 'http://cf-gateway:3128', https_proxy: 'http://cf-gateway:3128' });
+    expect(backCalls).toBe(1);
+  });
+
+  it('refuses a build on another network or with the gateway down, and keeps none off back-<id>', async () => {
+    for (const n of ['mine-net', 'int-net', 'host']) expect((await c2('POST', `/build?networkmode=${n}`)).status, n).toBe(400);
+    gatewayDown = true;
+    const down = await c2('POST', '/build?t=gwapp:2');
+    expect(down.status).toBe(503);
+    expect(seen.some((x) => x.url.startsWith('/build'))).toBe(false);
+    const none = await c2('POST', '/build?networkmode=none');
+    expect(none.status).toBe(200);
+    expect(seen.find((x) => x.url.startsWith('/build'))!.url).toBe('/build?networkmode=none');
+  });
+
+  it('refuses starting a container still on a network that is not internal', async () => {
+    const r = await c2('POST', '/containers/old2/start');
+    expect(r.status).toBe(400);
+    expect(r.json.message).toBe('claude-fleet: container old2-id is on network open-net, which is not internal; remove it and create it again behind the network gateway');
+    expect((await c2('POST', '/containers/old2/restart')).status).toBe(400);
+    expect(seen.some((x) => /\/(start|restart)/.test(x.url))).toBe(false);
+    expect((await c2('POST', '/containers/int2/start')).status).toBe(200);
+    expect((await c2('POST', '/containers/old2/stop')).status).toBe(200);
   });
 
   it('creates compose networks internal and refuses gateway names', async () => {
