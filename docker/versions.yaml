@@ -43,4 +43,4 @@ rds_ca_bundle_sha256: 90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34e
 
 # Network gateway image (docker/gateway/Dockerfile pins both by digest; bump together).
 envoy: 1.40.2         # envoyproxy/envoy base image
-gatekeeper_rust: 1.91 # rust:<v>-alpine build stage; matches gatekeeper/rust-toolchain.toml
+gatekeeper_rust: 1.91 # rust:<v>-alpine build stage (gateway + runner fleet-shim); matches gatekeeper/ and shim/ rust-toolchain.toml

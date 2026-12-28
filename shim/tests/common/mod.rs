@@ -129,6 +129,8 @@ impl Gateway {
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((tcp, _)) = listener.accept().await else { return };
+                // As Envoy does; without it Nagle holds the DATA after the 200 HEADERS.
+                let _ = tcp.set_nodelay(true);
                 let (acceptor, ev_tx, br_tx, c2) = (acceptor.clone(), ev_tx.clone(), br_tx.clone(), c2.clone());
                 let t3 = t2.clone();
                 let h = tokio::spawn(async move {
@@ -306,6 +308,7 @@ pub fn free_port() -> SocketAddr {
 /// Connects to a shim listener and reads the authority line the stand-in gateway writes first.
 pub async fn open_local(addr: SocketAddr) -> (TcpStream, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
+    let _ = s.set_nodelay(true);
     let mut line = Vec::new();
     let mut b = [0u8; 1];
     timeout(Duration::from_secs(10), async {

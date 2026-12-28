@@ -76,6 +76,7 @@ on:
       - 'src/main/embedderClient.ts'
       - 'embedder/**'
       - 'gatekeeper/**'
+      - 'shim/**'
       - 'src/main/transcriptIndexCore.ts'
       - 'src/main/chapters.ts'
       - 'src/main/publish/protocol.ts'

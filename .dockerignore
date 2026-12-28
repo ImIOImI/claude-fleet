@@ -97,6 +97,8 @@
 !embedder/**
 # fleet-gatekeeper for the gateway image (docker/gateway/Dockerfile).
 !gatekeeper/**
+# fleet-shim for the runner image (docker/Dockerfile shim-build stage).
+!shim/**
 
 # Even within broker/, drop things the binary doesn't need:
 broker/**/*_test.go
@@ -116,3 +118,5 @@ embedder/bin/**
 gatekeeper/target/**
 gatekeeper/tests/**
 gatekeeper/testdata/**
+shim/target/**
+shim/tests/**
