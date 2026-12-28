@@ -117,6 +117,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
         'session_summary',
         'list_tabs',
         'request_github_access',
+        'request_network_access',
         'query',
         'committee_pause',
         'committee_unpause',
@@ -157,6 +158,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     // revoked. request_github_access is the only listed GitHub tool, after query.
     expect(names.filter((n) => /github/i.test(n))).toEqual(['request_github_access']);
     expect(names.indexOf('request_github_access')).toBeGreaterThan(names.indexOf('query'));
+    expect(names.indexOf('request_network_access')).toBe(names.indexOf('request_github_access') + 1);
     const ghTok = await client.call('fleet/githubToken', { repo: 'acme/api' });
     expect(ghTok.result).toBeUndefined();
     expect((ghTok.error as { message?: string }).message).toBe(

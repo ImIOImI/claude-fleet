@@ -10,6 +10,9 @@ import { normalizeAddress } from '../../../preload/browserTypes';
 import { containerPortOf, viewBounds } from '../browserTabs';
 import { ipcErrorText } from '../remoteView';
 import { usePortalMenu } from './portalMenu';
+import type { NetworkGrant } from '../../../preload/networkAccess';
+import type { WorkspaceNetwork } from '../../../preload/networkPolicy';
+import { browserPolicyLine } from '../networkAccessView';
 
 interface Props {
   workspaceId: string;
@@ -22,6 +25,30 @@ interface Props {
   /** The page committed a new http(s) URL (persisted with the tab). */
   onUrl: (tabId: string, url: string) => void;
   onError: (message: string) => void;
+  /** On `ws-<id>`: the status line shows the gateway policy instead of the pre-gateway reach. */
+  behindGateway?: boolean;
+  /** Opens the workspace form at Network access. */
+  onManageNetwork?: () => void;
+}
+
+/** The workspace's network policy and live grants, kept current; null until loaded or when `enabled` is false. */
+function useNetworkPolicy(workspaceId: string, enabled: boolean): { net: WorkspaceNetwork; grants: NetworkGrant[] } | null {
+  const [net, setNet] = useState<WorkspaceNetwork | null>(null);
+  const [grants, setGrants] = useState<NetworkGrant[]>([]);
+  useEffect(() => {
+    if (!enabled) return;
+    let on = true;
+    window.api.network.get(workspaceId).then((n) => on && setNet(n), () => undefined);
+    window.api.network.grants(workspaceId).then((g) => on && setGrants(g), () => undefined);
+    const offNet = window.api.network.onChanged((c) => c.workspaceId === workspaceId && setNet(c.network));
+    const offGrants = window.api.network.onGrantsChanged((c) => c.workspaceId === workspaceId && setGrants(c.grants));
+    return () => {
+      on = false;
+      offNet();
+      offGrants();
+    };
+  }, [workspaceId, enabled]);
+  return enabled && net ? { net, grants } : null;
 }
 
 const OVERLAY_SELECTOR = '.modal-backdrop, .ws-chip-menu, [role="menu"], [role="dialog"], [role="alertdialog"]';
@@ -37,7 +64,8 @@ function visibleRects(selector: string, root: HTMLElement): DOMRect[] {
   return out;
 }
 
-export function BrowserTab({ workspaceId, workspaceName, tabId, initialUrl, visible, servingPorts, onUrl, onError }: Props) {
+export function BrowserTab({ workspaceId, workspaceName, tabId, initialUrl, visible, servingPorts, onUrl, onError, behindGateway = false, onManageNetwork }: Props) {
+  const policy = useNetworkPolicy(workspaceId, behindGateway);
   const [opened, setOpened] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [state, setState] = useState<BrowserTabState | null>(null);
@@ -222,9 +250,20 @@ export function BrowserTab({ workspaceId, workspaceName, tabId, initialUrl, visi
         {!openError && state?.error && <div className="browser-page-msg subtle">{state.error}</div>}
       </div>
       <div className="browser-status">
-        <span>
-          reaches <b>localhost · {workspaceName}'s networks · internet</b>
-        </span>
+        {behindGateway ? (
+          <span className="browser-status-policy">
+            <b>{policy ? browserPolicyLine(policy.net, policy.grants, Date.now()) : 'network policy: …'}</b>
+            {onManageNetwork && (
+              <button type="button" className="browser-status-link" onClick={onManageNetwork}>
+                Network access…
+              </button>
+            )}
+          </span>
+        ) : (
+          <span>
+            reaches <b>localhost · {workspaceName}'s networks · internet</b>
+          </span>
+        )}
         <span>
           storage <b>kept for {workspaceName}</b>
         </span>

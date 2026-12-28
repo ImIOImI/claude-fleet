@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AskRouter, denyingAskHandler } from './asks';
-import { GatekeeperClient, StaleRevisionError, subscribeEvents, type AskEvent, type GatekeeperEvent } from './control';
+import { ControlHttpError, GatekeeperClient, StaleRevisionError, subscribeEvents, type AskEvent, type GatekeeperEvent } from './control';
 import { FakeGatekeeper } from './__fixtures__/fakeGatekeeper';
 
 const unixOnly = process.platform === 'win32' ? describe.skip : describe;
@@ -91,5 +91,23 @@ unixOnly('gatekeeper control client over a Unix socket', () => {
     gk.emit({ ...ask, askId: 'a3' });
     await vi.waitFor(() => expect(gk.decisions.at(-1)).toEqual({ askId: 'a3', decision: 'deny' }));
     sub.close();
+  });
+
+  it('posts nothing for a null decision, treats a settled ask (404) as done, and forwards settle events', async () => {
+    const settled = vi.fn();
+    const router = new AskRouter(denyingAskHandler(vi.fn()));
+    const ask: AskEvent = { type: 'ask', askId: 'n1', workspaceId: 'W', subject: 'workspace', destination: 'a.com:443', category: 'internet', at: 1 };
+    const decideAsk = vi.fn(async () => undefined);
+    router.setHandler(async () => null, settled);
+    await expect(router.handle({ decideAsk }, ask)).resolves.toBeNull();
+    expect(decideAsk).not.toHaveBeenCalled();
+    router.setHandler(async () => 'allow', settled);
+    await expect(router.handle({ decideAsk: async () => { throw new ControlHttpError(404, ''); } }, ask)).resolves.toBe('allow');
+    await expect(router.handle({ decideAsk: async () => { throw new ControlHttpError(500, 'x'); } }, ask)).rejects.toThrow(/500/);
+    router.settled({ type: 'decision', askId: 'n1', workspaceId: 'W', subject: 'workspace', destination: 'a.com:443', decision: 'timeout', source: 'policy', at: 2 });
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ askId: 'n1', decision: 'timeout' }));
+    router.setHandler(null);
+    router.settled({ type: 'decision', askId: 'n2', workspaceId: 'W', subject: 'workspace', destination: 'a.com:443', decision: 'timeout', source: 'policy', at: 3 });
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 });

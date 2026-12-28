@@ -2742,6 +2742,9 @@ label.setting-title { display: block; cursor: pointer; }
 }
 .browser-status b { color: var(--ink-1); font-weight: 500; }
 .browser-status-load { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.browser-status-policy { display: inline-flex; align-items: center; gap: 8px; }
+.browser-status-link { background: none; border: 0; padding: 1px 4px; border-radius: var(--r-sm); color: var(--info); font: inherit; cursor: pointer; }
+.browser-status-link:hover { background: var(--bg-hover); color: var(--ink); }
 .browser-addr-menu { min-width: 236px; }
 .browser-addr-port { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink); }
 .browser-addr-empty { padding: 6px 9px; color: var(--ink-2); font-size: 12px; }
@@ -4593,3 +4596,39 @@ select.gh-lv.caution { color: var(--warn); border-color: color-mix(in oklab, var
 .gh-req-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); flex-wrap: wrap; }
 .gh-req-acts { display: flex; gap: 8px; }
 @media (max-width: 520px) { .gh-req-dur { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* Network access requests: the shared popup plus a caution variant for local destinations. */
+.modal.gh-req.net-req.local { border-color: color-mix(in oklch, var(--warn) 55%, var(--rule-strong)); }
+.net-req-badge { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--info); border: 1px solid color-mix(in oklch, var(--info) 45%, var(--rule)); border-radius: 3px; padding: 0 5px; line-height: 16px; font-weight: 400; }
+.net-req-badge.lan { color: var(--warn); border-color: color-mix(in oklch, var(--warn) 50%, var(--rule)); }
+.gh-req-reason.none { border-left-color: var(--rule-strong); color: var(--ink-2); }
+.net-req-warn { font-size: 12px; line-height: 1.5; color: var(--ink-1); background: color-mix(in oklch, var(--warn) 9%, var(--bg)); border: 1px solid color-mix(in oklch, var(--warn) 35%, var(--rule)); border-radius: var(--r-md); padding: 8px 10px; }
+.net-req-warn b { color: var(--warn); font-weight: 600; }
+.gh-req-dur button:disabled { color: var(--ink-3); border-style: dashed; cursor: not-allowed; }
+.net-req .gh-req-scope label { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: center; }
+.net-req .gh-req-scope label .mono { overflow-wrap: anywhere; }
+.net-req .gh-req-scope label .form-hint { grid-column: 2; }
+.btn.caution { background: color-mix(in oklch, var(--warn) 12%, var(--bg)); color: var(--warn); border-color: color-mix(in oklch, var(--warn) 45%, var(--rule)); }
+.btn.caution:hover:not(:disabled) { background: color-mix(in oklch, var(--warn) 18%, var(--bg)); }
+
+/* Workspace form → Network access. */
+.net-access-field { gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--rule-soft); }
+.net-subh { font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); padding-bottom: 6px; border-bottom: 1px solid var(--rule-soft); }
+.net-cats { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; border: 1px solid var(--rule); border-radius: var(--r-md); padding: 10px 12px; }
+.net-cats .c { font-size: 12.5px; color: var(--ink); }
+.net-cats .c small { display: block; font-size: 11px; color: var(--ink-2); margin-top: 1px; }
+.gh-seg button.on.ok { color: var(--ok); }
+.gh-seg button.on.no { color: var(--danger); }
+.gh-seg button.on.ask { color: var(--wait); }
+.gh-seg button.on.warn { color: var(--warn); border-color: color-mix(in oklab, var(--warn) 45%, var(--rule)); }
+.net-grants { border: 1px solid var(--rule); border-radius: var(--r-md); overflow: hidden; }
+.net-grant { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 10px; font-size: 12px; }
+.net-grant + .net-grant { border-top: 1px solid var(--rule-soft); }
+.net-grant .n { font-family: var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-grant .n i { font-style: normal; color: var(--ink-2); font-size: 10.5px; margin-left: 6px; font-family: var(--font-sans); }
+.net-grant.empty { color: var(--ink-3); font-size: 11.5px; grid-template-columns: 1fr; }
+.net-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.form-row .net-add input { flex: 1 1 200px; min-width: 0; background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 5px 7px; color: var(--ink); font-family: var(--font-mono); font-size: 11.5px; }
+.form-row .net-add select { width: auto; background: var(--bg-canvas); border: 1px solid var(--rule); border-radius: var(--r-sm); color: var(--ink); font: inherit; font-size: 11.5px; padding: 4px; }
+.net-mode { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+

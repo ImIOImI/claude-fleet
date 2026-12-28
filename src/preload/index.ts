@@ -26,6 +26,8 @@ import type {
   GithubWorkspaceAccessView
 } from './githubTokenTypes';
 import type { WorkspaceNetwork } from './networkPolicy';
+import type { NetworkAccessAnswer, NetworkAccessRequestView, NetworkGrant, NetworkGrantsChange } from './networkAccess';
+export type { NetworkAccessAnswer, NetworkAccessRequestView, NetworkGrant, NetworkGrantsChange, NetworkScope } from './networkAccess';
 export type {
   GithubAccess,
   GithubAccessAnswer,
@@ -898,6 +900,23 @@ const api = {
       const h = (_e: unknown, c: { workspaceId: string; network: WorkspaceNetwork }): void => cb(c);
       ipcRenderer.on('network:changed', h);
       return () => ipcRenderer.removeListener('network:changed', h);
+    },
+    /** Network access requests waiting for an answer. */
+    accessRequests: (): Promise<NetworkAccessRequestView[]> => ipcRenderer.invoke('network:accessRequests'),
+    answerAccessRequest: (requestId: string, answer: NetworkAccessAnswer): Promise<void> =>
+      ipcRenderer.invoke('network:answerAccessRequest', requestId, answer),
+    onAccessRequests: (cb: (list: NetworkAccessRequestView[]) => void): (() => void) => {
+      const h = (_e: unknown, list: NetworkAccessRequestView[]): void => cb(list);
+      ipcRenderer.on('network:accessRequests', h);
+      return () => ipcRenderer.removeListener('network:accessRequests', h);
+    },
+    /** A container workspace's live temporary grants. */
+    grants: (workspaceId: string): Promise<NetworkGrant[]> => ipcRenderer.invoke('network:grants', workspaceId),
+    revokeGrant: (workspaceId: string, grantId: string): Promise<void> => ipcRenderer.invoke('network:revokeGrant', workspaceId, grantId),
+    onGrantsChanged: (cb: (c: NetworkGrantsChange) => void): (() => void) => {
+      const h = (_e: unknown, c: NetworkGrantsChange): void => cb(c);
+      ipcRenderer.on('network:grantsChanged', h);
+      return () => ipcRenderer.removeListener('network:grantsChanged', h);
     }
   },
   docker: {

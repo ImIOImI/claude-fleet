@@ -13,7 +13,7 @@ import { dockerTcpPort } from '../dockerProxy/index.js';
 import { listWorkspaceManifests } from '../workspaces.js';
 import { OWNER_LABEL } from '../workspaceNetwork.js';
 import type { OwnedContainerInfo } from './services.js';
-import type { AskHandler } from './asks.js';
+import type { AskHandler, AskSettledListener } from './asks.js';
 import type { GatewayClientTls } from './brokerEndpoint.js';
 import { CONTAINER_CONTROL_SOCKET, CONTROL_HOST_PORT, GATEWAY_CONTAINER } from './constants.js';
 import { GatekeeperClient } from './control.js';
@@ -118,7 +118,8 @@ export function getGateway(): GatewayManager {
           id: m.id,
           network: m.network,
           dockerEnabled: m.docker?.enabled === true,
-          endpointBaseUrl: ep?.baseUrl ? containerEndpointUrl(ep.baseUrl) : undefined
+          endpointBaseUrl: ep?.baseUrl ? containerEndpointUrl(ep.baseUrl) : undefined,
+          grants: m.networkGrants
         });
       }
       return out;
@@ -182,9 +183,9 @@ export function gatewayClientTls(): GatewayClientTls | null {
   return clientTls;
 }
 
-/** PR 4 wires the popup here; tests inject decisions. Null restores deny-with-audit. */
-export function setGatewayAskHandler(h: AskHandler | null): void {
-  getGateway().setAskHandler(h);
+/** The popup (`networkAccessInstance.ts`) registers here; null restores deny-with-audit. */
+export function setGatewayAskHandler(h: AskHandler | null, onSettled?: AskSettledListener | null): void {
+  getGateway().setAskHandler(h, onSettled);
 }
 
 /** Hooks the Docker proxy calls for a workspace behind the gateway (D248, D256). */

@@ -225,6 +225,11 @@ export function getGithubAccessIpc(): GithubAccessIpcApi {
   };
 }
 
+/** The signed-in GitHub login, for access-request audits and grants; null when signed out. */
+export async function signedInLogin(): Promise<string | null> {
+  return (await getUserSource().readiness()).login;
+}
+
 export function getGithubAccountService(): GithubAccountIpcApi {
   const s = getClientSecrets();
   return {

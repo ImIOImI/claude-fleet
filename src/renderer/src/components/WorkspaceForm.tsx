@@ -12,6 +12,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AwsRolesPicker } from './AwsRolesPicker';
 import { formAwsRoles } from '../awsWorkspaceView';
 import { GithubAccessField } from './GithubAccessField';
+import { NetworkAccessField } from './NetworkAccessField';
+import { DEFAULT_NETWORK, type WorkspaceNetwork } from '../../../preload/networkPolicy';
+import { LOCAL_WORKSPACE_NOTE } from '../networkAccessView';
 import { accessFrom, formGithubAccess, rulesError } from '../githubAccessView';
 import type { GithubAccess, GithubRequestPolicy, GithubRule } from '../../../preload';
 import { RemoteWorkspaceForm } from './RemoteWorkspaceForm';
@@ -107,6 +110,8 @@ export interface WorkspaceFormSubmit {
   githubAccessOpened?: GithubAccess | null;
   /** Container kind only: Docker API proxy access; undefined ⇒ off. */
   docker?: { enabled: boolean };
+  /** Create only, container kind: the network policy; saved workspaces apply it live through network:set. */
+  network?: WorkspaceNetwork;
   /** Durable-transcript-mirror defaults for this workspace. */
   mirror: WorkspaceMirror;
   /**
@@ -198,7 +203,7 @@ interface Props {
   /** Create mode: offers the Remote kind; called with the bookmarked workspace id. */
   onRemoteAdded?: (id: string) => void;
   /** Scroll to a section on open. */
-  focusSection?: 'aws' | 'github';
+  focusSection?: 'aws' | 'github' | 'network';
 }
 
 export function WorkspaceForm({
@@ -252,9 +257,11 @@ export function WorkspaceForm({
   const [githubRules, setGithubRules] = useState<GithubRule[]>(() => githubOpened?.rules ?? []);
   const [githubPolicy, setGithubPolicy] = useState<GithubRequestPolicy>(() => githubOpened?.requests ?? 'ask');
   const githubRef = useRef<HTMLDivElement>(null);
+  const [networkDraft, setNetworkDraft] = useState<WorkspaceNetwork>(DEFAULT_NETWORK);
   useEffect(() => {
     if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
     if (focusSection === 'github') githubRef.current?.scrollIntoView({ block: 'center' });
+    if (focusSection === 'network') document.getElementById('ws-network-access')?.scrollIntoView({ block: 'start' });
   }, [focusSection]);
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
   const [dockerEnabled, setDockerEnabled] = useState<boolean>(() => initial?.docker?.enabled === true);
@@ -533,6 +540,7 @@ export function WorkspaceForm({
       resources,
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
       docker: kind === 'container' && !isRemote && dockerEnabled ? { enabled: true } : undefined,
+      network: kind === 'container' && !isRemote && mode === 'create' ? networkDraft : undefined,
       awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
       githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRules, githubPolicy)) : undefined,
       githubAccessOpened:
@@ -1135,6 +1143,16 @@ export function WorkspaceForm({
             disabled={busy}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('account') : undefined}
           />
+        </div>
+      )}
+
+      {kind === 'container' && !isRemote && (
+        <NetworkAccessField workspaceId={mode === 'edit' ? (initial?.id ?? null) : null} draft={networkDraft} onDraft={setNetworkDraft} disabled={busy} />
+      )}
+      {kind === 'local' && !remoteMode && (
+        <div className="form-row net-access-field" id="ws-network-access">
+          <span className="form-label">Network access</span>
+          <span className="form-hint">{LOCAL_WORKSPACE_NOTE}</span>
         </div>
       )}
 

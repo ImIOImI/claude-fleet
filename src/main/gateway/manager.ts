@@ -2,7 +2,8 @@
 // Electron-free; `index.ts` supplies the real dependencies.
 
 import { normalizeNetwork, type WorkspaceNetwork } from '../../preload/networkPolicy.js';
-import { AskRouter, denyingAskHandler, type AskHandler } from './asks.js';
+import { AskRouter, denyingAskHandler, type AskHandler, type AskSettledListener } from './asks.js';
+import type { NetworkGrant } from '../../preload/networkAccess.js';
 import {
   BROKER_SNI_PORT,
   CONTROL_CONTAINER_PORT,
@@ -27,7 +28,7 @@ import {
 } from './networks.js';
 import { Debouncer, aliasesDiffer, deriveServices, gatewayAliases, type OwnedContainerInfo, type Timers } from './services.js';
 import { StatePusher } from './pusher.js';
-import { buildGatewayState, dockerHostDenyCidrs, endpointPatterns, type GatewayState, type WorkspaceFacts } from './state.js';
+import { buildGatewayState, dockerHostDenyCidrs, endpointPatterns, grantFacts, type GatewayState, type WorkspaceFacts } from './state.js';
 
 export interface GatewayWorkspaceRef {
   id: string;
@@ -35,6 +36,8 @@ export interface GatewayWorkspaceRef {
   dockerEnabled?: boolean;
   /** The model endpoint's base URL as the container sees it. */
   endpointBaseUrl?: string;
+  /** Temporary grants from approved network access requests (manifest `networkGrants`). */
+  grants?: NetworkGrant[];
 }
 
 export type GatewayLogLevel = 'error' | 'warn' | 'info';
@@ -124,8 +127,8 @@ export class GatewayManager {
     return this.starting;
   }
 
-  setAskHandler(h: AskHandler | null): void {
-    this.asks.setHandler(h);
+  setAskHandler(h: AskHandler | null, onSettled?: AskSettledListener | null): void {
+    this.asks.setHandler(h, onSettled);
   }
 
   /** The network and env a new workspace container is created with. */
@@ -249,8 +252,9 @@ export class GatewayManager {
   private onEvent(client: Pick<GatekeeperClient, 'decideAsk'>, e: GatekeeperEvent): void {
     if (e.type === 'ask') {
       this.asks.handle(client, e).catch((err) => this.deps.log('warn', 'gateway-ask', `deciding ${e.askId} failed: ${String(err)}`, e.workspaceId));
-    } else if (e.type === 'decision' && e.decision !== 'allow') {
-      this.deps.log('info', 'gateway-decision', `${e.decision} ${e.subject} → ${e.destination} (${e.source})`, e.workspaceId);
+    } else if (e.type === 'decision') {
+      if (e.askId && e.source !== 'app') this.asks.settled(e);
+      if (e.decision !== 'allow') this.deps.log('info', 'gateway-decision', `${e.decision} ${e.subject} → ${e.destination} (${e.source})`, e.workspaceId);
     }
   }
 
@@ -353,7 +357,8 @@ export class GatewayManager {
         workspaceIp: container ? containerIpOn(ws, container.id, container.name) : null,
         dockerEnabled: w.dockerEnabled,
         services,
-        endpointPatterns: endpointPatterns(w.endpointBaseUrl, dockerHostIp)
+        endpointPatterns: endpointPatterns(w.endpointBaseUrl, dockerHostIp),
+        ...grantFacts(w.grants)
       });
     }
     const { revision: _r, ...rest } = buildGatewayState({

@@ -98,6 +98,7 @@ import { manifestEnvOnWrite } from './migration.js';
 import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerAwsRolesIpc } from './awsRolesIpc.js';
 import { registerNetworkIpc } from './networkIpc.js';
+import { forgetNetworkWorkspace, getNetworkAccessIpc, getNetworkAccessRequests, installNetworkAccess } from './networkAccessInstance.js';
 import { withAwsRolesLock } from './awsRoles.js';
 import { getGateway } from './gateway/index.js';
 import { appEndpointHost } from './gateway/containerEnv.js';
@@ -2114,6 +2115,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     if (opts?.deleteState && opts.id) stopDockerProxy(opts.id, { removeDir: true });
     if (opts?.id) getAwsCredBroker().forget(opts.id);
     if (opts?.id) forgetGithubWorkspace(opts.id);
+    if (opts?.id) forgetNetworkWorkspace(opts.id);
     if (opts?.id) jsonlWatcher?.unregisterLocalWorkspace(opts.id);
     // Drop a container workspace's peer-status watch (its state dir, incl.
     // .claude/sessions, is removed). The shared host ~/.claude/sessions dir used
@@ -3107,7 +3109,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       }
     },
     onApplyError: (id, e) => logError({ source: 'main', level: 'warn', type: 'gateway', message: `network:set apply failed: ${String(e)}`, workspaceId: id })
-  });
+  }, getNetworkAccessIpc());
+  installNetworkAccess({ mock: MOCK_MODE });
   setTabsHandler(async (allowed, workspaceId) => {
     const all = await listAllWorkspaces();
     return listTabs(getTabReport(), allowed, workspaceId, {
@@ -3260,6 +3263,13 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
     });
     ipcMain.handle('__test:githubAsk', (_e, workspaceId: string, params: Record<string, unknown>) =>
       getAccessRequests().ask(workspaceId, params)
+    );
+    // A gatekeeper ask as the events stream delivers it (mock mode has no gateway).
+    ipcMain.handle('__test:networkAsk', (_e, ask: Record<string, unknown>) =>
+      getNetworkAccessRequests().fromGateway({ type: 'ask', askId: `mock-${Date.now()}`, at: Date.now(), subject: 'workspace', category: 'internet', ...ask } as never)
+    );
+    ipcMain.handle('__test:networkRequest', (_e, workspaceId: string, params: Record<string, unknown>) =>
+      getNetworkAccessRequests().request(workspaceId, params)
     );
     ipcMain.handle('__test:setDockerDown', (_e, downFlag: boolean) => {
       e2eDockerDown = downFlag === true;

@@ -1,6 +1,7 @@
 // github:* IPC payloads (Settings → Account client secret, the workspace form's
 // GitHub access rules, access requests, the rail) and the pure rule matching
 // main and the renderer share. The client secret and tokens never appear here.
+import { ACCESS_GRANT_DURATIONS, type AccessGrantDuration } from './accessRequests.js';
 
 /** `write-ci` is opt-in only: never a default and never inferred from a command. */
 export type GithubAccessLevel = 'read' | 'write' | 'write-prs' | 'write-ci';
@@ -44,15 +45,8 @@ export interface GithubAccess {
   requests?: GithubRequestPolicy;
 }
 
-export type GithubGrantDuration = '15m' | '1h' | '3h' | '8h' | '1d' | 'forever';
-export const GITHUB_GRANT_DURATIONS: ReadonlyArray<{ value: GithubGrantDuration; label: string; ms: number | null }> = [
-  { value: '15m', label: '15 min', ms: 15 * 60_000 },
-  { value: '1h', label: '1 hour', ms: 60 * 60_000 },
-  { value: '3h', label: '3 hours', ms: 3 * 60 * 60_000 },
-  { value: '8h', label: '8 hours', ms: 8 * 60 * 60_000 },
-  { value: '1d', label: '1 day', ms: 24 * 60 * 60_000 },
-  { value: 'forever', label: 'Forever', ms: null }
-];
+export type GithubGrantDuration = AccessGrantDuration;
+export const GITHUB_GRANT_DURATIONS = ACCESS_GRANT_DURATIONS;
 export const DEFAULT_GITHUB_GRANT_DURATION: GithubGrantDuration = '1h';
 
 /** The toggles a rule needs to cover a repository of this visibility. */

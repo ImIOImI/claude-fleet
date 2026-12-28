@@ -3,6 +3,7 @@
 
 import type { TokenBrokerLogEntry } from './tokenBroker.js';
 import type { AccessAuditEntry } from './accessRequests.js';
+import { accessRow } from '../access/audit.js';
 
 export interface GithubAuditRow {
   source: 'main';
@@ -58,12 +59,6 @@ export function accessAuditRow(e: AccessAuditEntry): GithubAuditRow {
     by: e.by,
     code: e.code
   };
-  return {
-    source: 'main',
-    type: 'github-access',
-    level: e.outcome === 'refused' || e.outcome === 'denied' ? 'warn' : 'info',
-    message: `github access ${e.outcome} for ${e.repo}${e.pattern && e.pattern !== e.repo ? ` (${e.pattern})` : ''}${e.duration ? ` for ${e.duration}` : ''}${e.login ? ` by ${e.login}` : ''}`,
-    workspaceId: e.workspaceId,
-    extra: Object.fromEntries(Object.entries(fields).filter((x): x is [string, string] => x[1] !== undefined))
-  };
+  const message = `github access ${e.outcome} for ${e.repo}${e.pattern && e.pattern !== e.repo ? ` (${e.pattern})` : ''}${e.duration ? ` for ${e.duration}` : ''}${e.login ? ` by ${e.login}` : ''}`;
+  return accessRow('github', e.outcome === 'refused' || e.outcome === 'denied' ? 'warn' : 'info', message, e.workspaceId, fields) as GithubAuditRow;
 }
