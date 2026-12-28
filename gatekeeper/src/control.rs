@@ -429,10 +429,57 @@ mod tests {
             json!({ "services": [{ "port": 3000, "target": "10.9.1.5:3000", "names": ["app.local"] }] }),
             json!({ "services": [{ "port": 3000, "target": "10.9.1.5:3000", "names": [""] }] }),
             json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7071", "names": ["mcp"] }] }),
+            json!({ "link": { "san": "spiffe://fleet/ws/W1", "port": 7443 } }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w2", "port": 7443 } }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w1", "port": 3128 } }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w1", "port": 7443 }, "services": [{ "port": 7443, "target": "10.9.1.5:80" }] }),
+            json!({ "link": { "san": "spiffe://fleet/ws/w1", "port": 7443 }, "brokerSni": { "target": "10.9.0.3:7070" } }),
+            json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7075", "tls": true }] }),
+            json!({ "appEndpoints": [{ "port": 7071, "target": "10.9.1.5:7075", "proxyTlv": true }] }),
+            json!({ "policy": { "workspace": { "internet": "allow", "local": "deny", "tlsExempt": ["a b"] } } }),
+            json!({ "policy": { "containers": { "internet": "allow", "local": "deny", "tlsExempt": ["x.com", "X.com"] } } }),
+            json!({ "policy": { "containers": { "internet": "allow", "local": "deny", "tlsExempt": (0..51).map(|i| format!("h{i}.com")).collect::<Vec<_>>() } } }),
         ];
         for b in bad {
             assert_eq!(a.put_state(st(6, b.clone())).await.unwrap_err().0, StatusCode::BAD_REQUEST, "{b}");
         }
         assert_eq!(a.gate.revision(), 5);
+        // An unknown tls mode doesn't parse.
+        let bad = json!({ "revision": 6, "workspaces": [{ "id": "W1", "listeners": { "workspace": { "address": "10.9.0.2" } }, "proxyPort": 3128,
+            "policy": { "workspace": { "internet": "allow", "local": "deny", "tls": "maybe" } } }] });
+        assert!(serde_json::from_value::<State>(bad).is_err());
+        let ok = st(
+            6,
+            json!({
+                "link": { "san": "spiffe://fleet/ws/w1", "port": 7443 },
+                "appEndpoints": [{ "port": 7071, "target": "host.docker.internal:7075", "tls": true, "proxyTlv": true }],
+                "policy": { "workspace": { "internet": "allow", "local": "deny", "tls": "require", "tlsExempt": ["10.0.20.10:11434"] } }
+            }),
+        );
+        assert_eq!(a.put_state(ok).await.unwrap(), 6);
+        assert_eq!(a.health()["contract"], 2);
+        assert_eq!(a.health()["rendezvous"]["W1"]["idle"], 0);
+    }
+
+    #[test]
+    fn tls_changes_that_drain() {
+        let mk = |tls: &str, exempt: Vec<&str>| -> State {
+            serde_json::from_value(json!({ "revision": 1, "workspaces": [{ "id": "W1", "listeners": { "workspace": { "address": "10.9.0.2" } }, "proxyPort": 3128,
+                "policy": { "containers": { "internet": "ask", "local": "deny", "tls": tls, "tlsExempt": exempt } } }] }))
+            .unwrap()
+        };
+        let c = vec![("W1".to_string(), Subject::Containers)];
+        assert_eq!(tls_drains(&mk("allow-plain", vec![]), &mk("require", vec![])), c, "switch to require");
+        assert!(tls_drains(&mk("require", vec![]), &mk("allow-plain", vec![])).is_empty(), "switch to allow-plain");
+        assert!(tls_drains(&mk("require", vec!["a.com"]), &mk("require", vec!["a.com", "b.com"])).is_empty(), "added");
+        assert_eq!(tls_drains(&mk("require", vec!["a.com", "b.com"]), &mk("require", vec!["b.com"])), c, "removed");
+        assert!(
+            tls_drains(&mk("allow-plain", vec!["a.com"]), &mk("allow-plain", vec![])).is_empty(),
+            "removed, not on require"
+        );
+        assert!(
+            tls_drains(&State::default(), &mk("require", vec![])).is_empty(),
+            "a new workspace has nothing to drain"
+        );
     }
 }

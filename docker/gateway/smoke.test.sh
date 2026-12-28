@@ -38,19 +38,21 @@ check() {
     sleep 0.2
   done
   api http://gk/v1/health | grep -q '"running":true'
+  api http://gk/v1/health | grep -q '"contract":2'
 
   state='{"revision":1,"workspaces":[{"id":"01KWSMOKE","listeners":{"workspace":{"address":"127.0.0.1"}},"proxyPort":3128,
     "appEndpoints":[{"port":7071,"target":"127.0.0.1:9"}]}]}'
   api -X PUT --data "$state" http://gk/v1/state | grep -q '"stateRevision":1'
 
-  # Envoy loaded both listeners from the files gatekeeper wrote.
+  # Envoy loaded the listeners from the files gatekeeper wrote: the proxy,
+  # its internal Require TLS listener, the app endpoint forward.
   admin() { docker exec "$name" bash -c "exec 3<>/dev/tcp/127.0.0.1/9901 && printf 'GET $1 HTTP/1.1\r\nHost: admin\r\nConnection: close\r\n\r\n' >&3 && cat <&3" 2>/dev/null | tr -d '\r'; }
   stat() { admin '/stats?filter=^listener_manager.total_listeners_active$' | sed -n 's/^listener_manager.total_listeners_active: //p'; }
   for _ in $(seq 1 100); do
-    [ "$(stat)" = 2 ] && break
+    [ "$(stat)" = 3 ] && break
     sleep 0.2
   done
-  if [ "$(stat)" != 2 ]; then
+  if [ "$(stat)" != 3 ]; then
     echo "envoy listeners not active ($label):"
     admin /listeners
     admin /stats | grep -E '^(listener_manager|cluster_manager)\.|\.(lds|cds|rds)\.|update_(success|rejected|failure)' || true
