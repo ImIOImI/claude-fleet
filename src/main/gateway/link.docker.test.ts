@@ -97,6 +97,22 @@ let b = ''; s.on('data', (c) => { b += c; if (b.includes('\\n')) { process.stdou
 s.on('error', (e) => { console.log('ERR ' + e.message); process.exit(1); });
 setTimeout(() => { console.log('TIMEOUT ' + b); process.exit(1); }, 15000);`;
 
+// A TLS session to `host` through the shim's proxy, held open for `ms`.
+const tlsHolder = (host: string, ms: number) => `
+const s = require('net').connect(3128, '127.0.0.1', () => s.write('CONNECT ${host}:443 HTTP/1.1\\r\\nHost: ${host}:443\\r\\n\\r\\n'));
+let h = '';
+const onData = (c) => {
+  h += c;
+  if (!h.includes('\\r\\n\\r\\n')) return;
+  s.removeListener('data', onData);
+  if (!h.startsWith('HTTP/1.1 200')) { console.log('ERR ' + h); process.exit(1); }
+  const t = require('tls').connect({ socket: s, servername: '${host}' }, () => console.log('held'));
+  t.on('error', (e) => { console.log('ERR ' + e.message); process.exit(1); });
+  setTimeout(() => process.exit(0), ${ms});
+};
+s.on('data', onData);
+s.on('error', (e) => { console.log('ERR ' + e.message); process.exit(1); });`;
+
 describe.skipIf(!RUN)('workspace mTLS link (real gateway + runner image)', () => {
   let ud: string;
   let manager: GatewayManager;
@@ -246,5 +262,14 @@ describe.skipIf(!RUN)('workspace mTLS link (real gateway + runner image)', () =>
     expect(r.out).toContain('claude-fleet: this workspace requires TLS');
     const ok = await exec(workspaceId, ['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '15', 'https://example.com']);
     expect(ok.out.trim()).toMatch(/^[23]\d\d$/);
+
+    // Tunnels opened while another is live reach their own destination.
+    await exec(workspaceId, ['sh', '-c', 'nohup node -e "$0" > /tmp/held.log 2>&1 &', tlsHolder('example.com', 60_000)]);
+    await until('held tls session', () => exec(workspaceId, ['cat', '/tmp/held.log']), (x) => x.out.includes('held') || x.out.includes('ERR'), 30_000);
+    for (const url of ['https://registry.npmjs.org/', 'https://github.com/', 'https://example.com/']) {
+      const r = await exec(workspaceId, ['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '15', url]);
+      expect(r.out.trim(), url).toMatch(/^[23]\d\d$/);
+    }
+    expect((await exec(workspaceId, ['cat', '/tmp/held.log'])).out.trim()).toBe('held');
   }, 150_000);
 });
