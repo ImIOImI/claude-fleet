@@ -17,6 +17,19 @@ COPY broker/ .
 # the runtime image small (~6 MB instead of ~20 MB).
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/broker ./cmd/broker
 
+# ─── Stage 1b: fleet-shim (static musl) ──────────────────────────────────
+# The workspace end of the mTLS link to the network gateway (shim/README.md).
+# The broker starts it only when FLEET_SHIM_GATEWAY is set. Same rust:alpine
+# pin as docker/gateway/Dockerfile (docker/versions.yaml gatekeeper_rust).
+FROM rust:1.91-alpine@sha256:45c1c35cd364b8055e9e86f8ecd3e8c874b2dcb658d8a4f94b5d111aa0d651a2 AS shim-build
+RUN apk add --no-cache musl-dev
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
+WORKDIR /src/shim
+COPY shim/ ./
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/shim/target \
+    cargo build --release --locked && install -D target/release/fleet-shim /out/fleet-shim
+
 # ─── Stage 2: runtime image ──────────────────────────────────────────────
 FROM node:22-bookworm-slim
 
@@ -85,7 +98,8 @@ RUN userdel -r node 2>/dev/null || rm -rf /home/node \
 # Drop the broker binary in PATH. World-executable so any host UID
 # (set via docker run --user) can run it.
 COPY --from=broker-build /out/broker /usr/local/bin/broker
-RUN chmod 0755 /usr/local/bin/broker
+COPY --from=shim-build /out/fleet-shim /usr/local/bin/fleet-shim
+RUN chmod 0755 /usr/local/bin/broker /usr/local/bin/fleet-shim
 
 # Pre-create /run/broker so the broker doesn't need to mkdir it at
 # startup as a non-root user. World-writable so any host UID can own files

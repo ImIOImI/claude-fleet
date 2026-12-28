@@ -24,6 +24,11 @@
 //	                              127.0.0.1) and the remote workspace pod
 //	                              (behind the Istio sidecar).
 //	                              (default: unset → unix)
+//	CLAUDE_FLEET_BROKER_TCP_ADDR  ip:port to listen on instead (wins over _PORT);
+//	                              linked workspaces use 127.0.0.1:7070, reached
+//	                              only through fleet-shim's broker pool.
+//	FLEET_SHIM_GATEWAY            if set, run /usr/local/bin/fleet-shim (FLEET_SHIM_BIN)
+//	                              as a supervised child; it reads the other FLEET_SHIM_* vars.
 //	CLAUDE_FLEET_BROKER_TOKEN     TCP only: every connection must open with
 //	                              AUTH {token}. Unset → unauthenticated (legacy
 //	                              containers, mesh) with a warning off-mesh.
@@ -109,6 +114,13 @@ func main() {
 	// Keeps it out of sessions' env (and so out of transcripts).
 	_ = os.Unsetenv("CLAUDE_FLEET_BROKER_TOKEN")
 
+	shimDone := make(chan struct{})
+	if sup := newShimSupervisor(os.Getenv, log.Printf); sup != nil {
+		go func() { sup.Run(ctx); close(shimDone) }()
+	} else {
+		close(shimDone)
+	}
+
 	bus := &notify.Bus{}
 	mgr := session.NewManager(session.ManagerConfig{ClaudeExec: claudeExec, RingBufBytes: ringBytes, OnChange: bus.Notify,
 		Script: session.ScriptConfig{DirRoot: scriptDir}})
@@ -151,6 +163,8 @@ func main() {
 		_ = ctlLn.Close()
 	}
 	mgr.CloseAll()
+	cancel()
+	<-shimDone
 	log.Print("exited")
 }
 

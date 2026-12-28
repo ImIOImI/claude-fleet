@@ -1,0 +1,77 @@
+name: shim
+
+# fleet-shim (shim/README.md). Not a required check, so a workflow-level path
+# filter is safe here (build-app.yml explains why required checks can't use one).
+on:
+  pull_request:
+    paths:
+      - 'shim/**'
+      - 'gatekeeper/**'
+      - '.github/workflows/shim.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'shim/**'
+      - 'gatekeeper/**'
+      - '.github/workflows/shim.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ENVOY_VERSION: 1.40.2
+  ENVOY_SHA256: 1d64506e25c1844f146162ddb2ece7010fa4e784faddb40a079021491f1f03cc
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
+      - name: Toolchain
+        working-directory: shim
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup component add clippy rustfmt && rustup target add x86_64-unknown-linux-musl
+        working-directory: shim
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            shim
+            gatekeeper
+
+      - name: fmt
+        working-directory: shim
+        run: cargo fmt --check
+
+      - name: clippy
+        working-directory: shim
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # tests/envoy.rs runs the real shim against fleet-gatekeeper and Envoy.
+      - name: Envoy
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/envoy" "https://github.com/envoyproxy/envoy/releases/download/v${ENVOY_VERSION}/envoy-${ENVOY_VERSION}-linux-x86_64"
+          echo "${ENVOY_SHA256}  $RUNNER_TEMP/envoy" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/envoy"
+      - name: gatekeeper
+        working-directory: gatekeeper
+        run: cargo build --locked
+
+      - name: cargo test
+        working-directory: shim
+        env:
+          ENVOY_BIN: ${{ runner.temp }}/envoy
+          GATEKEEPER_BIN: ${{ github.workspace }}/gatekeeper/target/debug/fleet-gatekeeper
+        run: cargo test --locked -- --nocapture
+
+      # D288 against the static musl build the runner image ships.
+      - name: footprint
+        working-directory: shim
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          FLEET_SHIM_BIN="$PWD/target/x86_64-unknown-linux-musl/release/fleet-shim" \
+            cargo test --release --locked --test footprint -- --ignored --nocapture

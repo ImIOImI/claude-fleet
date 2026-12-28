@@ -75,6 +75,7 @@ on:
       - 'src/main/embedderClient.ts'
       - 'embedder/**'
       - 'gatekeeper/**'
+      - 'shim/**'
       - 'src/main/transcriptIndexCore.ts'
       - 'src/main/chapters.ts'
       - 'src/main/publish/protocol.ts'
@@ -131,6 +132,21 @@ jobs:
           # Read the cache the publish workflow populates on main; don't write
           # it back (PRs shouldn't evict publish's shared GHA cache entries).
           cache-from: type=gha,scope=base-amd64
+
+      # fleet-shim is in the image, static, within D288's 4 MB, and the broker
+      # supervises it when FLEET_SHIM_GATEWAY is set (here it exits on the missing
+      # cert dir and the broker logs the restart).
+      - name: Smoke fleet-shim
+        run: |
+          docker run --rm --entrypoint fleet-shim "$BASE_REF" --version
+          size=$(docker run --rm --entrypoint stat "$BASE_REF" -c %s /usr/local/bin/fleet-shim)
+          echo "fleet-shim: $size bytes"; test "$size" -le 4000000
+          cid=$(docker run -d -e FLEET_SHIM_GATEWAY=cf-gateway:7443 -e FLEET_SHIM_CERT_DIR=/nonexistent "$BASE_REF")
+          sleep 3
+          logs=$(docker logs "$cid" 2>&1); docker rm -f "$cid" >/dev/null
+          echo "$logs"
+          grep -q 'fleet-shim: cert dir' <<<"$logs"
+          grep -q 'fleet-shim exited' <<<"$logs"
 
       - name: Build devops (amd64) FROM local base
         uses: docker/build-push-action@v5

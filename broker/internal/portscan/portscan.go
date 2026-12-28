@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -204,7 +205,7 @@ func KillTree(port uint16, roots map[int]string, grace time.Duration) error {
 	if owner == 0 {
 		return fmt.Errorf("no resolvable owner for port %d", port)
 	}
-	if isSelfOrAncestor(owner, os.Getpid(), procPpid) {
+	if isSelfOrAncestor(owner, os.Getpid(), procPpid) || IsExcluded(owner) {
 		return ErrBrokerPort
 	}
 	root := subtreeRoot(owner, roots, procPpid)
@@ -232,8 +233,21 @@ func KillTree(port uint16, roots map[int]string, grace time.Duration) error {
 	return nil
 }
 
-// ErrBrokerPort refuses a kill whose target would include this process.
+// ErrBrokerPort refuses a kill whose target would include this process or an excluded one.
 var ErrBrokerPort = errors.New("port belongs to the broker")
+
+var excluded sync.Map
+
+// Exclude makes pid count as the broker's own (fleet-shim): never listed, never killed.
+func Exclude(pid int) { excluded.Store(pid, struct{}{}) }
+
+// Unexclude undoes Exclude once that process has exited.
+func Unexclude(pid int) { excluded.Delete(pid) }
+
+func IsExcluded(pid int) bool {
+	_, ok := excluded.Load(pid)
+	return ok
+}
 
 // isSelfOrAncestor reports whether pid is self or one of self's ancestors.
 func isSelfOrAncestor(pid, self int, ppid func(int) (int, bool)) bool {
@@ -251,13 +265,13 @@ func isSelfOrAncestor(pid, self int, ppid func(int) (int, bool)) bool {
 	return false
 }
 
-// WithoutSelf drops ports owned by this process or its ancestors.
+// WithoutSelf drops ports owned by this process, its ancestors, or an excluded pid.
 func WithoutSelf(details []Detail) []Detail { return withoutSelf(details, os.Getpid(), procPpid) }
 
 func withoutSelf(details []Detail, self int, ppid func(int) (int, bool)) []Detail {
 	out := details[:0]
 	for _, d := range details {
-		if d.Pid != 0 && isSelfOrAncestor(d.Pid, self, ppid) {
+		if d.Pid != 0 && (isSelfOrAncestor(d.Pid, self, ppid) || IsExcluded(d.Pid)) {
 			continue
 		}
 		out = append(out, d)
@@ -391,7 +405,7 @@ func KillOwner(port uint16, grace time.Duration) error {
 	if pid == 0 {
 		return fmt.Errorf("no resolvable owner for port %d", port)
 	}
-	if isSelfOrAncestor(pid, os.Getpid(), procPpid) {
+	if isSelfOrAncestor(pid, os.Getpid(), procPpid) || IsExcluded(pid) {
 		return ErrBrokerPort
 	}
 	proc, err := os.FindProcess(pid) // never fails on unix
