@@ -65,9 +65,13 @@ export function NetworkAccessField({ workspaceId, draft, onDraft, disabled }: Pr
     if (!workspaceId) return;
     let on = true;
     window.api.network.get(workspaceId).then((n) => on && setLive(n), (e: unknown) => on && setError(answerError(e)));
-    window.api.network.grants(workspaceId).then((g) => on && setGrants(g), () => undefined);
+    const showGrants = (g: NetworkGrant[]): void => {
+      setNow(Date.now());
+      setGrants(g);
+    };
+    window.api.network.grants(workspaceId).then((g) => on && showGrants(g), () => undefined);
     const offNet = window.api.network.onChanged((c) => c.workspaceId === workspaceId && setLive(c.network));
-    const offGrants = window.api.network.onGrantsChanged((c) => c.workspaceId === workspaceId && setGrants(c.grants));
+    const offGrants = window.api.network.onGrantsChanged((c) => c.workspaceId === workspaceId && showGrants(c.grants));
     return () => {
       on = false;
       offNet();

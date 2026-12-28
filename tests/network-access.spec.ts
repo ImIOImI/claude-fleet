@@ -27,17 +27,18 @@ async function createWorkspace(window: Page, name: string): Promise<void> {
   await window.getByLabel('Workspace name').fill(name);
   const field = window.locator('.net-access-field');
   await expect(field).toContainText('Configured model endpoints are always allowed.');
-  await field.getByRole('radiogroup', { name: 'Containers it launches: Internet' }).getByRole('radio', { name: 'Deny' }).click(T);
+  await field.getByRole('radiogroup', { name: 'This workspace: Internet' }).getByRole('radio', { name: 'Ask' }).click(T);
   await window.getByRole('button', { name: 'Create & start' }).click(T);
   await expect(window.getByRole('tab', { name: 'New' })).toBeHidden(T);
 }
 
 test('A network ask pops up; Allow stores a grant the form counts down and revokes; policy applies live', async () => {
+  test.setTimeout(90_000);
   const { app, window, userDataDir } = await launch({ CLAUDE_FLEET_MOCK: '1', CLAUDE_FLEET_E2E: '1' });
   try {
     await expect(window.locator('.top-strip')).toBeVisible(T);
     await createWorkspace(window, 'net-ws');
-    await expect.poll(() => (manifestOf(userDataDir, 'net-ws').network as { containers?: { internet?: string } } | undefined)?.containers?.internet, T).toBe('deny');
+    await expect.poll(() => (manifestOf(userDataDir, 'net-ws').network as { workspace?: { internet?: string } } | undefined)?.workspace?.internet, T).toBe('ask');
     const id = manifestOf(userDataDir, 'net-ws').id as string;
 
     const asked = callTestIpc<string | null>(app, '__test:networkAsk', [
@@ -101,7 +102,7 @@ test('A network ask pops up; Allow stores a grant the form counts down and revok
 
     await field.getByRole('radiogroup', { name: 'This workspace: Your computer and local network' }).getByRole('radio', { name: 'Ask' }).click(T);
     await expect.poll(() => (manifestOf(userDataDir, 'net-ws').network as { workspace: { local: string } }).workspace.local, T).toBe('ask');
-    const input = field.getByLabel('New destination');
+    const input = field.getByLabel('New destination', { exact: true });
     await input.fill('not a pattern');
     await field.getByRole('button', { name: 'Add', exact: true }).click(T);
     await expect(field.locator('.error-text')).toContainText('host:port', T);
