@@ -27,6 +27,11 @@ run 'uv --version         | sed -n "1p"'
 run 'go version           | sed -n "1p"'
 run 'cargo --version      | sed -n "1p"'
 run 'rustc --version      | sed -n "1p"'
+# The repo's rust-toolchain.toml channel is preinstalled (no download on first
+# cargo), and fleet can build: cargo writes caches under CARGO_HOME.
+run 'd=$(mktemp -d) && cd "$d" && printf "[toolchain]\nchannel = \"1.91\"\n" > rust-toolchain.toml && cargo init -q --name smoke && cargo build -q --offline && ./target/debug/smoke && echo "cargo build as fleet (1.91): ok"'
+run 'd=$(mktemp -d) && cd "$d" && cargo init -q --name smoke && cargo build -q --offline --target "$(uname -m)-unknown-linux-musl" && echo "musl target: ok"'
+run 'touch "$RUSTUP_HOME/.w" "$CARGO_HOME/.w" && echo "rustup/cargo homes writable: ok"'
 run 'command -v Xvfb xvfb-run'
 run '/sbin/ldconfig -p | grep -q "libgtk-3.so.0 " && echo "libgtk-3: ok"'
 run 'xvfb-run -a true && echo "xvfb-run: ok"'

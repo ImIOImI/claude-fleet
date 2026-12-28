@@ -16,7 +16,7 @@ FROM ${BASE_IMAGE}
 # --build-arg from that file so there's one source of truth.
 ARG GH_VERSION=2.87.3
 ARG GO_VERSION=1.27.4
-ARG RUST_VERSION=1.84.0
+ARG RUST_VERSION=1.91
 ARG UV_VERSION=0.5.14
 
 # Capability metadata — claude-fleet surfaces image labels as searchable chips
