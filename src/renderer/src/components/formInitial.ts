@@ -37,6 +37,7 @@ export function workspaceToFormInitial(
     remoteControl: w.kind === 'container' ? w.remoteControl : undefined,
     awsRoles: w.kind === 'container' ? w.awsRoles ?? [] : undefined,
     githubAccess: w.kind === 'container' ? w.githubAccess ?? null : undefined,
+    githubTokenLifetime: w.kind === 'container' ? w.githubTokenLifetime ?? null : undefined,
     mirror: w.mirror,
     accessibility: w.accessibility,
     inbox: w.inbox,

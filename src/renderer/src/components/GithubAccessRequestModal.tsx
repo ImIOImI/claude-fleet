@@ -7,6 +7,7 @@ import type { GithubAccessLevel, GithubAccessRequestView, GithubGrantDuration } 
 import { DEFAULT_GITHUB_GRANT_DURATION } from '../../../preload/githubTokenTypes';
 import { CI_LEVEL_WARNING, LEVELS, allowLabel, isCautionLevel, levelLabel, scopeLabel, timeoutLine } from '../githubAccessView';
 import { AccessRequestShell, useAccessRequestPopup } from './AccessRequestShell';
+import { minutesLabel } from '../githubTokenLifetimeView';
 
 interface Props {
   request: GithubAccessRequestView;
@@ -15,6 +16,58 @@ interface Props {
 }
 
 export function GithubAccessRequestModal({ request, more }: Props) {
+  return request.kind === 'lifetime' ? <LifetimeRequest request={request} more={more} /> : <AccessRequest request={request} more={more} />;
+}
+
+/** The longer-token note both kinds show: what was asked for and what agents get without asking. */
+function lifetimeLine(l: { minutes: number; maxMinutes: number }): string {
+  return `Asks for one token that lasts ${minutesLabel(l.minutes)}. This workspace's agents get up to ${minutesLabel(l.maxMinutes)} without asking; Allow approves this one token only.`;
+}
+
+/** The repo is covered; only a token longer than the workspace's agent maximum is asked for. */
+function LifetimeRequest({ request, more }: Props) {
+  const { busy, armed, error, now, run } = useAccessRequestPopup(`${request.id}\n${request.lifetime?.minutes}`);
+  const l = request.lifetime ?? { minutes: 0, maxMinutes: 0 };
+  return (
+    <AccessRequestShell
+      titleId="gh-req-title"
+      whoId="gh-req-who"
+      title="GitHub token lifetime request"
+      more={more}
+      who={
+        <>
+          Workspace <b>{request.workspaceName}</b>
+          {request.tabName && <> (tab “{request.tabName}”)</>} wants a longer token for
+        </>
+      }
+      target={
+        <div className="gh-req-repo">
+          <span className="gh-req-name">{request.repo}</span>
+          <span className="gh-req-op">
+            {request.op} · {minutesLabel(l.minutes)}
+          </span>
+        </div>
+      }
+      reason={
+        request.reason && (
+          <div className="gh-req-reason">
+            <span className="k">Agent's reason</span>
+            {request.reason}
+          </div>
+        )
+      }
+      afterDuration={<p className="form-hint gh-req-lifetime">{lifetimeLine(l)}</p>}
+      error={error}
+      footHint={timeoutLine(request.timeoutAt, now)}
+      allowLabel={`Allow one ${minutesLabel(l.minutes)} token`}
+      busy={busy}
+      armed={armed}
+      onAnswer={(allow) => void run(() => window.api.github.answerAccessRequest(request.id, allow ? { allow: true, lifetime: true } : { allow: false }))}
+    />
+  );
+}
+
+function AccessRequest({ request, more }: Props) {
   const [duration, setDuration] = useState<GithubGrantDuration>(DEFAULT_GITHUB_GRANT_DURATION);
   const [level, setLevel] = useState<GithubAccessLevel>(request.level);
   const [scope, setScope] = useState<'repo' | 'owner'>('repo');
@@ -99,7 +152,12 @@ export function GithubAccessRequestModal({ request, more }: Props) {
           </div>
         </div>
       }
-      caution={isCautionLevel(level) && <div className="gh-caution">{CI_LEVEL_WARNING}</div>}
+      caution={
+        <>
+          {request.lifetime && <p className="form-hint gh-req-lifetime">{lifetimeLine(request.lifetime)}</p>}
+          {isCautionLevel(level) && <div className="gh-caution">{CI_LEVEL_WARNING}</div>}
+        </>
+      }
       error={error}
       footHint={timeoutLine(request.timeoutAt, now)}
       allowLabel={allowLabel(duration)}

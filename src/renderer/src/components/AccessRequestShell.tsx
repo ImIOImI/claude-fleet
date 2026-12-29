@@ -52,8 +52,9 @@ interface Props {
   target: ReactNode;
   reason: ReactNode;
   beforeDuration?: ReactNode;
-  duration: AccessGrantDuration;
-  onDuration: (d: AccessGrantDuration) => void;
+  /** Omitted for a one-time approval: no duration row. */
+  duration?: AccessGrantDuration;
+  onDuration?: (d: AccessGrantDuration) => void;
   /** Durations offered but not allowed here, with the reason as a tooltip. */
   disabledDurations?: Partial<Record<AccessGrantDuration, string>>;
   afterDuration?: ReactNode;
@@ -83,28 +84,30 @@ export function AccessRequestShell(p: Props) {
           {p.target}
           {p.reason}
           {p.beforeDuration}
-          <div>
-            <div className="gh-req-lbl">Allow for</div>
-            <div className="gh-req-dur" role="radiogroup" aria-label="Duration">
-              {ACCESS_GRANT_DURATIONS.map((d) => {
-                const off = p.disabledDurations?.[d.value];
-                return (
-                  <button
-                    key={d.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={p.duration === d.value}
-                    className={[d.value === 'forever' ? 'forever' : '', p.duration === d.value ? 'on' : ''].filter(Boolean).join(' ') || undefined}
-                    disabled={p.busy || !!off}
-                    title={off}
-                    onClick={() => p.onDuration(d.value)}
-                  >
-                    {d.label}
-                  </button>
-                );
-              })}
+          {p.duration && p.onDuration && (
+            <div>
+              <div className="gh-req-lbl">Allow for</div>
+              <div className="gh-req-dur" role="radiogroup" aria-label="Duration">
+                {ACCESS_GRANT_DURATIONS.map((d) => {
+                  const off = p.disabledDurations?.[d.value];
+                  return (
+                    <button
+                      key={d.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={p.duration === d.value}
+                      className={[d.value === 'forever' ? 'forever' : '', p.duration === d.value ? 'on' : ''].filter(Boolean).join(' ') || undefined}
+                      disabled={p.busy || !!off}
+                      title={off}
+                      onClick={() => p.onDuration?.(d.value)}
+                    >
+                      {d.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
           {p.afterDuration}
           {p.caution}
           {p.error && <div className="form-hint error-text">{p.error}</div>}

@@ -1,8 +1,11 @@
 // Settings › Account: GitHub device-flow sign-in and sign-out, then AWS. Each action
 // applies at once (no batch Save). This panel only ever sees AccountStatus.
 import { useEffect, useRef, useState } from 'react';
-import type { AccountStatus, GithubClientIdSetting, GithubClientSecretStatus, GithubReadiness, SignInStart } from '../../../preload';
+import type { AccountStatus, GithubClientIdSetting, GithubClientSecretStatus, GithubReadiness, GithubTokenLifetimeView, SignInStart } from '../../../preload';
+import { GithubTokenLifetimeFields } from './GithubTokenLifetimeFields';
+import { draftFromLifetime, lifetimeFromDraft, sameLifetime, type LifetimeDraft } from '../githubTokenLifetimeView';
 import { GITHUB_CLIENT_ID_ENV } from '../../../preload/githubClientId';
+import { resolveGithubTokenLifetime } from '../../../preload/githubTokenTypes';
 import { AwsAccountSection } from './AwsAccountSection';
 import { AwsRolesCatalog } from './AwsRolesCatalog';
 import { accountAvatar, accountControls, clientIdDraftError, clientIdField, countdown, driveSignIn, loadAccount, packagesNote, parseIdentityError, ssoPrompt, type SignInRun } from '../accountView';
@@ -35,8 +38,39 @@ export function AccountSettings({
   const [secretBusy, setSecretBusy] = useState(false);
   const [secretError, setSecretError] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<GithubReadiness | null>(null);
+  const [lifetime, setLifetime] = useState<GithubTokenLifetimeView | null>(null);
+  const [lifetimeDraft, setLifetimeDraft] = useState<LifetimeDraft>(() => draftFromLifetime(undefined));
+  const [lifetimeBusy, setLifetimeBusy] = useState(false);
+  const [lifetimeError, setLifetimeError] = useState<string | null>(null);
   const run = useRef<ActiveRun | null>(null);
   const mounted = useRef(true);
+
+  async function loadLifetime(): Promise<void> {
+    try {
+      const v = await window.api.github.tokenLifetime();
+      if (!mounted.current) return;
+      setLifetime(v);
+      setLifetimeDraft(draftFromLifetime(v.global));
+    } catch {
+      /* the fields stay empty; tokens still get the defaults */
+    }
+  }
+
+  async function saveLifetime(clear: boolean): Promise<void> {
+    const parsed = lifetimeFromDraft(lifetimeDraft);
+    if (!clear && !parsed.ok) return;
+    setLifetimeBusy(true);
+    setLifetimeError(null);
+    try {
+      const v = await window.api.github.setTokenLifetime(clear || !parsed.ok ? null : parsed.value);
+      setLifetime(v);
+      setLifetimeDraft(draftFromLifetime(v.global));
+    } catch (e) {
+      setLifetimeError((e as Error).message);
+    } finally {
+      setLifetimeBusy(false);
+    }
+  }
 
   async function loadWorkspaceTokens(): Promise<void> {
     try {
@@ -109,6 +143,7 @@ export function AccountSettings({
     void load();
     void loadClientId();
     void loadWorkspaceTokens();
+    void loadLifetime();
     const offGithub = window.api.github.onChanged((c) => {
       if (c.cause === 'readiness') void loadWorkspaceTokens();
     });
@@ -250,6 +285,7 @@ export function AccountSettings({
   const secretDraftError = clientSecretDraftError(secretDraft);
   const secretSaved = clientSecretLine(secret);
   const canSaveSecret = !!clientId?.value && !secretBusy && secretDraft.trim() !== '' && secretDraftError === null;
+  const lifetimeDraftParsed = lifetimeFromDraft(lifetimeDraft);
 
   return (
     <div className="new-tab account-tab" role="tabpanel">
@@ -342,6 +378,38 @@ export function AccountSettings({
                 {w.message}
               </p>
             ))}
+            {lifetime && (
+              <div className="gh-lifetime-block">
+                <span className="setting-desc client-id-label">Workspace token lifetime</span>
+                <GithubTokenLifetimeFields
+                  idPrefix="setting-github-lifetime"
+                  draft={lifetimeDraft}
+                  onDraft={setLifetimeDraft}
+                  inherited={resolveGithubTokenLifetime(undefined, undefined)}
+                  inheritedLabel="default"
+                  disabled={lifetimeBusy}
+                />
+                <div className="input-with-button">
+                  <button
+                    type="button"
+                    onClick={() => void saveLifetime(false)}
+                    disabled={lifetimeBusy || !lifetimeDraftParsed.ok || (lifetimeDraftParsed.ok && sameLifetime(lifetimeDraftParsed.value, lifetime.global))}
+                  >
+                    Save
+                  </button>
+                  <button type="button" onClick={() => void saveLifetime(true)} disabled={lifetimeBusy || sameLifetime(lifetime.global, {})}>
+                    Reset
+                  </button>
+                </div>
+                <p className="setting-desc">
+                  A token is revoked this long after it's issued, even if its git or gh command is still running. An agent that
+                  expects a longer operation can ask for more with <code>CLAUDE_FLEET_GH_TOKEN_MINUTES</code>; up to the second
+                  value is granted at once, longer asks you. A workspace can override both under Edit workspace → GitHub access.
+                </p>
+                {!lifetimeDraftParsed.ok && <div className="form-hint error-text">{lifetimeDraftParsed.error}</div>}
+                {lifetimeError && <div className="form-hint error-text">{lifetimeError}</div>}
+              </div>
+            )}
           </div>
         )}
 
