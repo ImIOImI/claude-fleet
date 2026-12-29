@@ -112,6 +112,8 @@ export interface WorkspaceFormSubmit {
   docker?: { enabled: boolean };
   /** Create only, container kind: the network policy; saved workspaces apply it live through network:set. */
   network?: WorkspaceNetwork;
+  /** Container kind only: Remote Control (lifts the image's DISABLE_TELEMETRY); undefined ⇒ off. */
+  remoteControl?: { enabled: boolean };
   /** Durable-transcript-mirror defaults for this workspace. */
   mirror: WorkspaceMirror;
   /**
@@ -265,6 +267,7 @@ export function WorkspaceForm({
   }, [focusSection]);
   const [mountRows, setMountRows] = useState<MountRow[]>(() => rowsFromMounts(initial?.mounts));
   const [dockerEnabled, setDockerEnabled] = useState<boolean>(() => initial?.docker?.enabled === true);
+  const [remoteControlEnabled, setRemoteControlEnabled] = useState<boolean>(() => initial?.remoteControl?.enabled === true);
   const [mountsOpen, setMountsOpen] = useState(false);
   const mountErrors = mountRowErrors(mountRows);
   const updateMountRow = (i: number, patch: Partial<MountRow>) =>
@@ -541,6 +544,7 @@ export function WorkspaceForm({
       mounts: kind === 'container' ? mountsFromRows(mountRows) : undefined,
       docker: kind === 'container' && !isRemote && dockerEnabled ? { enabled: true } : undefined,
       network: kind === 'container' && !isRemote && mode === 'create' ? networkDraft : undefined,
+      remoteControl: kind === 'container' && !isRemote && remoteControlEnabled ? { enabled: true } : undefined,
       awsRoles: kind === 'container' && !isRemote ? formAwsRoles(mode, awsRolesOpened, awsRoles) : undefined,
       githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRules, githubPolicy)) : undefined,
       githubAccessOpened:
@@ -1260,6 +1264,21 @@ export function WorkspaceForm({
             <span>Docker access</span>
           </label>
           <p className="form-hint">Build and run unprivileged containers from this workspace; they see only its own networks and volumes.</p>
+        </div>
+      )}
+
+      {kind === 'container' && !isRemote && (
+        <div className="form-row">
+          <label className="committee-reachable-row">
+            <input
+              type="checkbox"
+              checked={remoteControlEnabled}
+              onChange={(e) => setRemoteControlEnabled(e.target.checked)}
+              disabled={busy}
+            />
+            <span>Remote Control</span>
+          </label>
+          <p className="form-hint">Lets claude&apos;s /remote-control work here. Claude Code requires its telemetry and feature-flag traffic for this, so that traffic is turned back on for this workspace.</p>
         </div>
       )}
 
