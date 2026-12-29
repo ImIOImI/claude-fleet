@@ -923,7 +923,7 @@ describe('GithubTokenBroker token lifetime', () => {
     const approved = new Set<string>();
     const take = vi.fn((ws: string, repo: string, minutes: number) => approved.delete(`${ws} ${repo} ${minutes}`));
     const r = rig({ lifetime: { minutes: 15, agentMaxMinutes: 30 }, takeLifetime: take });
-    expect(await r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 45 })).toEqual({ ask: true });
+    expect(await r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 45 })).toEqual({ ask: true, lifetime: true });
     expect(r.mint).not.toHaveBeenCalled();
     await expect(r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 45, asked: true })).rejects.toThrow(msgAboveAgentMax('acme/api', 45, 30));
     approved.add(`${A} acme/api 45`);

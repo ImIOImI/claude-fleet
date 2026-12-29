@@ -9,18 +9,19 @@ import {
   msgNoAnswer,
   msgPolicyDeny,
   msgVisibility,
+  msgLifetimeDenied,
   type AccessAuditEntry,
   type AccessRequestWorkspace
 } from './accessRequests.js';
 import { accessAuditRow } from './audit.js';
-import type { GithubAccess, GithubAccessRequestView, GithubRule, RepoVisibility } from '../../preload/githubTokenTypes.js';
+import type { GithubAccess, GithubAccessRequestView, GithubRule, GithubTokenLifetime, RepoVisibility } from '../../preload/githubTokenTypes.js';
 
 const A = 'WS_A';
 const B = 'WS_B';
 const MIN = 60_000;
 const rule = (pattern: string, o: Partial<GithubRule> = {}): GithubRule => ({ pattern, public: true, private: true, level: 'write', expiresAt: null, ...o });
 
-function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Record<string, string>; vis?: Record<string, RepoVisibility> } = {}) {
+function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Record<string, string>; vis?: Record<string, RepoVisibility>; lifetime?: GithubTokenLifetime } = {}) {
   let now = 1_000_000;
   let ids = 0;
   const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: { rules: [rule('acme/api')] }, [B]: undefined };
@@ -42,6 +43,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; kinds?: Rec
       return ws(id);
     },
     ...(o.vis ? { visibility: async (repo: string) => { visCalls.push(repo); const v = o.vis![repo]; if (!v) throw new Error('404'); return v; } } : {}),
+    ...(o.lifetime ? { lifetime: async () => o.lifetime! } : {}),
     login: async () => 'octocat',
     tabName: async (_id, session) => (session === 's1' ? 'vpc peering' : null),
     accessChanged: changed,
@@ -387,5 +389,77 @@ describe('access audit', () => {
     await r.flush();
     const all = JSON.stringify(r.logs.map(accessAuditRow)) + JSON.stringify(r.svc.pending());
     expect(all).not.toMatch(/github_pat_|secretpart/);
+  });
+});
+
+describe('GithubAccessRequests token lifetime', () => {
+  const life = { minutes: 15, agentMaxMinutes: 30 };
+
+  it('grants at once a lifetime within the maximum for a covered repo', async () => {
+    const r = rig({ lifetime: life });
+    await expect(r.svc.ask(A, { repo: 'acme/api', level: 'write', minutes: 30 })).resolves.toMatchObject({ granted: true });
+    expect(r.svc.pending()).toEqual([]);
+  });
+
+  it('asks for a longer token on a covered repo, and an approval is taken once', async () => {
+    const r = rig({ lifetime: life });
+    const p = r.svc.ask(A, { repo: 'acme/api', level: 'write', op: 'git push', minutes: 90, session: 's1' });
+    await r.flush();
+    const [req] = r.svc.pending();
+    expect(req).toMatchObject({ kind: 'lifetime', repo: 'acme/api', op: 'git push', tabName: 'vpc peering', lifetime: { minutes: 90, maxMinutes: 30 } });
+    expect(r.svc.takeLifetime(A, 'acme/api', 90)).toBe(false);
+    await r.svc.answer(req.id, { allow: true, lifetime: true });
+    await expect(p).resolves.toMatchObject({ granted: true, level: 'write' });
+    expect(r.access[A]?.rules).toEqual([rule('acme/api')]);
+    expect(r.svc.takeLifetime(A, 'Acme/API', 90)).toBe(true);
+    expect(r.svc.takeLifetime(A, 'acme/api', 90)).toBe(false);
+    expect(r.logs.map((l) => l.outcome)).toEqual(['requested', 'approved']);
+    expect(r.logs.at(-1)).toMatchObject({ lifetimeMinutes: 90 });
+  });
+
+  it('an approval covers the minutes it was for, not more, and lapses after the ask timeout', async () => {
+    const r = rig({ lifetime: life });
+    const p = r.svc.ask(A, { repo: 'acme/api', minutes: 60 });
+    await r.flush();
+    await r.svc.answer(r.svc.pending()[0].id, { allow: true, lifetime: true });
+    await p;
+    expect(r.svc.takeLifetime(A, 'acme/api', 61)).toBe(false);
+    await r.advance(ASK_TIMEOUT_MS + 1);
+    expect(r.svc.takeLifetime(A, 'acme/api', 60)).toBe(false);
+  });
+
+  it('a denial refuses and is remembered', async () => {
+    const r = rig({ lifetime: life });
+    const p = r.svc.ask(A, { repo: 'acme/api', minutes: 90 });
+    await r.flush();
+    await r.svc.answer(r.svc.pending()[0].id, { allow: false });
+    await expect(p).resolves.toEqual({ granted: false, message: msgLifetimeDenied('acme/api', 90) });
+    await expect(r.svc.ask(A, { repo: 'acme/api', minutes: 90 })).resolves.toEqual({ granted: false, message: msgLifetimeDenied('acme/api', 90) });
+    await expect(r.svc.ask(A, { repo: 'acme/api', minutes: 20 })).resolves.toMatchObject({ granted: true });
+  });
+
+  it('asks for repo access and the longer token in one popup', async () => {
+    const r = rig({ lifetime: life });
+    const p = r.svc.ask(A, { repo: 'acme/web', level: 'write', minutes: 90 });
+    await r.flush();
+    const [req] = r.svc.pending();
+    expect(req.kind).toBeUndefined();
+    expect(req.lifetime).toEqual({ minutes: 90, maxMinutes: 30 });
+    await r.svc.answer(req.id, { allow: true, duration: '1h', level: 'write', scope: 'repo' });
+    await expect(p).resolves.toMatchObject({ granted: true });
+    expect(r.svc.takeLifetime(A, 'acme/web', 90)).toBe(true);
+  });
+
+  it('refuses a longer token when the workspace never asks', async () => {
+    const r = rig({ lifetime: life, access: { [A]: { rules: [rule('acme/api')], requests: 'deny' } } });
+    await expect(r.svc.ask(A, { repo: 'acme/api', minutes: 90 })).resolves.toMatchObject({ granted: false });
+    expect(r.svc.pending()).toEqual([]);
+  });
+
+  it('rejects a lifetime answer to an access request', async () => {
+    const r = rig({ lifetime: life });
+    void r.svc.ask(A, { repo: 'acme/web', level: 'write' });
+    await r.flush();
+    await expect(r.svc.answer(r.svc.pending()[0].id, { allow: true, lifetime: true })).rejects.toThrow();
   });
 });

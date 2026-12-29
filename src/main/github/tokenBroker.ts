@@ -168,6 +168,8 @@ export interface GithubTokenReply {
 /** The helper should ask the user (`fleet/githubAsk`), then retry with `asked: true`. */
 export interface GithubAskReply {
   ask: true;
+  /** The repo is covered; the ask is for a token longer than the agent maximum. */
+  lifetime?: true;
 }
 
 interface Outstanding extends JournalEntry {
@@ -306,7 +308,7 @@ export class GithubTokenBroker {
         const take = this.deps.requests?.takeLifetime;
         const approved = p?.asked === true && !!take?.(callerId, repo!, wanted);
         if (!approved) {
-          if (mayAsk && take) return { ask: true };
+          if (mayAsk && take) return { ask: true, lifetime: true };
           this.log({ workspaceId: callerId, repo: repo!, outcome: 'refused', code: 'above-agent-max', login, level, lifetimeMinutes: wanted });
           throw new GithubTokenError(msgAboveAgentMax(repo!, wanted, life.agentMaxMinutes));
         }

@@ -141,12 +141,18 @@ export interface GithubAccessRequestView {
   timeoutAt: number;
   /** The toggles an `owner/*` approval gets: only the repo's visibility when a rule's toggle left it out, else both. */
   ownerScope: GithubToggles;
+  /** 'lifetime': the repo is covered and only a token longer than the agent maximum is asked for. Absent: an access request. */
+  kind?: 'lifetime';
+  /** The token lifetime asked for, when it is longer than the workspace's agent maximum. */
+  lifetime?: { minutes: number; maxMinutes: number };
 }
 
 /** github:answerAccessRequest. */
 export type GithubAccessAnswer =
   | { allow: false }
-  | { allow: true; duration: GithubGrantDuration; level: GithubAccessLevel; scope: 'repo' | 'owner' };
+  | { allow: true; duration: GithubGrantDuration; level: GithubAccessLevel; scope: 'repo' | 'owner' }
+  /** Approves a `kind: 'lifetime'` request: one token of the asked length. */
+  | { allow: true; lifetime: true };
 
 export type GithubReadinessReason = 'ready' | 'no-client-id' | 'not-app-client-id' | 'no-vault' | 'no-secret' | 'signed-out' | 'not-expiring' | 'unavailable';
 

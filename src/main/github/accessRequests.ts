@@ -16,8 +16,11 @@ import {
   matchRule,
   needsVisibility,
   parseGithubRepo,
+  parseRequestedTokenMinutes,
+  resolveGithubTokenLifetime,
   toggleExcluded,
   visibilityMismatch,
+  type GithubTokenLifetime,
   type GithubAccess,
   type GithubAccessAnswer,
   type GithubAccessLevel,
@@ -42,6 +45,9 @@ export const msgPolicyDeny = (repo: string): string =>
   `claude-fleet: ${repo} isn't in this workspace's GitHub access, and this workspace doesn't ask for more. Add it under Edit workspace → GitHub access.`;
 export const msgTooManyPending = (repo: string): string =>
   `claude-fleet: not asking for ${repo}: this workspace already has ${MAX_PENDING_PER_WORKSPACE} GitHub access requests waiting in the app.`;
+export const msgLifetimeDenied = (repo: string, minutes: number): string => `claude-fleet: you denied a ${minutes}-minute GitHub token for ${repo}.`;
+export const msgLifetimePolicyDeny = (repo: string, minutes: number, max: number): string =>
+  `claude-fleet: a ${minutes}-minute GitHub token for ${repo} is longer than this workspace's agent maximum of ${max} min, and this workspace doesn't ask for more. Ask for ${max} or less, or raise the maximum under Edit workspace → GitHub access.`;
 export const msgAsking = (repo: string): string => `claude-fleet: ${repo} isn't in this workspace's access. Asking you in the app… (waits up to 5 min)`;
 /** A rule matched the name but its toggles leave this visibility out. */
 export const msgVisibility = (repo: string, vis: RepoVisibility, rule: GithubToggles & { pattern: string }): string =>
@@ -73,6 +79,8 @@ export interface AccessAuditEntry {
   expiresAt?: number;
   by?: 'user' | 'policy' | 'timer';
   code?: string;
+  /** A token lifetime asked for above the agent maximum. */
+  lifetimeMinutes?: number;
 }
 
 export interface AccessRequestDeps {
@@ -91,6 +99,8 @@ export interface AccessRequestDeps {
   /** A new request opened (not a join): the OS notification. */
   onNewRequest?: (req: GithubAccessRequestView) => void;
   log: (e: AccessAuditEntry) => void;
+  /** The workspace's resolved token lifetime; defaults when absent. */
+  lifetime?: (workspaceId: string) => Promise<GithubTokenLifetime>;
   now?: () => number;
   newId?: () => string;
   setTimer?: (fn: () => void, ms: number) => () => void;
@@ -102,6 +112,8 @@ export interface AskParams {
   op?: unknown;
   reason?: unknown;
   session?: unknown;
+  /** CLAUDE_FLEET_GH_TOKEN_MINUTES from the helper. */
+  minutes?: unknown;
 }
 
 export type AskResult = { granted: true; level: GithubAccessLevel; expiresAt: number | null } | { granted: false; message: string };
@@ -116,6 +128,7 @@ const clip = (v: unknown, n: number): string | null => {
   return s || null;
 };
 const keyOf = accessKey;
+const lifetimeKey = (workspaceId: string, repo: string): string => `${keyOf(workspaceId, repo)}\nlifetime`;
 const isLevel = (v: unknown): v is GithubAccessLevel => typeof v === 'string' && (GITHUB_ACCESS_LEVELS as readonly string[]).includes(v);
 export const togglesLabel = (t: GithubToggles): string => [t.public && 'public', t.private && 'private'].filter(Boolean).join('+');
 
@@ -129,6 +142,8 @@ function withoutRule(a: GithubAccess | undefined, id: string): GithubAccess | un
 export class GithubAccessRequests {
   private readonly queue: AccessRequestQueue<GithubAccessRequestView, AskResult>;
   private readonly grantTimers: GrantTimers;
+  /** Approved longer tokens, one each, until taken or ASK_TIMEOUT_MS passes. */
+  private readonly lifetimes = new Map<string, { minutes: number; until: number }>();
   private readonly now: () => number;
   private readonly newId: () => string;
 
@@ -140,7 +155,7 @@ export class GithubAccessRequests {
     this.queue = new AccessRequestQueue({
       now: this.now,
       setTimer,
-      copy: (v) => ({ ...v, ownerScope: { ...v.ownerScope } }),
+      copy: (v) => ({ ...v, ownerScope: { ...v.ownerScope }, ...(v.lifetime ? { lifetime: { ...v.lifetime } } : {}) }),
       onChanged: (list) => deps.onPendingChanged(list)
     });
   }
@@ -155,6 +170,23 @@ export class GithubAccessRequests {
     return this.queue.recentlyDenied(keyOf(workspaceId, r));
   }
 
+  /** Takes the approval for one token of at least `minutes` on `repo`; false when there is none (or it lapsed). */
+  takeLifetime(workspaceId: string, repo: string, minutes: number): boolean {
+    const r = parseGithubRepo(repo);
+    if (!r || !this.hasLifetime(workspaceId, r, minutes)) return false;
+    this.lifetimes.delete(keyOf(workspaceId, r));
+    return true;
+  }
+
+  private hasLifetime(workspaceId: string, repo: string, minutes: number): boolean {
+    const a = this.lifetimes.get(keyOf(workspaceId, repo));
+    return !!a && a.until > this.now() && minutes <= a.minutes;
+  }
+
+  private allowLifetime(workspaceId: string, repo: string, minutes: number): void {
+    this.lifetimes.set(keyOf(workspaceId, repo), { minutes, until: this.now() + ASK_TIMEOUT_MS });
+  }
+
   /** Resolves when the workspace covers `repo` at `level`, the user answers, or ASK_TIMEOUT_MS passes. */
   async ask(callerId: string, params: AskParams): Promise<AskResult> {
     const ws = await this.deps.readWorkspace(callerId);
@@ -167,6 +199,12 @@ export class GithubAccessRequests {
     const now = this.now();
     const access = ws.githubAccess;
     const policy = access?.requests ?? 'ask';
+    const wanted = parseRequestedTokenMinutes(params.minutes);
+    const life = this.deps.lifetime ? await this.deps.lifetime(callerId) : resolveGithubTokenLifetime(undefined, undefined);
+    const longer = wanted !== null && wanted > life.agentMaxMinutes && !this.hasLifetime(callerId, repo, wanted) ? { minutes: wanted, maxMinutes: life.agentMaxMinutes } : null;
+    const session = typeof params.session === 'string' && /^[\w-]{1,128}$/.test(params.session) ? params.session : null;
+    const ifLonger = (g: AskResult): Promise<AskResult> | AskResult =>
+      longer && g.granted ? this.askLifetime({ callerId, ws, repo, level: g.level, op, reason, session, policy, longer }) : g;
     const lookup = (): Promise<RepoVisibility | null> => (this.deps.visibility ? this.deps.visibility(repo).catch(() => null) : Promise.resolve(null));
     const covered = (v: RepoVisibility | null): AskResult | null => {
       const have = effectiveLevel(access, repo, now, v);
@@ -178,7 +216,7 @@ export class GithubAccessRequests {
     const needVis = needsVisibility(access, repo, now);
     if (!needVis) {
       const g = covered(null);
-      if (g) return g;
+      if (g) return ifLonger(g);
     }
     if (this.recentlyDenied(callerId, repo)) {
       this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'recently-denied' });
@@ -187,7 +225,7 @@ export class GithubAccessRequests {
     let vis = needVis ? await lookup() : null;
     if (needVis) {
       const g = covered(vis);
-      if (g) return g;
+      if (g) return ifLonger(g);
     }
     const mismatch = visibilityMismatch(access, repo, now, vis);
     const refusal = mismatch && vis ? msgVisibility(repo, vis, mismatch) : msgPolicyDeny(repo);
@@ -201,7 +239,7 @@ export class GithubAccessRequests {
     }
     const key = keyOf(callerId, repo);
     const joined = this.queue.get(key);
-    if (joined) return this.join(joined, { level, op, reason });
+    if (joined) return this.join(joined, { level, op, reason, longer });
     const tooMany = (): AskResult | null => {
       if (this.pendingFor(callerId) < MAX_PENDING_PER_WORKSPACE) return null;
       this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code: 'too-many-pending', ...(vis ? { visibility: vis } : {}) });
@@ -212,11 +250,10 @@ export class GithubAccessRequests {
     // No rule names the repo, so its visibility changes nothing above; the popup shows it.
     if (!needVis) vis = await lookup();
     const seen = vis ? { visibility: vis } : {};
-    const session = typeof params.session === 'string' && /^[\w-]{1,128}$/.test(params.session) ? params.session : null;
     const tabName = session && this.deps.tabName ? await this.deps.tabName(callerId, session).catch(() => null) : null;
     // A request for the same key, or others for this workspace, may have opened while visibility and the tab name were read.
     const raced = this.queue.get(key);
-    if (raced) return this.join(raced, { level, op, reason });
+    if (raced) return this.join(raced, { level, op, reason, longer });
     const late = tooMany();
     if (late) return late;
     const view: GithubAccessRequestView = {
@@ -231,10 +268,11 @@ export class GithubAccessRequests {
       reason,
       createdAt: now,
       timeoutAt: now + ASK_TIMEOUT_MS,
-      ownerScope: mismatch && vis ? { public: vis === 'public', private: vis !== 'public' } : { public: true, private: true }
+      ownerScope: mismatch && vis ? { public: vis === 'public', private: vis !== 'public' } : { public: true, private: true },
+      ...(longer ? { lifetime: longer } : {})
     };
     const result = this.queue.open(key, view, ASK_TIMEOUT_MS, (k, p) => this.timeOut(k, p));
-    this.log({ workspaceId: callerId, repo, outcome: 'requested', level, op, ...seen, ...(reason ? { reason } : {}) });
+    this.log({ workspaceId: callerId, repo, outcome: 'requested', level, op, ...seen, ...(reason ? { reason } : {}), ...(longer ? { lifetimeMinutes: longer.minutes } : {}) });
     this.pendingChanged();
     try {
       this.deps.onNewRequest?.({ ...view });
@@ -244,7 +282,62 @@ export class GithubAccessRequests {
     return result;
   }
 
-  private join(p: Pending, o: { level: GithubAccessLevel; op: string; reason: string | null }): Promise<AskResult> {
+  /** The repo is covered; only a token longer than the agent maximum needs the user. */
+  private async askLifetime(o: {
+    callerId: string;
+    ws: AccessRequestWorkspace;
+    repo: string;
+    level: GithubAccessLevel;
+    op: string;
+    reason: string | null;
+    session: string | null;
+    policy: string;
+    longer: { minutes: number; maxMinutes: number };
+  }): Promise<AskResult> {
+    const { callerId, repo, level, op, reason, longer } = o;
+    const refuse = (message: string, code: string, by?: 'policy'): AskResult => {
+      this.log({ workspaceId: callerId, repo, outcome: 'refused', level, op, code, lifetimeMinutes: longer.minutes, ...(by ? { by } : {}) });
+      return { granted: false, message };
+    };
+    if (o.policy === 'deny') return refuse(msgLifetimePolicyDeny(repo, longer.minutes, longer.maxMinutes), 'policy-deny', 'policy');
+    const key = lifetimeKey(callerId, repo);
+    if (this.queue.recentlyDenied(key)) return refuse(msgLifetimeDenied(repo, longer.minutes), 'recently-denied');
+    const joined = this.queue.get(key);
+    if (joined) return this.join(joined, { level, op, reason, longer });
+    if (this.pendingFor(callerId) >= MAX_PENDING_PER_WORKSPACE) return refuse(msgTooManyPending(repo), 'too-many-pending');
+    const tabName = o.session && this.deps.tabName ? await this.deps.tabName(callerId, o.session).catch(() => null) : null;
+    const raced = this.queue.get(key);
+    if (raced) return this.join(raced, { level, op, reason, longer });
+    const now = this.now();
+    const view: GithubAccessRequestView = {
+      id: this.newId(),
+      workspaceId: callerId,
+      workspaceName: o.ws.name,
+      tabName,
+      repo,
+      op,
+      visibility: null,
+      level,
+      reason,
+      createdAt: now,
+      timeoutAt: now + ASK_TIMEOUT_MS,
+      ownerScope: { public: true, private: true },
+      kind: 'lifetime',
+      lifetime: longer
+    };
+    const result = this.queue.open(key, view, ASK_TIMEOUT_MS, (k, p) => this.timeOut(k, p));
+    this.log({ workspaceId: callerId, repo, outcome: 'requested', level, op, lifetimeMinutes: longer.minutes, ...(reason ? { reason } : {}) });
+    this.pendingChanged();
+    try {
+      this.deps.onNewRequest?.({ ...view, lifetime: { ...longer } });
+    } catch {
+      /* a notification never fails a request */
+    }
+    return result;
+  }
+
+  private join(p: Pending, o: { level: GithubAccessLevel; op: string; reason: string | null; longer?: { minutes: number; maxMinutes: number } | null }): Promise<AskResult> {
+    if (o.longer && (!p.view.lifetime || o.longer.minutes > p.view.lifetime.minutes)) p.view.lifetime = { ...o.longer };
     if (githubLevelRank(o.level) > githubLevelRank(p.view.level)) p.view.level = o.level;
     if (!p.view.reason && o.reason) p.view.reason = o.reason;
     this.log({ workspaceId: p.view.workspaceId, repo: p.view.repo, outcome: 'joined', level: o.level, op: o.op, ...(o.reason ? { reason: o.reason } : {}) });
@@ -268,6 +361,7 @@ export class GithubAccessRequests {
     if (!entry) throw new Error('This request is no longer waiting.');
     const [key, p] = entry;
     const answer = validateAnswer(raw);
+    if (answer.allow && ('lifetime' in answer) !== (p.view.kind === 'lifetime')) throw new Error('Malformed answer');
     await this.queue.answering(key, p, () => this.apply(key, p, answer), () => this.timeOut(key, p));
   }
 
@@ -275,12 +369,27 @@ export class GithubAccessRequests {
     const { workspaceId, repo } = p.view;
     const login = (await this.deps.login().catch(() => null)) ?? undefined;
     const seen = p.view.visibility ? { visibility: p.view.visibility } : {};
+    const life = p.view.lifetime;
+    if (p.view.kind === 'lifetime' && life) {
+      const base = { workspaceId, repo, level: p.view.level, op: p.view.op, login, by: 'user' as const, lifetimeMinutes: life.minutes };
+      if (!answer.allow) {
+        this.queue.deny(key, DENY_MEMORY_MS);
+        this.log({ ...base, outcome: 'denied' });
+        this.settle(key, { granted: false, message: msgLifetimeDenied(repo, life.minutes) }, p);
+        return;
+      }
+      this.allowLifetime(workspaceId, repo, life.minutes);
+      this.log({ ...base, outcome: 'approved' });
+      this.settle(key, { granted: true, level: p.view.level, expiresAt: null }, p);
+      return;
+    }
     if (!answer.allow) {
       this.queue.deny(key, DENY_MEMORY_MS);
       this.log({ workspaceId, repo, outcome: 'denied', level: p.view.level, op: p.view.op, login, by: 'user', ...seen });
       this.settle(key, { granted: false, message: msgDenied(repo) }, p);
       return;
     }
+    if (!('scope' in answer)) throw new Error('Malformed answer');
     const owner = answer.scope === 'owner';
     const pattern = owner ? `${repo.slice(0, repo.indexOf('/'))}/*` : repo;
     const toggles: GithubToggles = owner ? p.view.ownerScope : { public: true, private: true };
@@ -301,9 +410,10 @@ export class GithubAccessRequests {
       return;
     }
     if (rule.id) this.schedule(workspaceId, rule);
+    if (life) this.allowLifetime(workspaceId, repo, life.minutes);
     this.log({
       workspaceId, repo, outcome: 'approved', level: rule.level, duration: answer.duration, pattern, toggles: togglesLabel(toggles),
-      op: p.view.op, login, by: 'user', ...seen, ...(rule.expiresAt !== null ? { expiresAt: rule.expiresAt } : {})
+      op: p.view.op, login, by: 'user', ...seen, ...(rule.expiresAt !== null ? { expiresAt: rule.expiresAt } : {}), ...(life ? { lifetimeMinutes: life.minutes } : {})
     });
     this.deps.accessChanged(workspaceId);
     this.settle(key, { granted: true, level: rule.level, expiresAt: rule.expiresAt }, p);
@@ -379,6 +489,7 @@ function validateAnswer(raw: unknown): GithubAccessAnswer {
   if (!a || typeof a !== 'object') throw new Error('Malformed answer');
   if (a.allow === false) return { allow: false };
   if (a.allow !== true) throw new Error('Malformed answer');
+  if (a.lifetime === true) return { allow: true, lifetime: true };
   if (!GITHUB_GRANT_DURATIONS.some((d) => d.value === a.duration)) throw new Error('Unknown duration');
   if (!isLevel(a.level)) throw new Error('Unknown level');
   if (a.scope !== 'repo' && a.scope !== 'owner') throw new Error('Unknown scope');

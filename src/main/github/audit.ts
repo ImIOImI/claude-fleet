@@ -30,6 +30,7 @@ export function auditRow(e: TokenBrokerLogEntry): GithubAuditRow {
     cause: e.cause,
     githubMessage: e.githubMessage,
     attempt: e.attempt === undefined ? undefined : String(e.attempt),
+    lifetimeMinutes: e.lifetimeMinutes === undefined ? undefined : String(e.lifetimeMinutes),
     retry: e.retry
   };
   return {
@@ -57,7 +58,8 @@ export function accessAuditRow(e: AccessAuditEntry): GithubAuditRow {
     login: e.login,
     expiresAt: iso(e.expiresAt),
     by: e.by,
-    code: e.code
+    code: e.code,
+    lifetimeMinutes: e.lifetimeMinutes === undefined ? undefined : String(e.lifetimeMinutes)
   };
   const message = `github access ${e.outcome} for ${e.repo}${e.pattern && e.pattern !== e.repo ? ` (${e.pattern})` : ''}${e.duration ? ` for ${e.duration}` : ''}${e.login ? ` by ${e.login}` : ''}`;
   return accessRow('github', e.outcome === 'refused' || e.outcome === 'denied' ? 'warn' : 'info', message, e.workspaceId, fields) as GithubAuditRow;

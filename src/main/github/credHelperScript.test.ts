@@ -360,3 +360,50 @@ describe.skipIf(isWin)('gh shim', () => {
     expect(r.err).toMatch(/gh is not installed/);
   });
 });
+
+describe.skipIf(isWin)('token lifetime', () => {
+  const REVOKED = 'claude-fleet: the GitHub token for acme/api was revoked after 15 min, this workspace\'s token lifetime, while the command was still using it.';
+  const sayWhy: Reply = (q) => (q.method === 'fleet/githubRevoke' ? { result: { revoked: false, message: REVOKED } } : issue(q));
+
+  it('sends CLAUDE_FLEET_GH_TOKEN_MINUTES with the request, and nothing when it is unreadable', async () => {
+    const f = await setup();
+    await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_GH_TOKEN_MINUTES: '90' } });
+    await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_GH_TOKEN_MINUTES: 'soon' } });
+    expect(f.reqs.map((q) => q.params)).toEqual([{ repo: 'Acme/API', op: 'git', minutes: 90 }, { repo: 'Acme/API', op: 'git' }]);
+  });
+
+  it('says it is asking for a longer token when that is what the host asks about', async () => {
+    let first = true;
+    const f = await setup((q) => {
+      if (q.method === 'fleet/githubToken' && first) return (first = false), { result: { ask: true, lifetime: true } };
+      if (q.method === 'fleet/githubAsk') return { result: { granted: true, expiresAt: null } };
+      return issue(q);
+    });
+    const r = await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_GH_TOKEN_MINUTES: '240' } });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("claude-fleet: a 240-minute token for Acme/API is longer than this workspace's agent maximum. Asking you in the app… (waits up to 5 min)\n");
+    expect(f.reqs.map((q) => q.params.minutes)).toEqual([240, 240, 240]);
+  });
+
+  it('erase prints why the host had already revoked the token', async () => {
+    await setup(sayWhy);
+    const r = await run(helper(), ['git-credential', 'erase'], { stdin: 'protocol=https\nhost=github.com\npassword=ghu_abc\n' });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe(REVOKED + '\n');
+  });
+
+  it('gh prints why after a failed command, and stays quiet after one that worked', async () => {
+    await setup(sayWhy);
+    const bin = join(dir, 'real');
+    mkdirSync(bin, { recursive: true });
+    const PATH = `${join(dir, 'bin')}:${bin}:${process.env.PATH ?? ''}`;
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(bin, 'gh'), 0o755);
+    const failed = await run(join(dir, 'bin', 'gh'), ['run', 'watch', '-R', 'acme/api'], { env: { PATH } });
+    expect(failed.code).toBe(1);
+    expect(failed.err).toBe(REVOKED + '\n');
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 0\n');
+    const ok = await run(join(dir, 'bin', 'gh'), ['run', 'watch', '-R', 'acme/api'], { env: { PATH } });
+    expect([ok.code, ok.err]).toEqual([0, '']);
+  });
+});
