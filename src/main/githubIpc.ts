@@ -7,6 +7,9 @@ import { assertRendererWorkspaceId } from './vaultScopes.js';
 import {
   parseGithubPattern,
   validateGithubAccess,
+  validateGithubTokenLifetime,
+  type GithubTokenLifetimeOverride,
+  type GithubTokenLifetimeView,
   type GithubAccess,
   type GithubAccessAnswer,
   type GithubAccessRequestView,
@@ -26,7 +29,11 @@ export const GITHUB_CHANNELS = [
   'github:readiness',
   'github:clientSecretStatus',
   'github:setClientSecret',
-  'github:clearClientSecret'
+  'github:clearClientSecret',
+  'github:tokenLifetime',
+  'github:setTokenLifetime',
+  'github:workspaceTokenLifetime',
+  'github:setWorkspaceTokenLifetime'
 ] as const;
 
 export interface GithubAccessIpcApi {
@@ -38,6 +45,10 @@ export interface GithubAccessIpcApi {
   answerAccessRequest(requestId: string, answer: unknown): Promise<void>;
   revokeGrant(workspaceId: string, grantId: string): Promise<void>;
   ruleCoverage(pattern: string): Promise<GithubRuleCoverage>;
+  /** Null clears the workspace's override. */
+  setWorkspaceTokenLifetime(workspaceId: string, value: GithubTokenLifetimeOverride | null): Promise<void>;
+  /** Null when the workspace isn't a container. */
+  workspaceTokenLifetime(workspaceId: string): Promise<GithubTokenLifetimeView | null>;
 }
 
 export interface GithubAccountIpcApi {
@@ -46,6 +57,9 @@ export interface GithubAccountIpcApi {
   /** Validates `raw` itself; errors never echo it. */
   setClientSecret(raw: unknown): Promise<GithubClientSecretStatus>;
   clearClientSecret(): Promise<GithubClientSecretStatus>;
+  tokenLifetime(): Promise<GithubTokenLifetimeView>;
+  /** Null clears the global setting. */
+  setTokenLifetime(value: GithubTokenLifetimeOverride | null): Promise<GithubTokenLifetimeView>;
 }
 
 export function registerGithubIpc(ipc: IpcHandleLike, access: GithubAccessIpcApi, account: GithubAccountIpcApi): void {
@@ -77,4 +91,14 @@ export function registerGithubIpc(ipc: IpcHandleLike, access: GithubAccessIpcApi
   ipc.handle('github:clientSecretStatus', () => account.clientSecretStatus());
   ipc.handle('github:setClientSecret', (_e, raw: unknown) => account.setClientSecret(raw));
   ipc.handle('github:clearClientSecret', () => account.clearClientSecret());
+  ipc.handle('github:tokenLifetime', () => account.tokenLifetime());
+  ipc.handle('github:setTokenLifetime', (_e, raw: unknown) => account.setTokenLifetime(raw === null ? null : validateGithubTokenLifetime(raw)));
+  ipc.handle('github:workspaceTokenLifetime', (_e, workspaceId: unknown) => {
+    assertRendererWorkspaceId(workspaceId);
+    return access.workspaceTokenLifetime(workspaceId);
+  });
+  ipc.handle('github:setWorkspaceTokenLifetime', (_e, workspaceId: unknown, raw: unknown) => {
+    assertRendererWorkspaceId(workspaceId);
+    return access.setWorkspaceTokenLifetime(workspaceId, raw === null ? null : validateGithubTokenLifetime(raw));
+  });
 }

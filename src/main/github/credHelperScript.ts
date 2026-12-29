@@ -12,6 +12,7 @@
 // process that waits for that git process to exit.
 
 import { MCP_HELPER_UNREACHABLE, renderMcpRpcJs } from '../mcpHelperRpc.js';
+import { MAX_GITHUB_TOKEN_MINUTES } from '../../preload/githubTokenTypes.js';
 
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
 export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
@@ -20,8 +21,8 @@ export const GITHUB_ASK_METHOD = 'fleet/githubAsk';
 export const ASK_RPC_TIMEOUT_MS = 5 * 60_000 + 30_000;
 export const GH_CRED_UNREACHABLE = MCP_HELPER_UNREACHABLE;
 export const GH_CRED_TIMEOUT = 'claude-fleet: claude-fleet did not answer the GitHub token request within 30 s.';
-/** Longer than this, the host's 15-minute sweep has revoked it anyway. */
-export const REVOKE_WAIT_MAX_MS = 16 * 60_000;
+/** Longer than this, the host has revoked it anyway: no token lives past the longest lifetime. */
+export const REVOKE_WAIT_MAX_MS = (MAX_GITHUB_TOKEN_MINUTES + 1) * 60_000;
 
 /**
  * Plain-JS port of src/host/credCli.ts's repo rules (`ownerRepo`, `repoFromGhArgs`, …),
@@ -143,6 +144,8 @@ const REVOKE_METHOD = ${JSON.stringify(GITHUB_REVOKE_METHOD)};
 const ASK_METHOD = ${JSON.stringify(GITHUB_ASK_METHOD)};
 const askRpcMs = Number(process.env.CLAUDE_FLEET_GH_ASK_TIMEOUT_MS) || ${ASK_RPC_TIMEOUT_MS};
 const SESSION = process.env.CLAUDE_FLEET_BROKER_SESSION_ID || undefined;
+// An agent that knows an operation runs long asks for a longer token: CLAUDE_FLEET_GH_TOKEN_MINUTES=120 git push.
+const MINUTES = /^\\s*\\d{1,6}\\s*$/.test(process.env.CLAUDE_FLEET_GH_TOKEN_MINUTES || '') ? Number(process.env.CLAUDE_FLEET_GH_TOKEN_MINUTES) : undefined;
 const REVOKE_WAIT_MAX_MS = ${REVOKE_WAIT_MAX_MS};
 const USAGE = 'claude-fleet: usage: gh-cred.cjs git-credential <get|store|erase> | gh -- <gh args>';
 const SHELLS = new Set(['sh', 'dash', 'bash']);
@@ -171,6 +174,12 @@ function credentialFields(text) {
 
 function revoke(token) {
   return mcpRpc(REVOKE_METHOD, { token }).catch(() => undefined);
+}
+
+/** Revoke, and print the host's reason when it had already revoked the token (the command failed because of it). */
+async function revokeAndExplain(token) {
+  const r = await revoke(token);
+  if (r && typeof r.message === 'string' && r.message) say(r.message);
 }
 
 /** [comm, ppid, starttime] from /proc/<pid>/stat; null off Linux or when it's gone. */
@@ -219,11 +228,13 @@ function gitArgv() {
 
 /** A token for repo, asking the user in the app first when the host says so. Prints why not and returns null. */
 async function obtainToken(repo, need) {
-  const base = { repo, level: need.level, op: need.op, session: SESSION };
+  const base = { repo, level: need.level, op: need.op, session: SESSION, minutes: MINUTES };
   const first = await mcpRpc(TOKEN_METHOD, base).catch((e) => ({ error: e.message }));
   if (first.error) { say(first.error); return null; }
   if (!first.ask) return first.token;
-  say('claude-fleet: ' + repo + " isn't in this workspace's access. Asking you in the app… (waits up to 5 min)");
+  say(first.lifetime
+    ? 'claude-fleet: a ' + MINUTES + '-minute token for ' + repo + " is longer than this workspace's agent maximum. Asking you in the app… (waits up to 5 min)"
+    : 'claude-fleet: ' + repo + " isn't in this workspace's access. Asking you in the app… (waits up to 5 min)");
   const answer = await mcpRpc(ASK_METHOD, base, askRpcMs).catch((e) => ({ granted: false, message: e.message }));
   if (!answer.granted && answer.message) say(answer.message);
   const again = await mcpRpc(TOKEN_METHOD, Object.assign({ asked: true }, base)).catch((e) => ({ error: e.message }));
@@ -277,7 +288,7 @@ async function gitCredential(op) {
   }
   const token = kv.get('password');
   if (!token || !/^gh[us]_/.test(token)) return 0;
-  if (op === 'erase') await revoke(token);
+  if (op === 'erase') await revokeAndExplain(token);
   else if (op === 'store') await deferRevoke(token);
   return 0;
 }
@@ -351,7 +362,7 @@ async function gh(args) {
     }
   }
   const code = await execInherit(real, args, env);
-  if (token) await revoke(token);
+  if (token) await (code === 0 ? revoke(token) : revokeAndExplain(token));
   return code;
 }
 

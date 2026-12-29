@@ -12,6 +12,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AwsRolesPicker } from './AwsRolesPicker';
 import { formAwsRoles } from '../awsWorkspaceView';
 import { GithubAccessField } from './GithubAccessField';
+import { GithubTokenLifetimeFields } from './GithubTokenLifetimeFields';
+import { draftFromLifetime, lifetimeFromDraft, type LifetimeDraft } from '../githubTokenLifetimeView';
+import { resolveGithubTokenLifetime, type GithubTokenLifetime, type GithubTokenLifetimeOverride } from '../../../preload/githubTokenTypes';
 import { NetworkAccessField } from './NetworkAccessField';
 import { DEFAULT_NETWORK, type WorkspaceNetwork } from '../../../preload/networkPolicy';
 import { LOCAL_WORKSPACE_NOTE } from '../networkAccessView';
@@ -108,6 +111,8 @@ export interface WorkspaceFormSubmit {
   githubAccess?: GithubAccess | null;
   /** Edit forms only: the permanent rules and policy the form loaded, so main keeps rules approved while it was open. */
   githubAccessOpened?: GithubAccess | null;
+  /** Container kind only: the workspace's token lifetime override; null clears. Saved via github:setWorkspaceTokenLifetime. */
+  githubTokenLifetime?: GithubTokenLifetimeOverride | null;
   /** Container kind only: Docker API proxy access; undefined ⇒ off. */
   docker?: { enabled: boolean };
   /** Create only, container kind: the network policy; saved workspaces apply it live through network:set. */
@@ -259,6 +264,18 @@ export function WorkspaceForm({
   const [githubRules, setGithubRules] = useState<GithubRule[]>(() => githubOpened?.rules ?? []);
   const [githubPolicy, setGithubPolicy] = useState<GithubRequestPolicy>(() => githubOpened?.requests ?? 'ask');
   const githubRef = useRef<HTMLDivElement>(null);
+  const [lifetimeDraft, setLifetimeDraft] = useState<LifetimeDraft>(() => draftFromLifetime(initial?.githubTokenLifetime));
+  const [globalLifetime, setGlobalLifetime] = useState<GithubTokenLifetime>(() => resolveGithubTokenLifetime(undefined, undefined));
+  useEffect(() => {
+    let live = true;
+    window.api.github
+      .tokenLifetime()
+      .then((v) => live && setGlobalLifetime(v.effective))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
   const [networkDraft, setNetworkDraft] = useState<WorkspaceNetwork>(DEFAULT_NETWORK);
   useEffect(() => {
     if (focusSection === 'aws') awsRef.current?.scrollIntoView({ block: 'center' });
@@ -509,6 +526,11 @@ export function WorkspaceForm({
       setError(ghError);
       return null;
     }
+    const lifetime = lifetimeFromDraft(lifetimeDraft);
+    if (kind === 'container' && !isRemote && !lifetime.ok) {
+      setError(lifetime.error);
+      return null;
+    }
 
     return {
       id: initial?.id,
@@ -549,6 +571,7 @@ export function WorkspaceForm({
       githubAccess: kind === 'container' && !isRemote ? formGithubAccess(mode, githubOpened, accessFrom(githubRules, githubPolicy)) : undefined,
       githubAccessOpened:
         kind === 'container' && !isRemote && mode === 'edit' ? accessFrom(githubOpened?.rules ?? [], githubOpened?.requests ?? 'ask') : undefined,
+      githubTokenLifetime: kind === 'container' && !isRemote && lifetime.ok ? (Object.keys(lifetime.value).length ? lifetime.value : null) : undefined,
       mirror: { default: mirrorDefault, cleanup: cleanupDefault },
       accessibility,
       inbox,
@@ -1147,6 +1170,20 @@ export function WorkspaceForm({
             disabled={busy}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('account') : undefined}
           />
+          <div className="form-row gh-lifetime-row">
+            <span className="form-label">GitHub token lifetime</span>
+            <GithubTokenLifetimeFields
+              idPrefix="ws-github-lifetime"
+              draft={lifetimeDraft}
+              onDraft={setLifetimeDraft}
+              inherited={globalLifetime}
+              inheritedLabel="global"
+              disabled={busy}
+            />
+            <span className="form-hint">
+              Empty uses the global setting (Settings → Account → GitHub). Up to the second value is granted to an agent at once; longer asks you.
+            </span>
+          </div>
         </div>
       )}
 

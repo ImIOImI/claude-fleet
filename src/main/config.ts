@@ -12,6 +12,7 @@ import { assertValidWorkspaceId } from './paths.js';
 import { toggleFavorite } from './ociCore.js';
 import { clampDailyCap } from '../preload/captureSettings.js';
 import { isValidGithubClientId } from '../preload/githubClientId.js';
+import { sanitizeGithubTokenLifetime, validateGithubTokenLifetime, type GithubTokenLifetimeOverride } from '../preload/githubTokenTypes.js';
 import { ConfigJsonError, parseStoreConfig, type StoreConfig } from './store/storeConfig.js';
 import { emptyAwsSettings, parseAwsConfig } from './aws/settings.js';
 import { sanitizeRoles } from './aws/catalog.js';
@@ -116,6 +117,8 @@ interface AppConfig {
   /** Set from Settings → Account: an org's own GitHub OAuth app. Env
    *  CLAUDE_FLEET_GITHUB_CLIENT_ID wins (identity/clientId.ts). */
   identity?: { github?: { clientId?: string } };
+  /** Settings → Account → GitHub: workspace token lifetime and agent maximum (minutes). A workspace's own value wins. */
+  githubTokens?: GithubTokenLifetimeOverride;
   /** Background knowledge capture, global switch (#483). Absent ⇒ default ON;
    *  a per-workspace `WorkspaceSpec.knowledgeCapture` flag can still disable
    *  capture for one workspace even while this stays on. */
@@ -252,6 +255,7 @@ async function read(): Promise<AppConfig> {
       perfOtlp: parsePerfOtlp(parsed.perfOtlp),
       keepRunningInTray: typeof parsed.keepRunningInTray === 'boolean' ? parsed.keepRunningInTray : undefined,
       identity: parseIdentityConfig(parsed.identity),
+      githubTokens: sanitizeGithubTokenLifetime(parsed.githubTokens),
       knowledgeCapture: typeof parsed.knowledgeCapture === 'boolean' ? parsed.knowledgeCapture : undefined,
       knowledgeCaptureDailyCap:
         typeof parsed.knowledgeCaptureDailyCap === 'number' ? clampDailyCap(parsed.knowledgeCaptureDailyCap) : undefined,
@@ -457,6 +461,19 @@ export async function setGithubClientIdConfig(value: string | null): Promise<voi
   }
   const cfg = await read();
   await write({ ...cfg, identity: v ? { github: { clientId: v } } : undefined });
+}
+
+/** config.json `githubTokens` (partial; unset values fall back to the defaults). */
+export async function getGithubTokenLifetimeConfig(): Promise<GithubTokenLifetimeOverride> {
+  return { ...((await read()).githubTokens ?? {}) };
+}
+
+/** Settings → Account → GitHub. Null or an empty object clears it; an invalid value throws without writing. */
+export async function setGithubTokenLifetimeConfig(value: unknown): Promise<GithubTokenLifetimeOverride> {
+  const v = value === null ? {} : validateGithubTokenLifetime(value);
+  const cfg = await read();
+  await write({ ...cfg, githubTokens: Object.keys(v).length ? v : undefined });
+  return { ...v };
 }
 
 /** config.json `aws`, or null when absent. Validation: aws/settings.ts. */

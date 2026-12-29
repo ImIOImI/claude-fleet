@@ -18,13 +18,17 @@ import {
   msgRefused,
   msgUnauthorized,
   SWEEP_AFTER_MS,
+  msgAboveAgentMax,
+  msgRevokedLifetime,
+  msgRevokedSignIn,
+  msgRevokedAccess,
   MAX_REVOKE_ATTEMPTS,
   REVOKE_RETRY_BASE_MS,
   REVOKE_RETRY_MAX_MS,
   type TokenBrokerLogEntry,
   type TokenBrokerWorkspace
 } from './tokenBroker.js';
-import type { RepoVisibility, GithubAccess, GithubAccessLevel, GithubRequestPolicy, GithubRule } from '../../preload/githubTokenTypes.js';
+import type { RepoVisibility, GithubAccess, GithubAccessLevel, GithubRequestPolicy, GithubRule, GithubTokenLifetime } from '../../preload/githubTokenTypes.js';
 
 const rule = (pattern: string, o: Partial<GithubRule> = {}): GithubRule => ({ pattern, public: true, private: true, level: 'write', expiresAt: null, ...o });
 const acc = (level: GithubAccessLevel, patterns: string[], requests?: GithubRequestPolicy): GithubAccess => ({ rules: patterns.map((p) => rule(p, { level })), ...(requests ? { requests } : {}) });
@@ -55,7 +59,7 @@ function memVault(o: { jitter?: boolean } = {}) {
   return { vault, setOk: (v: boolean) => (ok = v) };
 }
 
-function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string> } = {}) {
+function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string>; lifetime?: GithubTokenLifetime; takeLifetime?: (ws: string, repo: string, minutes: number) => boolean } = {}) {
   let now = 1_000_000;
   let n = 0;
   const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: acc('write', ['acme/api', 'acme/web']), [B]: acc('read', ['acme/api']) };
@@ -85,7 +89,15 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
     log: (e) => logs.push(e),
     onTokensChanged: changed,
     visibility: visLookup,
-    ...(o.denied ? { requests: { recentlyDenied: (ws: string, repo: string) => o.denied!.has(`${ws} ${repo}`) } } : {})
+    ...(o.lifetime ? { lifetime: async () => o.lifetime! } : {}),
+    ...(o.denied || o.takeLifetime
+      ? {
+          requests: {
+            recentlyDenied: (ws: string, repo: string) => o.denied?.has(`${ws} ${repo}`) ?? false,
+            ...(o.takeLifetime ? { takeLifetime: o.takeLifetime } : {})
+          }
+        }
+      : {})
   });
   return {
     broker, mint, revoke, logs, changed, access, vis, visLookup, minted, vault, journal,
@@ -119,7 +131,7 @@ describe('GithubTokenBroker.token', () => {
   it('mints one repo at the workspace level and counts it', async () => {
     const r = rig();
     const reply = await r.broker.token(A, { repo: 'Acme/API.git' });
-    expect(reply).toEqual({ token: 'ghu_tok1', expiresAt: new Date(1_000_000 + HOUR).toISOString() });
+    expect(reply).toEqual({ token: 'ghu_tok1', expiresAt: new Date(1_000_000 + HOUR).toISOString(), revokeAt: new Date(1_000_000 + SWEEP_AFTER_MS).toISOString() });
     expect(r.mint).toHaveBeenCalledWith('acme/api', levelPermissions('write'));
     await r.broker.token(B, { repo: 'acme/api' });
     expect(r.mint).toHaveBeenLastCalledWith('acme/api', levelPermissions('read'));
@@ -237,7 +249,7 @@ describe('GithubTokenBroker.token', () => {
     r.tick(5000);
     await r.broker.revokeToken(A, { token });
     expect(r.logs).toEqual([
-      { workspaceId: A, repo: 'acme/api', outcome: 'issued', login: 'octocat', level: 'write', issuedAt: 1_000_000, expiresAt: 1_000_000 + HOUR },
+      { workspaceId: A, repo: 'acme/api', outcome: 'issued', login: 'octocat', level: 'write', issuedAt: 1_000_000, expiresAt: 1_000_000 + HOUR, lifetimeMinutes: 15 },
       { workspaceId: A, repo: 'acme/api', outcome: 'revoked', login: 'octocat', level: 'write', issuedAt: 1_000_000, expiresAt: 1_000_000 + HOUR, revokedAt: 1_005_000, cause: 'op-end', attempt: 1 }
     ]);
     expect(JSON.stringify(r.logs)).not.toContain(token);
@@ -873,5 +885,89 @@ describe('GithubTokenBroker revoke retry (D237)', () => {
     const rows = r.logs.map(auditRow);
     expect(rows.filter((x) => x.extra.retry)).toHaveLength(MAX_REVOKE_ATTEMPTS);
     expect(JSON.stringify([r.logs, rows])).not.toContain(token);
+  });
+});
+
+describe('GithubTokenBroker token lifetime', () => {
+  const MIN = 60_000;
+
+  it('sweeps each token at the workspace lifetime and says when in the reply', async () => {
+    const r = rig({ lifetime: { minutes: 5, agentMaxMinutes: 30 } });
+    const t = await r.broker.token(A, { repo: 'acme/api' });
+    expect(t.revokeAt).toBe(new Date(1_000_000 + 5 * MIN).toISOString());
+    r.tick(5 * MIN - 1000);
+    await r.broker.sweep();
+    expect(r.revoke).not.toHaveBeenCalled();
+    r.tick(1000);
+    await r.broker.sweep();
+    expect(r.revoke).toHaveBeenCalledWith(t.token);
+  });
+
+  it('gives an agent the minutes it asks for, up to the maximum', async () => {
+    const r = rig({ lifetime: { minutes: 5, agentMaxMinutes: 30 } });
+    const t = await r.broker.token(A, { repo: 'acme/api', minutes: 30 });
+    expect(t.revokeAt).toBe(new Date(1_000_000 + 30 * MIN).toISOString());
+    r.tick(29 * MIN);
+    await r.broker.sweep();
+    expect(r.revoke).not.toHaveBeenCalled();
+    expect(r.logs.find((l) => l.outcome === 'issued')).toMatchObject({ lifetimeMinutes: 30 });
+  });
+
+  it('never keeps a token past its GitHub expiry', async () => {
+    const r = rig({ lifetime: { minutes: 5, agentMaxMinutes: 120 } });
+    const t = await r.broker.token(A, { repo: 'acme/api', minutes: 90 });
+    expect(t.revokeAt).toBe(new Date(1_000_000 + HOUR).toISOString());
+  });
+
+  it('asks the user for more than the maximum, then mints once approved', async () => {
+    const approved = new Set<string>();
+    const take = vi.fn((ws: string, repo: string, minutes: number) => approved.delete(`${ws} ${repo} ${minutes}`));
+    const r = rig({ lifetime: { minutes: 15, agentMaxMinutes: 30 }, takeLifetime: take });
+    expect(await r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 45 })).toEqual({ ask: true, lifetime: true });
+    expect(r.mint).not.toHaveBeenCalled();
+    await expect(r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 45, asked: true })).rejects.toThrow(msgAboveAgentMax('acme/api', 45, 30));
+    approved.add(`${A} acme/api 45`);
+    const t = await r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 45, asked: true });
+    expect('token' in t && t.revokeAt).toBe(new Date(1_000_000 + 45 * MIN).toISOString());
+    expect(take).toHaveBeenLastCalledWith(A, 'acme/api', 45);
+  });
+
+  it('refuses more than the maximum when nothing can ask', async () => {
+    const r = rig({ lifetime: { minutes: 15, agentMaxMinutes: 30 } });
+    await expect(r.broker.token(A, { repo: 'acme/api', minutes: 31 })).rejects.toThrow(msgAboveAgentMax('acme/api', 31, 30));
+    expect(r.logs.at(-1)).toMatchObject({ outcome: 'refused', code: 'above-agent-max' });
+  });
+
+  it('ignores an unreadable request', async () => {
+    const r = rig({ lifetime: { minutes: 5, agentMaxMinutes: 30 } });
+    const t = await r.broker.token(A, { repo: 'acme/api', minutes: '1h' });
+    expect(t.revokeAt).toBe(new Date(1_000_000 + 5 * MIN).toISOString());
+  });
+
+  it('tells the helper why a token was already revoked: the lifetime ran out', async () => {
+    const r = rig({ lifetime: { minutes: 5, agentMaxMinutes: 30 } });
+    const t = await r.broker.token(A, { repo: 'acme/api' });
+    r.tick(5 * MIN);
+    await r.broker.sweep();
+    expect(await r.broker.revokeToken(A, { token: t.token })).toEqual({ revoked: false, message: msgRevokedLifetime('acme/api', 5, 30) });
+    expect(msgRevokedLifetime('acme/api', 5, 30)).toContain('CLAUDE_FLEET_GH_TOKEN_MINUTES=');
+    expect(await r.broker.revokeToken(B, { token: t.token })).toEqual({ revoked: false });
+  });
+
+  it('tells the helper about a sign-in change or an access change', async () => {
+    const r = rig();
+    const a = await r.broker.token(A, { repo: 'acme/api' });
+    await r.broker.revokeAll('sign-out');
+    expect(await r.broker.revokeToken(A, { token: a.token })).toEqual({ revoked: false, message: msgRevokedSignIn('acme/api') });
+    const b = await r.broker.token(A, { repo: 'acme/web' });
+    await r.broker.accessChanged(A, acc('write', ['acme/api']));
+    expect(await r.broker.revokeToken(A, { token: b.token })).toEqual({ revoked: false, message: msgRevokedAccess('acme/web') });
+  });
+
+  it('says nothing for a token its own operation ended', async () => {
+    const r = rig();
+    const t = await r.broker.token(A, { repo: 'acme/api' });
+    expect(await r.broker.revokeToken(A, { token: t.token })).toEqual({ revoked: true });
+    expect(await r.broker.revokeToken(A, { token: t.token })).toEqual({ revoked: false });
   });
 });

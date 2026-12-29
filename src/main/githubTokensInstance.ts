@@ -24,8 +24,9 @@ import { LEGACY_GITHUB_APP_SCOPE } from './vaultScopes.js';
 import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setGithubTokenHandlers } from './mcpServer.js';
 import { logError } from './errorLog.js';
+import { getGithubTokenLifetimeConfig, setGithubTokenLifetimeConfig } from './config.js';
 import type { GithubAccountIpcApi } from './githubIpc.js';
-import type { GithubAccessRequestView, GithubChange, GithubReadiness, RepoVisibility } from '../preload/githubTokenTypes.js';
+import { resolveGithubTokenLifetime, type GithubAccessRequestView, type GithubChange, type GithubReadiness, type GithubTokenLifetimeView, type RepoVisibility } from '../preload/githubTokenTypes.js';
 
 const SWEEP_EVERY_MS = 60_000;
 const TOKENS_PUSH_MS = 1_000;
@@ -156,7 +157,11 @@ export function getGithubTokenBroker(): GithubTokenBroker {
     journal: getJournal(),
     onTokensChanged: pushTokens,
     log: (e) => logError(auditRow(e)),
-    requests: { recentlyDenied: (id, repo) => getAccessRequests().recentlyDenied(id, repo) },
+    requests: {
+      recentlyDenied: (id, repo) => getAccessRequests().recentlyDenied(id, repo),
+      takeLifetime: (id, repo, minutes) => getAccessRequests().takeLifetime(id, repo, minutes)
+    },
+    lifetime: (id) => getGithubAccessService().lifetime(id),
     visibility: repoVisibility,
     peekVisibility: (repo) => visibilityCache.peek(repo)
   });
@@ -223,7 +228,8 @@ export function getAccessRequests(): GithubAccessRequests {
     accessChanged: () => undefined,
     onPendingChanged: (list) => sendAll('github:accessRequests', list),
     onNewRequest: notifyRequest,
-    log: (e) => logError(accessAuditRow(e))
+    log: (e) => logError(accessAuditRow(e)),
+    lifetime: (id) => getGithubAccessService().lifetime(id)
   });
   return requests;
 }
@@ -234,6 +240,7 @@ export function getGithubAccessService(): GithubAccessService {
     writeManifest: writeWorkspaceManifestGithubAccess,
     accessChanged: (id, next) => void getGithubTokenBroker().accessChanged(id, next),
     usage: (id) => getGithubTokenBroker().usage(id),
+    globalLifetime: getGithubTokenLifetimeConfig,
     onChanged: (workspaceId) => {
       broadcast({ cause: 'access', workspaceId });
       accessWritten();
@@ -251,7 +258,9 @@ export function getGithubAccessIpc(): GithubAccessIpcApi {
     accessRequests: () => getAccessRequests().pending(),
     answerAccessRequest: (id, answer) => getAccessRequests().answer(id, answer as never),
     revokeGrant: (id, grantId) => getAccessRequests().revokeGrant(id, grantId),
-    ruleCoverage
+    ruleCoverage,
+    setWorkspaceTokenLifetime: (id, v) => a.setWorkspaceTokenLifetime(id, v),
+    workspaceTokenLifetime: (id) => a.workspaceTokenLifetime(id)
   };
 }
 
@@ -260,13 +269,24 @@ export async function signedInLogin(): Promise<string | null> {
   return (await getUserSource().readiness()).login;
 }
 
+async function globalLifetimeView(): Promise<GithubTokenLifetimeView> {
+  const global = await getGithubTokenLifetimeConfig();
+  return { global, effective: resolveGithubTokenLifetime(global, undefined) };
+}
+
 export function getGithubAccountService(): GithubAccountIpcApi {
   const s = getClientSecrets();
   return {
     readiness: readinessWithPermissions,
     clientSecretStatus: () => s.status(),
     setClientSecret: (raw) => s.set(raw),
-    clearClientSecret: () => s.clear()
+    clearClientSecret: () => s.clear(),
+    tokenLifetime: globalLifetimeView,
+    setTokenLifetime: async (v) => {
+      await setGithubTokenLifetimeConfig(v);
+      broadcast({ cause: 'readiness' });
+      return globalLifetimeView();
+    }
   };
 }
 

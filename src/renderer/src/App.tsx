@@ -65,10 +65,11 @@ import { InboxChip } from './components/InboxChip';
 import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
-import type { AwsStatus, GithubAccess, GithubAccessRequestView, NetworkAccessRequestView } from '../../preload';
+import type { AwsStatus, GithubAccess, GithubAccessRequestView, GithubTokenLifetimeOverride, NetworkAccessRequestView } from '../../preload';
 import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
+import { sameLifetime } from './githubTokenLifetimeView';
 import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
 import { windowOfTabs, type WindowsState } from '../../preload/windowTypes';
 import { initialWindowsState, poppedOutCounts } from './popoutWindows';
@@ -197,6 +198,7 @@ export interface WorkspaceSummary {
   awsRoles?: string[];
   /** kind 'container' only: GitHub access rules and the request policy. */
   githubAccess?: GithubAccess;
+  githubTokenLifetime?: GithubTokenLifetimeOverride;
   /** Local and container only: remote workspaces this one publishes to (main sets `since`). */
   publish?: WorkspacePublish;
   mirror: WorkspaceMirror;
@@ -1400,6 +1402,12 @@ export function App() {
     await window.api.github.setWorkspaceAccess(id, submit.githubAccess, submit.githubAccessOpened);
   };
 
+  /** workspace:writeManifest ignores githubTokenLifetime; github:setWorkspaceTokenLifetime owns it. */
+  const applyGithubTokenLifetime = async (id: string, submit: WorkspaceFormSubmit, before: GithubTokenLifetimeOverride | undefined): Promise<void> => {
+    if (submit.kind !== 'container' || submit.githubTokenLifetime === undefined || sameLifetime(before, submit.githubTokenLifetime)) return;
+    await window.api.github.setWorkspaceTokenLifetime(id, submit.githubTokenLifetime);
+  };
+
   /** Applies the form's vault edits against the minted id, then calls `workspace:create`. */
   const handleCreate = async (
     submit: WorkspaceFormSubmit,
@@ -1451,6 +1459,11 @@ export function App() {
       await applyAwsRoles(id, submit, undefined);
     } catch (err) {
       pushToast(`${submit.name} was created, but its AWS roles weren't saved: ${String(err)}`, 'AWS roles', 8000, 'error');
+    }
+    try {
+      await applyGithubTokenLifetime(id, submit, undefined);
+    } catch (err) {
+      pushToast(`${submit.name} was created, but its GitHub token lifetime wasn't saved: ${String(err)}`, 'GitHub', 8000, 'error');
     }
     focusWorkspaceWhenWarm(id);
     if (assignRoleOnCreate && kind === 'container') {
@@ -1514,6 +1527,7 @@ export function App() {
     });
     await applyAwsRoles(id, submit, workspaces.find((w) => w.id === id)?.awsRoles);
     await applyGithubAccess(id, submit, workspaces.find((w) => w.id === id)?.githubAccess);
+    await applyGithubTokenLifetime(id, submit, workspaces.find((w) => w.id === id)?.githubTokenLifetime);
 
     // Resume-time image refresh: if a newer image landed for this stopped
     // container, recreate it so the resume runs the new image (rather than
@@ -1630,6 +1644,7 @@ export function App() {
     });
     await applyAwsRoles(id, submit, before.awsRoles);
     await applyGithubAccess(id, submit, before.githubAccess);
+    await applyGithubTokenLifetime(id, submit, before.githubTokenLifetime);
 
     const containerEdit = containerLevelChanged(before, submit);
     if (containerEdit && (before.state === 'running' || before.state === 'paused')) {
@@ -1675,6 +1690,7 @@ export function App() {
       mounts: source.mounts,
       awsRoles: source.kind === 'container' ? source.awsRoles : undefined,
       githubAccess: source.kind === 'container' ? source.githubAccess ?? null : undefined,
+      githubTokenLifetime: source.kind === 'container' ? source.githubTokenLifetime ?? null : undefined,
       mirror: source.mirror
     };
     setCloneSource(clone);

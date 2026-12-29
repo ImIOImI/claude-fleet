@@ -23,6 +23,8 @@ import type {
   GithubClientSecretStatus,
   GithubReadiness,
   GithubRuleCoverage,
+  GithubTokenLifetimeOverride,
+  GithubTokenLifetimeView,
   GithubWorkspaceAccessView
 } from './githubTokenTypes';
 import type { WorkspaceNetwork } from './networkPolicy';
@@ -42,6 +44,9 @@ export type {
   GithubRequestPolicy,
   GithubRule,
   GithubRuleCoverage,
+  GithubTokenLifetime,
+  GithubTokenLifetimeOverride,
+  GithubTokenLifetimeView,
   GithubWorkspaceAccessView,
   RepoVisibility
 } from './githubTokenTypes';
@@ -982,6 +987,16 @@ const api = {
     },
     /** Whether workspaces can get tokens now, and as which GitHub user. */
     readiness: (): Promise<GithubReadiness> => ipcRenderer.invoke('github:readiness'),
+    /** Settings → Account → GitHub: the global token lifetime and agent maximum (minutes). */
+    tokenLifetime: (): Promise<GithubTokenLifetimeView> => ipcRenderer.invoke('github:tokenLifetime'),
+    /** Null clears it. Applies to tokens issued from now on. */
+    setTokenLifetime: (value: GithubTokenLifetimeOverride | null): Promise<GithubTokenLifetimeView> => ipcRenderer.invoke('github:setTokenLifetime', value),
+    /** A container workspace's override and what its tokens get now; null for other kinds. */
+    workspaceTokenLifetime: (workspaceId: string): Promise<GithubTokenLifetimeView | null> =>
+      ipcRenderer.invoke('github:workspaceTokenLifetime', workspaceId),
+    /** Null clears the override (the global setting applies). */
+    setWorkspaceTokenLifetime: (workspaceId: string, value: GithubTokenLifetimeOverride | null): Promise<void> =>
+      ipcRenderer.invoke('github:setWorkspaceTokenLifetime', workspaceId, value),
     /** Whether a client secret is saved; never the secret. */
     clientSecretStatus: (): Promise<GithubClientSecretStatus> => ipcRenderer.invoke('github:clientSecretStatus'),
     /** Saves the GitHub App's client secret in the vault; outstanding workspace tokens are revoked. */

@@ -37,6 +37,82 @@ export interface GithubRule {
   login?: string | null;
 }
 
+/**
+ * How long a workspace GitHub token lives before the host revokes it, and the
+ * longest an agent may ask for without the user approving it
+ * (`CLAUDE_FLEET_GH_TOKEN_MINUTES`). Config `githubTokens` (global) and the
+ * manifest `githubTokenLifetime` (per workspace) each hold a partial override.
+ */
+export interface GithubTokenLifetime {
+  minutes: number;
+  agentMaxMinutes: number;
+}
+export type GithubTokenLifetimeOverride = Partial<GithubTokenLifetime>;
+
+/** github:tokenLifetime / github:workspaceTokenLifetime. */
+export interface GithubTokenLifetimeView {
+  global: GithubTokenLifetimeOverride;
+  /** The workspace's own override (workspace view only). */
+  workspace?: GithubTokenLifetimeOverride;
+  /** What tokens are issued with now. */
+  effective: GithubTokenLifetime;
+}
+
+export const DEFAULT_GITHUB_TOKEN_MINUTES = 15;
+export const DEFAULT_GITHUB_AGENT_MAX_MINUTES = 120;
+export const MIN_GITHUB_TOKEN_MINUTES = 1;
+/** GitHub user tokens last 8 h, so no lifetime can be longer. */
+export const MAX_GITHUB_TOKEN_MINUTES = 480;
+
+const lifetimeKeys = ['minutes', 'agentMaxMinutes'] as const;
+
+/** A whole-minute override; throws a message fit for the form. */
+export function validateGithubTokenLifetime(raw: unknown): GithubTokenLifetimeOverride {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Token lifetime must be an object');
+  const out: GithubTokenLifetimeOverride = {};
+  for (const k of lifetimeKeys) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'number' || !Number.isInteger(v)) throw new Error('Token lifetimes are whole minutes');
+    if (v < MIN_GITHUB_TOKEN_MINUTES || v > MAX_GITHUB_TOKEN_MINUTES) {
+      throw new Error(`Token lifetimes are ${MIN_GITHUB_TOKEN_MINUTES}–${MAX_GITHUB_TOKEN_MINUTES} minutes`);
+    }
+    out[k] = v;
+  }
+  if (out.minutes !== undefined && out.agentMaxMinutes !== undefined && out.agentMaxMinutes < out.minutes) {
+    throw new Error("The agent maximum can't be shorter than the token lifetime");
+  }
+  return out;
+}
+
+/** A stored override; anything invalid or empty reads as none. */
+export function sanitizeGithubTokenLifetime(raw: unknown): GithubTokenLifetimeOverride | undefined {
+  try {
+    const v = validateGithubTokenLifetime(raw);
+    return Object.keys(v).length ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Each value from the workspace, else the global setting, else the default; the maximum is never below the lifetime. */
+export function resolveGithubTokenLifetime(
+  global: GithubTokenLifetimeOverride | undefined,
+  workspace: GithubTokenLifetimeOverride | undefined
+): GithubTokenLifetime {
+  const minutes = workspace?.minutes ?? global?.minutes ?? DEFAULT_GITHUB_TOKEN_MINUTES;
+  const max = workspace?.agentMaxMinutes ?? global?.agentMaxMinutes ?? DEFAULT_GITHUB_AGENT_MAX_MINUTES;
+  return { minutes, agentMaxMinutes: Math.max(max, minutes) };
+}
+
+/** `CLAUDE_FLEET_GH_TOKEN_MINUTES` as sent by the helper: whole minutes ≥ 1, capped at 480; null when absent or unreadable. */
+export function parseRequestedTokenMinutes(v: unknown): number | null {
+  const s = typeof v === 'number' ? String(v) : typeof v === 'string' ? v.trim() : '';
+  if (!/^\d{1,6}$/.test(s)) return null;
+  const n = Number(s);
+  return n < MIN_GITHUB_TOKEN_MINUTES ? null : Math.min(n, MAX_GITHUB_TOKEN_MINUTES);
+}
+
 /** Manifest `githubAccess` (kind 'container' only). */
 export interface GithubAccess {
   /** In match order; temporary rows first. Empty only with a non-default `requests` or while a temporary row is live. */
@@ -74,12 +150,18 @@ export interface GithubAccessRequestView {
   timeoutAt: number;
   /** The toggles an `owner/*` approval gets: only the repo's visibility when a rule's toggle left it out, else both. */
   ownerScope: GithubToggles;
+  /** 'lifetime': the repo is covered and only a token longer than the agent maximum is asked for. Absent: an access request. */
+  kind?: 'lifetime';
+  /** The token lifetime asked for, when it is longer than the workspace's agent maximum. */
+  lifetime?: { minutes: number; maxMinutes: number };
 }
 
 /** github:answerAccessRequest. */
 export type GithubAccessAnswer =
   | { allow: false }
-  | { allow: true; duration: GithubGrantDuration; level: GithubAccessLevel; scope: 'repo' | 'owner' };
+  | { allow: true; duration: GithubGrantDuration; level: GithubAccessLevel; scope: 'repo' | 'owner' }
+  /** Approves a `kind: 'lifetime'` request: one token of the asked length. */
+  | { allow: true; lifetime: true };
 
 export type GithubReadinessReason = 'ready' | 'no-client-id' | 'not-app-client-id' | 'no-vault' | 'no-secret' | 'signed-out' | 'not-expiring' | 'unavailable';
 
