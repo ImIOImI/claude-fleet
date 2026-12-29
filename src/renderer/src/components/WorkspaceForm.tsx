@@ -1181,7 +1181,7 @@ export function WorkspaceForm({
               disabled={busy}
             />
             <span className="form-hint">
-              Empty uses the global setting (Settings → Account → GitHub). Agents ask for more with CLAUDE_FLEET_GH_TOKEN_MINUTES.
+              Empty uses the global setting (Settings → Account → GitHub). Up to the second value is granted to an agent at once; longer asks you.
             </span>
           </div>
         </div>

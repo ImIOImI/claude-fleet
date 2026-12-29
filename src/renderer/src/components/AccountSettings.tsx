@@ -378,38 +378,38 @@ export function AccountSettings({
                 {w.message}
               </p>
             ))}
-            {lifetime && (
-              <div className="gh-lifetime-block">
-                <span className="setting-desc client-id-label">Workspace token lifetime</span>
-                <GithubTokenLifetimeFields
-                  idPrefix="setting-github-lifetime"
-                  draft={lifetimeDraft}
-                  onDraft={setLifetimeDraft}
-                  inherited={resolveGithubTokenLifetime(undefined, undefined)}
-                  inheritedLabel="default"
-                  disabled={lifetimeBusy}
-                />
-                <div className="input-with-button">
-                  <button
-                    type="button"
-                    onClick={() => void saveLifetime(false)}
-                    disabled={lifetimeBusy || !lifetimeDraftParsed.ok || (lifetimeDraftParsed.ok && sameLifetime(lifetimeDraftParsed.value, lifetime.global))}
-                  >
-                    Save
-                  </button>
-                  <button type="button" onClick={() => void saveLifetime(true)} disabled={lifetimeBusy || sameLifetime(lifetime.global, {})}>
-                    Reset
-                  </button>
-                </div>
-                <p className="setting-desc">
-                  A token is revoked this long after it's issued, even if its git or gh command is still running. An agent that
-                  expects a longer operation can ask for more with <code>CLAUDE_FLEET_GH_TOKEN_MINUTES</code>; up to the second
-                  value is granted at once, longer asks you. A workspace can override both under Edit workspace → GitHub access.
-                </p>
-                {!lifetimeDraftParsed.ok && <div className="form-hint error-text">{lifetimeDraftParsed.error}</div>}
-                {lifetimeError && <div className="form-hint error-text">{lifetimeError}</div>}
-              </div>
-            )}
+          </div>
+        )}
+        {clientId?.value && lifetime && (
+          <div className="gh-lifetime-block">
+            <span className="setting-desc client-id-label">Workspace token lifetime</span>
+            <GithubTokenLifetimeFields
+              idPrefix="setting-github-lifetime"
+              draft={lifetimeDraft}
+              onDraft={setLifetimeDraft}
+              inherited={resolveGithubTokenLifetime(undefined, undefined)}
+              inheritedLabel="default"
+              disabled={lifetimeBusy}
+            />
+            <div className="input-with-button">
+              <button
+                type="button"
+                onClick={() => void saveLifetime(false)}
+                disabled={lifetimeBusy || !lifetimeDraftParsed.ok || (lifetimeDraftParsed.ok && sameLifetime(lifetimeDraftParsed.value, lifetime.global))}
+              >
+                Save
+              </button>
+              <button type="button" onClick={() => void saveLifetime(true)} disabled={lifetimeBusy || sameLifetime(lifetime.global, {})}>
+                Reset
+              </button>
+            </div>
+            <p className="setting-desc">
+              A token is revoked this long after it's issued, even if its git or gh command is still running. An agent that
+              expects a longer operation can ask for more: up to the second value is granted at once, longer asks you. A
+              workspace can override both under Edit workspace → GitHub access.
+            </p>
+            {!lifetimeDraftParsed.ok && <div className="form-hint error-text">{lifetimeDraftParsed.error}</div>}
+            {lifetimeError && <div className="form-hint error-text">{lifetimeError}</div>}
           </div>
         )}
 
