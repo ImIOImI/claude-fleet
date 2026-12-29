@@ -74,7 +74,8 @@ export function startLeakSnapshots(o: {
       ...(label === 'grown' && baseline !== null ? { baselineExternalMb: baseline } : {}),
       durMs: Date.now() - takenAt, file
     });
-    void prune(o.outDir).catch(o.onError);
+    // A prune still running after stop() (disarm, quit) reports nothing.
+    void prune(o.outDir).catch((e: unknown) => { if (!stopped) o.onError(e); });
     return true;
   };
 
