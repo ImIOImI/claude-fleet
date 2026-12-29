@@ -59,6 +59,23 @@ describe('startLeakSnapshots', () => {
     expect(results).toHaveLength(0);
   });
 
+  it('a prune still in flight when stop() runs never reports an error', async () => {
+    const errors: unknown[] = [];
+    stop = startLeakSnapshots({
+      outDir: dir, baselineDelayMs: 0, checkIntervalMs: 60_000, readExternalMb: () => 40,
+      write: (file) => writeFileSync(file, '{}'),
+      onResult: () => {
+        stop!(); // stopped before the async prune runs…
+        rmSync(dir, { recursive: true, force: true });
+        writeFileSync(dir, ''); // …and its directory is now a file, so the prune fails
+      },
+      onError: (e) => errors.push(e)
+    });
+    await sleep(60);
+    rmSync(dir, { force: true });
+    expect(errors).toEqual([]);
+  });
+
   it('prunes to the newest 4 heap snapshots', async () => {
     for (let i = 1; i <= 4; i++) writeFileSync(join(dir, `heap-2020-01-0${i}-baseline.heapsnapshot`), '{}');
     let ext = 40;
