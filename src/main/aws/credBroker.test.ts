@@ -291,3 +291,22 @@ it('an AssumeRole in flight across forget() does not refill the cache', async ()
   expect((await second).AccessKeyId).not.toBe('AKIASTALE');
   expect((await h.broker.credentials('W1', { profile: 'plan' })).AccessKeyId).not.toBe('AKIASTALE');
 });
+
+describe('short reported lifetime (set_credential_lifetime)', () => {
+  it('reports the earlier expiry so the SDK refreshes, and hands back the same credentials when it does', async () => {
+    const b = new AwsCredBroker({ ...h.deps, reportedLifetimeSeconds: (id) => (id === 'W1' ? 30 : null) });
+    const first = await b.credentials('W1', { profile: 'plan' });
+    expect(first.Expiration).toBe(new Date(T0 + 30_000).toISOString());
+    h.clock.t += 31_000;
+    const again = await b.credentials('W1', { profile: 'plan' });
+    expect(again.AccessKeyId).toBe(first.AccessKeyId);
+    expect(again.Expiration).toBe(new Date(T0 + 61_000).toISOString());
+    expect(h.calls).toHaveLength(1);
+    expect(h.logs.at(-1)).toMatchObject({ outcome: 'cached', expiresAt: T0 + 1800_000, reportedSeconds: 30 });
+  });
+
+  it('never reports later than the real expiry', async () => {
+    const b = new AwsCredBroker({ ...h.deps, reportedLifetimeSeconds: () => 7200 });
+    expect((await b.credentials('W1', { profile: 'plan' })).Expiration).toBe(new Date(T0 + 1800_000).toISOString());
+  });
+});

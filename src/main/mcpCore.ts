@@ -299,6 +299,17 @@ export function setGithubTokenHandlers(h: GithubTokenHandlers | null): void {
   githubTokenHandlers = h;
 }
 
+/** Injected by the desktop: backs set_credential_lifetime / clear_credential_lifetime for `callerId` (credentialLifetime.ts). */
+export interface CredentialLifetimeHandlers {
+  set: (callerId: string, args: { provider?: unknown; seconds?: unknown; for_minutes?: unknown }) => Promise<unknown>;
+  clear: (callerId: string, provider?: unknown) => Promise<unknown>;
+}
+let credentialLifetimeHandlers: CredentialLifetimeHandlers | null = null;
+const CREDENTIAL_LIFETIME_NOT_AVAILABLE = 'claude-fleet: short credential lifetimes are only available in container workspaces.';
+export function setCredentialLifetimeHandlers(h: CredentialLifetimeHandlers | null): void {
+  credentialLifetimeHandlers = h;
+}
+
 /** Injected by the desktop: backs request_network_access for `callerId` (gateway/accessRequests.ts). */
 export type NetworkAccessHandler = (
   callerId: string,
@@ -1142,6 +1153,35 @@ export const TOOLS: Tool[] = [
       if (!networkAccessHandler) throw new Error(NETWORK_NOT_AVAILABLE);
       const r = await networkAccessHandler(ctx.callerId, { destination: a.destination, for: a.for, reason: a.reason });
       return r.granted ? { granted: true, ...(r.expiresAt ? { expiresAt: r.expiresAt } : {}) } : { granted: false, message: r.message };
+    }
+  },
+  {
+    name: 'set_credential_lifetime',
+    description:
+      "For testing how code handles expiring credentials: make THIS container workspace's credentials from one provider short-lived for a while. " +
+      'Only ever shortens; lapses by itself. Args: provider (github | aws, required), seconds (required, whole seconds; clamped to the provider minimum, 10), ' +
+      'for_minutes (how long the override lasts, 1–120, default 30). Applies to credentials issued from now on. ' +
+      'Returns { provider, seconds, until, serverExpiry, note }: serverExpiry true (github) means credentials really stop working at the provider ' +
+      '(a git/gh command still running fails and the helper prints why); false (aws) means only the expiry reported to the SDK changes, ' +
+      "so it refreshes early but the credentials stay valid (STS can't go below 15 min or revoke). The user sees a banner while it lasts.",
+    inputSchema: {
+      type: 'object',
+      properties: { provider: { type: 'string', enum: ['github', 'aws'] }, seconds: { type: 'integer' }, for_minutes: { type: 'integer' } },
+      required: ['provider', 'seconds']
+    },
+    run: async (_rs, a, ctx) => {
+      if (!credentialLifetimeHandlers) throw new Error(CREDENTIAL_LIFETIME_NOT_AVAILABLE);
+      return credentialLifetimeHandlers.set(ctx.callerId, { provider: a.provider, seconds: a.seconds, for_minutes: a.for_minutes });
+    }
+  },
+  {
+    name: 'clear_credential_lifetime',
+    description:
+      'End a set_credential_lifetime override for THIS workspace now. Arg: provider (github | aws; omit to clear both). Returns { cleared: [providers] }.',
+    inputSchema: { type: 'object', properties: { provider: { type: 'string', enum: ['github', 'aws'] } } },
+    run: async (_rs, a, ctx) => {
+      if (!credentialLifetimeHandlers) throw new Error(CREDENTIAL_LIFETIME_NOT_AVAILABLE);
+      return credentialLifetimeHandlers.clear(ctx.callerId, a.provider);
     }
   },
   // Cross-workspace committee control (#119). These do NOT touch the read-only

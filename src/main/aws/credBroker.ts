@@ -29,6 +29,8 @@ export interface BrokerLogEntry {
   expiresAt?: number;
   /** AWS error code, for 'denied' and 'error'. */
   code?: string;
+  /** A short reported lifetime (set_credential_lifetime) was applied. */
+  reportedSeconds?: number;
 }
 
 export interface CredBrokerDeps {
@@ -37,6 +39,8 @@ export interface CredBrokerDeps {
   readWorkspace: (id: string) => Promise<BrokerWorkspace | null>;
   readCatalog: () => Promise<{ roles: AwsRoleEntry[]; basePermissionSet: string }>;
   log?: (e: BrokerLogEntry) => void;
+  /** An active short test lifetime in seconds, or null: only the reported Expiration changes (STS can't go below 15 min or revoke). */
+  reportedLifetimeSeconds?: (workspaceId: string) => number | null;
   /** AssumeRole was denied: the errors-table row. */
   onDenied?: (e: { workspaceId: string; profile: string; code: string }) => void;
   onSignInNeeded?: () => void;
@@ -170,13 +174,15 @@ export class AwsCredBroker {
         if (epoch === this.epoch) this.cache.set(key, creds);
       }
       this.usage.set(`${callerId}\0${profile}`, { lastUsedAt: this.now(), credsExpireAt: creds.expiration });
-      this.log({ workspaceId: callerId, profile, outcome, expiresAt: creds.expiration });
+      const short = this.deps.reportedLifetimeSeconds?.(callerId) ?? null;
+      const reported = short !== null ? Math.min(creds.expiration, this.now() + short * 1000) : creds.expiration;
+      this.log({ workspaceId: callerId, profile, outcome, expiresAt: creds.expiration, ...(reported < creds.expiration ? { reportedSeconds: short! } : {}) });
       return {
         Version: 1,
         AccessKeyId: creds.accessKeyId,
         SecretAccessKey: creds.secretAccessKey,
         SessionToken: creds.sessionToken,
-        Expiration: new Date(creds.expiration).toISOString()
+        Expiration: new Date(reported).toISOString()
       };
     } catch (err) {
       if (err instanceof AwsCredError) {

@@ -25,6 +25,7 @@ import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setGithubTokenHandlers } from './mcpServer.js';
 import { logError } from './errorLog.js';
 import { getGithubTokenLifetimeConfig, setGithubTokenLifetimeConfig } from './config.js';
+import { getCredentialLifetimes } from './credentialLifetimeInstance.js';
 import type { GithubAccountIpcApi } from './githubIpc.js';
 import { resolveGithubTokenLifetime, type GithubAccessRequestView, type GithubChange, type GithubReadiness, type GithubTokenLifetimeView, type RepoVisibility } from '../preload/githubTokenTypes.js';
 
@@ -162,6 +163,12 @@ export function getGithubTokenBroker(): GithubTokenBroker {
       takeLifetime: (id, repo, minutes) => getAccessRequests().takeLifetime(id, repo, minutes)
     },
     lifetime: (id) => getGithubAccessService().lifetime(id),
+    shortLifetimeSeconds: (id) => getCredentialLifetimes().seconds(id, 'github'),
+    // A short test lifetime can fall due between sweep ticks; sweep for it on time.
+    scheduleSweep: (at) => {
+      const ms = at - Date.now();
+      if (ms < SWEEP_EVERY_MS) setTimeout(() => void getGithubTokenBroker().sweep(), Math.max(0, ms) + 50).unref?.();
+    },
     visibility: repoVisibility,
     peekVisibility: (repo) => visibilityCache.peek(repo)
   });
