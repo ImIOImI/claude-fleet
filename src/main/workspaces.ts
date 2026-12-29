@@ -29,7 +29,7 @@ import { normalizeHostUrl, safeLogin } from './remoteUrl.js';
 import { sanitizeMounts, type ExtraMount } from '../preload/extraMounts.js';
 import { sanitizeAwsRoleNames } from './aws/catalog.js';
 import { withAwsRolesLock } from './awsRoles.js';
-import { sanitizeGithubAccess, type GithubAccess } from '../preload/githubTokenTypes.js';
+import { sanitizeGithubAccess, sanitizeGithubTokenLifetime, type GithubAccess, type GithubTokenLifetimeOverride } from '../preload/githubTokenTypes.js';
 import { normalizeNetwork, type WorkspaceNetwork } from '../preload/networkPolicy.js';
 import { sanitizeNetworkGrants, type NetworkGrant } from '../preload/networkAccess.js';
 
@@ -228,6 +228,8 @@ export interface WorkspaceSpec {
   awsRoles?: string[];
   /** kind 'container' only: repositories and level for per-operation GitHub App tokens. Written via github:setWorkspaceAccess. */
   githubAccess?: GithubAccess;
+  /** kind 'container' only: this workspace's token lifetime and agent maximum (minutes), over the global setting. Written via github:setWorkspaceTokenLifetime. */
+  githubTokenLifetime?: GithubTokenLifetimeOverride;
   /** kind 'container' only: Docker API proxy access (D221). Absent ⇒ off. */
   docker?: WorkspaceDocker;
   /** kind 'container' only: network policy and mode (D251/D258). Absent ⇒ DEFAULT_NETWORK. Written via network:set. */
@@ -468,6 +470,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       mounts: kind === 'container' ? sanitizeMounts((parsed as { mounts?: unknown }).mounts) : undefined,
       awsRoles: kind === 'container' ? sanitizeAwsRoleNames((parsed as { awsRoles?: unknown }).awsRoles) : undefined,
       githubAccess: kind === 'container' ? sanitizeGithubAccess((parsed as { githubAccess?: unknown }).githubAccess) : undefined,
+      githubTokenLifetime: kind === 'container' ? sanitizeGithubTokenLifetime((parsed as { githubTokenLifetime?: unknown }).githubTokenLifetime) : undefined,
       docker: sanitizeDocker(kind, (parsed as { docker?: unknown }).docker),
       network: sanitizeNetwork(kind, (parsed as { network?: unknown }).network),
       networkGrants: kind === 'container' ? sanitizeNetworkGrants((parsed as { networkGrants?: unknown }).networkGrants) : undefined,
@@ -535,7 +538,7 @@ export function manifestInvariant(spec: WorkspaceSpec): string | null {
   return null;
 }
 
-/** Writes `spec` but keeps the on-disk `awsRoles`, `githubAccess`, `network` and `networkGrants`: a
+/** Writes `spec` but keeps the on-disk `awsRoles`, `githubAccess`, `githubTokenLifetime`, `network` and `networkGrants`: a
  *  writer holding an older read must not restore a removed role, repository or grant, or drop an
  *  approval. Only their own services (aws:setWorkspaceRoles, github:setWorkspaceAccess, network:set
  *  and network access requests) change them. */
@@ -546,6 +549,7 @@ export function writeWorkspaceManifest(spec: WorkspaceSpec): Promise<void> {
       ...spec,
       awsRoles: onDisk?.awsRoles,
       githubAccess: onDisk?.githubAccess,
+      githubTokenLifetime: onDisk?.githubTokenLifetime,
       network: onDisk ? onDisk.network : spec.network,
       networkGrants: onDisk?.networkGrants
     });

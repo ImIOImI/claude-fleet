@@ -49,6 +49,15 @@ export interface GithubTokenLifetime {
 }
 export type GithubTokenLifetimeOverride = Partial<GithubTokenLifetime>;
 
+/** github:tokenLifetime / github:workspaceTokenLifetime. */
+export interface GithubTokenLifetimeView {
+  global: GithubTokenLifetimeOverride;
+  /** The workspace's own override (workspace view only). */
+  workspace?: GithubTokenLifetimeOverride;
+  /** What tokens are issued with now. */
+  effective: GithubTokenLifetime;
+}
+
 export const DEFAULT_GITHUB_TOKEN_MINUTES = 15;
 export const DEFAULT_GITHUB_AGENT_MAX_MINUTES = 120;
 export const MIN_GITHUB_TOKEN_MINUTES = 1;

@@ -14,12 +14,31 @@ function rig(initial: GithubAccessManifest[]) {
     accessChanged,
     usage: () => ({ issuedLastHour: 2, lastUsedAt: 5, outstanding: 1 }),
     onChanged,
+    globalLifetime: async () => ({ minutes: 20 }),
     now: () => 100
   });
   return { svc, disk, accessChanged, onChanged };
 }
 
 const ACCESS: GithubAccess = { rules: [rule('acme/api')] };
+
+describe('workspace token lifetime', () => {
+  it('stores the override, resolves it over the global setting, and clears it', async () => {
+    const r = rig([{ id: 'c', kind: 'container' }, { id: 'l', kind: 'local' }]);
+    expect(await r.svc.workspaceTokenLifetime('c')).toEqual({ global: { minutes: 20 }, workspace: {}, effective: { minutes: 20, agentMaxMinutes: 120 } });
+    await r.svc.setWorkspaceTokenLifetime('c', { agentMaxMinutes: 240 });
+    expect(r.disk.get('c')!.githubTokenLifetime).toEqual({ agentMaxMinutes: 240 });
+    expect(r.onChanged).toHaveBeenCalledWith('c');
+    expect(await r.svc.lifetime('c')).toEqual({ minutes: 20, agentMaxMinutes: 240 });
+    await r.svc.setWorkspaceTokenLifetime('c', null);
+    expect(r.disk.get('c')!.githubTokenLifetime).toBeUndefined();
+    await r.svc.setWorkspaceTokenLifetime('c', {});
+    expect(r.disk.get('c')!.githubTokenLifetime).toBeUndefined();
+    await expect(r.svc.setWorkspaceTokenLifetime('l', { minutes: 5 })).rejects.toThrow(/container/);
+    expect(await r.svc.workspaceTokenLifetime('l')).toBeNull();
+    expect(await r.svc.lifetime('gone')).toEqual({ minutes: 20, agentMaxMinutes: 120 });
+  });
+});
 
 describe('createGithubAccess', () => {
   it('writes the access, reports the change and returns the rail view', async () => {

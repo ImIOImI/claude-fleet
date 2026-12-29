@@ -12,18 +12,40 @@ function rig(account?: GithubAccountIpcApi) {
     accessRequests: vi.fn(() => []),
     answerAccessRequest: vi.fn(async () => undefined),
     revokeGrant: vi.fn(async () => undefined),
-    ruleCoverage: vi.fn(async () => ({ ok: true as const, repos: [], truncated: false, checkedAt: 0 }))
+    ruleCoverage: vi.fn(async () => ({ ok: true as const, repos: [], truncated: false, checkedAt: 0 })),
+    setWorkspaceTokenLifetime: vi.fn(async () => undefined),
+    workspaceTokenLifetime: vi.fn(async () => null)
   };
   const acct: GithubAccountIpcApi = account ?? {
     readiness: vi.fn(async () => ({ ok: true, reason: 'ready' as const, login: 'octocat', message: null })),
     clientSecretStatus: vi.fn(async () => ({ saved: false, forCurrentClientId: false })),
     setClientSecret: vi.fn(async () => ({ saved: true, forCurrentClientId: true })),
-    clearClientSecret: vi.fn(async () => ({ saved: false, forCurrentClientId: false }))
+    clearClientSecret: vi.fn(async () => ({ saved: false, forCurrentClientId: false })),
+    tokenLifetime: vi.fn(async () => ({ global: {}, effective: { minutes: 15, agentMaxMinutes: 120 } })),
+    setTokenLifetime: vi.fn(async () => ({ global: {}, effective: { minutes: 15, agentMaxMinutes: 120 } }))
   };
   registerGithubIpc({ handle: (ch, fn) => void handlers.set(ch, fn as (...args: unknown[]) => unknown) }, access, acct);
   const call = (ch: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(ch)!({}, ...args));
   return { handlers, access, acct, call };
 }
+
+describe('token lifetime channels', () => {
+  it('validates the workspace id and the minutes before the service sees them', async () => {
+    const r = rig();
+    await r.call('github:setWorkspaceTokenLifetime', 'ws1', { minutes: 30, agentMaxMinutes: 60 });
+    expect(r.access.setWorkspaceTokenLifetime).toHaveBeenCalledWith('ws1', { minutes: 30, agentMaxMinutes: 60 });
+    await r.call('github:setWorkspaceTokenLifetime', 'ws1', null);
+    expect(r.access.setWorkspaceTokenLifetime).toHaveBeenLastCalledWith('ws1', null);
+    await expect(r.call('github:setWorkspaceTokenLifetime', 'ws1', { minutes: 0 })).rejects.toThrow(/1.480/);
+    await expect(r.call('github:setWorkspaceTokenLifetime', 'app:env', null)).rejects.toThrow(/workspace id/);
+    await expect(r.call('github:workspaceTokenLifetime', '')).rejects.toThrow(/workspace id/);
+    expect(r.access.setWorkspaceTokenLifetime).toHaveBeenCalledTimes(2);
+    await r.call('github:setTokenLifetime', { minutes: 5 });
+    expect(r.acct.setTokenLifetime).toHaveBeenCalledWith({ minutes: 5 });
+    await expect(r.call('github:setTokenLifetime', { agentMaxMinutes: 481 })).rejects.toThrow(/1.480/);
+    expect(r.acct.setTokenLifetime).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('registerGithubIpc', () => {
   it('registers every channel and no githubApp:*', () => {
@@ -86,7 +108,9 @@ describe('registerGithubIpc', () => {
       readiness: async () => ({ ok: true, reason: 'ready', login: 'octocat', message: null }),
       clientSecretStatus: () => store.status(),
       setClientSecret: (raw) => store.set(raw),
-      clearClientSecret: () => store.clear()
+      clearClientSecret: () => store.clear(),
+      tokenLifetime: async () => ({ global: {}, effective: { minutes: 15, agentMaxMinutes: 120 } }),
+      setTokenLifetime: async () => ({ global: {}, effective: { minutes: 15, agentMaxMinutes: 120 } })
     });
     const replies = [
       await r.call('github:setClientSecret', SECRET),

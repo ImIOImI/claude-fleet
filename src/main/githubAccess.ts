@@ -5,12 +5,23 @@
 // access requests (accessRequests.ts) and survive a form save.
 
 import { withAwsRolesLock } from './awsRoles.js';
-import { MAX_GITHUB_RULES, liveRules, type GithubAccess, type GithubRule, type GithubWorkspaceAccessView } from '../preload/githubTokenTypes.js';
+import {
+  MAX_GITHUB_RULES,
+  liveRules,
+  resolveGithubTokenLifetime,
+  type GithubAccess,
+  type GithubRule,
+  type GithubTokenLifetime,
+  type GithubTokenLifetimeOverride,
+  type GithubTokenLifetimeView,
+  type GithubWorkspaceAccessView
+} from '../preload/githubTokenTypes.js';
 
 export interface GithubAccessManifest {
   id: string;
   kind: string;
   githubAccess?: GithubAccess;
+  githubTokenLifetime?: GithubTokenLifetimeOverride;
 }
 
 export interface GithubTokenUsage {
@@ -27,6 +38,8 @@ export interface GithubAccessDeps<M extends GithubAccessManifest> {
   accessChanged: (id: string, next: GithubAccess | undefined) => void;
   usage: (id: string) => GithubTokenUsage;
   onChanged: (id: string) => void;
+  /** config.json `githubTokens`; defaults when absent. */
+  globalLifetime?: () => Promise<GithubTokenLifetimeOverride>;
   now?: () => number;
 }
 
@@ -57,7 +70,32 @@ export function mergeFormAccess(onDisk: GithubAccess | undefined, form: GithubAc
 
 export function createGithubAccess<M extends GithubAccessManifest>(deps: GithubAccessDeps<M>) {
   const now = deps.now ?? Date.now;
+  const globalLifetime = async (): Promise<GithubTokenLifetimeOverride> => (deps.globalLifetime ? await deps.globalLifetime() : {});
   return {
+    /** The lifetime tokens for `id` are issued with: the workspace's override over the global setting. */
+    async lifetime(id: string): Promise<GithubTokenLifetime> {
+      const m = await deps.readManifest(id);
+      return resolveGithubTokenLifetime(await globalLifetime(), m?.githubTokenLifetime);
+    },
+
+    async workspaceTokenLifetime(id: string): Promise<GithubTokenLifetimeView | null> {
+      const m = await deps.readManifest(id);
+      if (!m || m.kind !== 'container') return null;
+      const global = await globalLifetime();
+      return { global, workspace: { ...(m.githubTokenLifetime ?? {}) }, effective: resolveGithubTokenLifetime(global, m.githubTokenLifetime) };
+    },
+
+    /** Applies to tokens issued from now on; null or empty clears the override. */
+    setWorkspaceTokenLifetime(id: string, value: GithubTokenLifetimeOverride | null): Promise<void> {
+      return withAwsRolesLock(async () => {
+        const m = await deps.readManifest(id);
+        if (!m) throw new Error('No such workspace');
+        if (m.kind !== 'container') throw new Error('GitHub access is only available in container workspaces');
+        await deps.writeManifest({ ...m, githubTokenLifetime: value && Object.keys(value).length ? { ...value } : undefined });
+        deps.onChanged(id);
+      });
+    },
+
     /** Read-modify-write of `githubAccess` under the manifest lock; null when the workspace is gone or isn't a container. */
     updateAccess(id: string, fn: (m: M) => GithubAccess | undefined): Promise<M | null> {
       return withAwsRolesLock(async () => {
