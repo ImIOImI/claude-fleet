@@ -408,6 +408,14 @@ body {
   background: color-mix(in oklab, var(--warn) 10%, var(--bg));
   border-bottom-color: color-mix(in oklab, var(--warn) 30%, transparent);
 }
+.daemon-banner.short-creds-banner {
+  color: var(--info);
+  background: color-mix(in oklab, var(--info) 10%, var(--bg));
+  border-bottom-color: color-mix(in oklab, var(--info) 30%, transparent);
+}
+.daemon-banner.short-creds-banner .btn {
+  margin-left: auto;
+}
 .daemon-banner .dot {
   width: 8px;
   height: 8px;

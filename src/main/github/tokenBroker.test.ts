@@ -22,6 +22,7 @@ import {
   msgRevokedLifetime,
   msgRevokedSignIn,
   msgRevokedAccess,
+  msgRevokedShort,
   MAX_REVOKE_ATTEMPTS,
   REVOKE_RETRY_BASE_MS,
   REVOKE_RETRY_MAX_MS,
@@ -59,7 +60,7 @@ function memVault(o: { jitter?: boolean } = {}) {
   return { vault, setOk: (v: boolean) => (ok = v) };
 }
 
-function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string>; lifetime?: GithubTokenLifetime; takeLifetime?: (ws: string, repo: string, minutes: number) => boolean } = {}) {
+function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Record<string, RepoVisibility | number>; kinds?: Record<string, string>; notReady?: NotReady; vault?: ReturnType<typeof memVault>; journal?: TokenJournal; denied?: Set<string>; lifetime?: GithubTokenLifetime; takeLifetime?: (ws: string, repo: string, minutes: number) => boolean; short?: Record<string, number> } = {}) {
   let now = 1_000_000;
   let n = 0;
   const access: Record<string, GithubAccess | undefined> = o.access ?? { [A]: acc('write', ['acme/api', 'acme/web']), [B]: acc('read', ['acme/api']) };
@@ -78,6 +79,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
   const mint = vi.fn(async (_repo: string, _p: unknown) => minted(`ghu_tok${++n}`, now + HOUR));
   const logs: TokenBrokerLogEntry[] = [];
   const changed = vi.fn();
+  const scheduled: number[] = [];
   const vault = o.vault ?? memVault();
   const journal = o.journal ?? createTokenJournal(vault.vault);
   const broker = new GithubTokenBroker({
@@ -90,6 +92,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
     onTokensChanged: changed,
     visibility: visLookup,
     ...(o.lifetime ? { lifetime: async () => o.lifetime! } : {}),
+    ...(o.short ? { shortLifetimeSeconds: (ws: string) => o.short![ws] ?? null, scheduleSweep: (at: number) => void scheduled.push(at) } : {}),
     ...(o.denied || o.takeLifetime
       ? {
           requests: {
@@ -100,7 +103,7 @@ function rig(o: { access?: Record<string, GithubAccess | undefined>; vis?: Recor
       : {})
   });
   return {
-    broker, mint, revoke, logs, changed, access, vis, visLookup, minted, vault, journal,
+    broker, mint, revoke, logs, changed, access, vis, visLookup, minted, vault, journal, scheduled,
     journaled: async () => (await journal.list()).map(([, e]) => e.token).sort(),
     tick: (ms: number) => (now += ms),
     setNotReady: (v: NotReady | null) => (notReady = v),
@@ -969,5 +972,46 @@ describe('GithubTokenBroker token lifetime', () => {
     const t = await r.broker.token(A, { repo: 'acme/api' });
     expect(await r.broker.revokeToken(A, { token: t.token })).toEqual({ revoked: true });
     expect(await r.broker.revokeToken(A, { token: t.token })).toEqual({ revoked: false });
+  });
+});
+
+describe('GithubTokenBroker short lifetime (set_credential_lifetime)', () => {
+  it('caps the lifetime at the override in seconds and schedules a sweep for it', async () => {
+    const r = rig({ lifetime: { minutes: 15, agentMaxMinutes: 120 }, short: { [A]: 30 } });
+    const t = await r.broker.token(A, { repo: 'acme/api', minutes: 60 });
+    expect(t.revokeAt).toBe(new Date(1_000_000 + 30_000).toISOString());
+    expect(r.scheduled).toEqual([1_000_000 + 30_000]);
+    expect(r.logs.find((l) => l.outcome === 'issued')).toMatchObject({ lifetimeSeconds: 30 });
+    r.tick(29_000);
+    await r.broker.sweep();
+    expect(r.revoke).not.toHaveBeenCalled();
+    r.tick(1000);
+    await r.broker.sweep();
+    expect(r.revoke).toHaveBeenCalledWith(t.token);
+  });
+
+  it('never asks the user for a longer token while the override makes it short anyway', async () => {
+    const take = vi.fn(() => false);
+    const r = rig({ lifetime: { minutes: 15, agentMaxMinutes: 30 }, takeLifetime: take, short: { [A]: 30 } });
+    const t = await r.broker.tokenOrAsk(A, { repo: 'acme/api', minutes: 90 });
+    expect('token' in t).toBe(true);
+    expect(take).not.toHaveBeenCalled();
+  });
+
+  it('leaves other workspaces alone', async () => {
+    const r = rig({ short: { [A]: 30 } });
+    const t = await r.broker.token(B, { repo: 'acme/api' });
+    expect(t.revokeAt).toBe(new Date(1_000_000 + SWEEP_AFTER_MS).toISOString());
+  });
+
+  it('says the short test lifetime revoked it, and how to stop', async () => {
+    const r = rig({ short: { [A]: 30 } });
+    const t = await r.broker.token(A, { repo: 'acme/api' });
+    r.tick(30_000);
+    await r.broker.sweep();
+    const reply = await r.broker.revokeToken(A, { token: t.token });
+    expect(reply).toEqual({ revoked: false, message: msgRevokedShort('acme/api', 30) });
+    expect(reply.message).toMatch(/set_credential_lifetime/);
+    expect(reply.message).toMatch(/clear_credential_lifetime/);
   });
 });

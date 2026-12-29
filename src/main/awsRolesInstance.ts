@@ -11,6 +11,7 @@ import { getAwsSsoService } from './aws/ssoServiceInstance.js';
 import { createAwsRoles, type AwsRoles } from './awsRoles.js';
 import { mcpWorkspaceSocketDir, MCP_TCP_PORT } from './mcpSocket.js';
 import { setAwsCredentialsHandler } from './mcpServer.js';
+import { getCredentialLifetimes } from './credentialLifetimeInstance.js';
 import { logError } from './errorLog.js';
 import type { AwsChange } from '../preload/awsTypes.js';
 
@@ -34,6 +35,7 @@ export function getAwsCredBroker(): AwsCredBroker {
     assumeRole: createStsAssumeRole(),
     readWorkspace: readWorkspaceManifest,
     readCatalog: async () => ({ roles: await getAwsRoles(), basePermissionSet: (await getAwsSettings())?.basePermissionSet ?? '' }),
+    reportedLifetimeSeconds: (id) => getCredentialLifetimes().seconds(id, 'aws'),
     log: (e) => {
       if (e.outcome === 'cached' || e.outcome === 'denied') return;
       logError({
@@ -42,7 +44,10 @@ export function getAwsCredBroker(): AwsCredBroker {
         level: e.outcome === 'issued' ? 'info' : 'warn',
         message: `aws credentials for profile ${e.profile}: ${e.outcome}${e.code ? ` (${e.code})` : ''}`,
         workspaceId: e.workspaceId,
-        extra: { profile: e.profile, outcome: e.outcome, ...(e.expiresAt ? { expiresAt: e.expiresAt } : {}), ...(e.code ? { code: e.code } : {}) }
+        extra: {
+          profile: e.profile, outcome: e.outcome, ...(e.expiresAt ? { expiresAt: e.expiresAt } : {}), ...(e.code ? { code: e.code } : {}),
+          ...(e.reportedSeconds !== undefined ? { reportedSeconds: e.reportedSeconds } : {})
+        }
       });
     },
     onDenied: (e) =>

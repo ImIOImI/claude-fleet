@@ -58,6 +58,9 @@ export const msgRevokedLifetime = (repo: string, minutes: number, max: number): 
   `claude-fleet: the GitHub token for ${repo} was revoked after ${minutes} min, this workspace's token lifetime, while the command was still using it. ` +
   `For a longer operation, put CLAUDE_FLEET_GH_TOKEN_MINUTES=<minutes> in front of the command (e.g. CLAUDE_FLEET_GH_TOKEN_MINUTES=${max > minutes ? max : Math.min(minutes * 2, MAX_GITHUB_TOKEN_MINUTES)} git push); ` +
   `up to ${max} is granted at once, longer asks the user in the app.`;
+export const msgRevokedShort = (repo: string, seconds: number): string =>
+  `claude-fleet: the GitHub token for ${repo} was revoked after ${seconds} s, the short lifetime set with set_credential_lifetime for testing, while the command was still using it. ` +
+  `Run clear_credential_lifetime (or wait for the test window to end) to get normal tokens again.`;
 export const msgRevokedSignIn = (repo: string): string =>
   `claude-fleet: the GitHub token for ${repo} was revoked while the command was using it, because claude-fleet's GitHub sign-in changed. Retry the command.`;
 export const msgRevokedAccess = (repo: string): string =>
@@ -119,6 +122,8 @@ export interface TokenBrokerLogEntry {
   cause?: RevokeCause;
   /** The lifetime the token was issued with. */
   lifetimeMinutes?: number;
+  /** A short test lifetime (set_credential_lifetime) the token was issued with instead. */
+  lifetimeSeconds?: number;
   /** GitHub's own error message on a refusal (bounded, token-masked). */
   githubMessage?: string;
   /** Revoke attempt number, from 1. */
@@ -144,6 +149,10 @@ export interface TokenBrokerDeps {
   };
   /** The workspace's resolved token lifetime; defaults when absent. */
   lifetime?: (workspaceId: string) => Promise<GithubTokenLifetime>;
+  /** An active short test lifetime (set_credential_lifetime) in seconds, or null; caps every token's lifetime. */
+  shortLifetimeSeconds?: (workspaceId: string) => number | null;
+  /** Run a sweep at `atMs`: a token is due sooner than the regular sweep tick. */
+  scheduleSweep?: (atMs: number) => void;
   /** The repository's visibility (cached, base token); throws GithubScopeError when GitHub won't say. */
   visibility?: (repo: string) => Promise<RepoVisibility>;
   /** The cached visibility, if fresh; no network. */
@@ -177,6 +186,7 @@ interface Outstanding extends JournalEntry {
   revokeAt: number;
   lifetimeMinutes: number;
   agentMaxMinutes: number;
+  shortSeconds: number | null;
 }
 
 interface Revoked {
@@ -186,6 +196,7 @@ interface Revoked {
   at: number;
   lifetimeMinutes: number;
   agentMaxMinutes: number;
+  shortSeconds: number | null;
 }
 
 const SIGN_IN_CAUSES: ReadonlySet<RevokeCause> = new Set(['sign-out', 'sign-in', 'sign-in-revoked', 'client-secret', 'client-id']);
@@ -193,7 +204,7 @@ const ACCESS_CAUSES: ReadonlySet<RevokeCause> = new Set(['access', 'visibility']
 
 /** Why a token the helper still held was revoked, for the causes a retry or a longer lifetime can fix. */
 function revokedMessage(r: Revoked): string | null {
-  if (r.cause === 'sweep') return msgRevokedLifetime(r.repo, r.lifetimeMinutes, r.agentMaxMinutes);
+  if (r.cause === 'sweep') return r.shortSeconds !== null ? msgRevokedShort(r.repo, r.shortSeconds) : msgRevokedLifetime(r.repo, r.lifetimeMinutes, r.agentMaxMinutes);
   if (SIGN_IN_CAUSES.has(r.cause)) return msgRevokedSignIn(r.repo);
   if (ACCESS_CAUSES.has(r.cause)) return msgRevokedAccess(r.repo);
   return null;
@@ -304,7 +315,10 @@ export class GithubTokenBroker {
         : { minutes: DEFAULT_GITHUB_TOKEN_MINUTES, agentMaxMinutes: DEFAULT_GITHUB_AGENT_MAX_MINUTES };
       const wanted = parseRequestedTokenMinutes(p?.minutes);
       const minutes = wanted ?? life.minutes;
-      if (wanted !== null && wanted > life.agentMaxMinutes) {
+      const short = this.deps.shortLifetimeSeconds?.(callerId) ?? null;
+      const shortSeconds = short !== null && short * 1000 < minutes * MINUTE_MS ? short : null;
+      // A short test lifetime caps the token anyway, so a longer one is never asked for while it lasts.
+      if (wanted !== null && wanted > life.agentMaxMinutes && shortSeconds === null) {
         const take = this.deps.requests?.takeLifetime;
         const approved = p?.asked === true && !!take?.(callerId, repo!, wanted);
         if (!approved) {
@@ -324,8 +338,8 @@ export class GithubTokenBroker {
       const issuedAt = this.now();
       const key = sha256(t.token);
       const entry: JournalEntry = { token: t.token, clientId: t.clientId, workspaceId: callerId, repo: repo!, level, login, issuedAt, expiresAt: t.expiresAt };
-      const revokeAt = Math.min(issuedAt + minutes * MINUTE_MS, t.expiresAt);
-      this.outstanding.set(key, { ...entry, revoke: t.revoke, revokeAt, lifetimeMinutes: minutes, agentMaxMinutes: life.agentMaxMinutes });
+      const revokeAt = Math.min(issuedAt + (shortSeconds !== null ? shortSeconds * 1000 : minutes * MINUTE_MS), t.expiresAt);
+      this.outstanding.set(key, { ...entry, revoke: t.revoke, revokeAt, lifetimeMinutes: minutes, agentMaxMinutes: life.agentMaxMinutes, shortSeconds });
       try {
         await this.deps.journal.add(key, entry);
       } catch {
@@ -352,8 +366,16 @@ export class GithubTokenBroker {
       list.push(issuedAt);
       this.issued.set(callerId, list);
       this.lastUsed.set(callerId, issuedAt);
-      this.log({ workspaceId: callerId, repo: repo!, outcome: 'issued', login, level, issuedAt, expiresAt: t.expiresAt, lifetimeMinutes: minutes, ...seen });
+      this.log({
+        workspaceId: callerId, repo: repo!, outcome: 'issued', login, level, issuedAt, expiresAt: t.expiresAt,
+        ...(shortSeconds !== null ? { lifetimeSeconds: shortSeconds } : { lifetimeMinutes: minutes }), ...seen
+      });
       this.changed(callerId);
+      try {
+        this.deps.scheduleSweep?.(revokeAt);
+      } catch {
+        /* the regular sweep still runs */
+      }
       return { token: t.token, expiresAt: new Date(t.expiresAt).toISOString(), revokeAt: new Date(revokeAt).toISOString() };
     } catch (err) {
       if (err instanceof GithubTokenError) throw err;
@@ -558,7 +580,7 @@ export class GithubTokenBroker {
 
   private remember(key: string, e: Outstanding, cause: RevokeCause): void {
     this.revoked.delete(key);
-    this.revoked.set(key, { workspaceId: e.workspaceId, repo: e.repo, cause, at: this.now(), lifetimeMinutes: e.lifetimeMinutes, agentMaxMinutes: e.agentMaxMinutes });
+    this.revoked.set(key, { workspaceId: e.workspaceId, repo: e.repo, cause, at: this.now(), lifetimeMinutes: e.lifetimeMinutes, agentMaxMinutes: e.agentMaxMinutes, shortSeconds: e.shortSeconds });
     while (this.revoked.size > REMEMBER_REVOKED) this.revoked.delete(this.revoked.keys().next().value as string);
   }
 

@@ -65,11 +65,12 @@ import { InboxChip } from './components/InboxChip';
 import { InboxView, type InboxSection } from './components/InboxView';
 import { publishPayload } from './components/publishTargets';
 import { isWarm } from './fleetTemperature';
-import type { AwsStatus, GithubAccess, GithubAccessRequestView, GithubTokenLifetimeOverride, NetworkAccessRequestView } from '../../preload';
+import type { AwsStatus, GithubAccess, GithubAccessRequestView, CredentialLifetimeOverrides, GithubTokenLifetimeOverride, NetworkAccessRequestView } from '../../preload';
 import { awsSignInFlow } from './awsSignInFlowInstance';
 import { awsSignedOutBanner, sameRoles } from './awsWorkspaceView';
 import { sameAccess } from './githubAccessView';
 import { sameLifetime } from './githubTokenLifetimeView';
+import { shortCredentialRows } from './credentialLifetimeView';
 import { AwsSignedOutBanner } from './components/AwsSignedOutBanner';
 import { windowOfTabs, type WindowsState } from '../../preload/windowTypes';
 import { initialWindowsState, poppedOutCounts } from './popoutWindows';
@@ -358,6 +359,16 @@ export function App() {
   useEffect(() => {
     if (!remoteAuth.signedOut) signInFlow.reset();
   }, [remoteAuth.signedOut]);
+  const [shortCreds, setShortCreds] = useState<CredentialLifetimeOverrides[]>([]);
+  useEffect(() => {
+    let live = true;
+    window.api.credentials.lifetimeOverrides().then((l) => live && setShortCreds(l), () => undefined);
+    const off = window.api.credentials.onLifetimeOverrides((l) => setShortCreds(l));
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
   const [awsStatus, setAwsStatus] = useState<AwsStatus | null>(null);
   useEffect(() => {
     let live = true;
@@ -1821,7 +1832,8 @@ export function App() {
   const storeBanner = storeBannerText(storeStatus);
   const signedOutText = signedOutBanner(remoteAuth, workspaces.filter((w) => w.kind === 'remote').length);
   const awsSignedOutText = awsSignedOutBanner(awsStatus, workspaces);
-  const hasBanners = backendReady === false || !!remoteBanner || !!storeBanner || !!signedOutText || !!awsSignedOutText;
+  const shortCredRows = shortCredentialRows(shortCreds, workspaces, Date.now());
+  const hasBanners = backendReady === false || !!remoteBanner || !!storeBanner || !!signedOutText || !!awsSignedOutText || shortCredRows.length > 0;
   const selectedRemotePane = selected ? remotePane(selected) : null;
 
   return (
@@ -1887,6 +1899,15 @@ export function App() {
           )}
           {signedOutText && <SignedOutBanner text={signedOutText} />}
           {awsSignedOutText && <AwsSignedOutBanner text={awsSignedOutText} />}
+          {shortCredRows.map((r) => (
+            <div key={r.workspaceId} className="daemon-banner short-creds-banner" role="status">
+              <span className="dot" aria-hidden="true" />
+              {r.text}
+              <button type="button" className="btn" onClick={() => void window.api.credentials.clearLifetimeOverride(r.workspaceId)}>
+                Clear
+              </button>
+            </div>
+          ))}
         </div>
       )}
 

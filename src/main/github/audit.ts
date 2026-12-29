@@ -31,6 +31,7 @@ export function auditRow(e: TokenBrokerLogEntry): GithubAuditRow {
     githubMessage: e.githubMessage,
     attempt: e.attempt === undefined ? undefined : String(e.attempt),
     lifetimeMinutes: e.lifetimeMinutes === undefined ? undefined : String(e.lifetimeMinutes),
+    lifetimeSeconds: e.lifetimeSeconds === undefined ? undefined : String(e.lifetimeSeconds),
     retry: e.retry
   };
   return {

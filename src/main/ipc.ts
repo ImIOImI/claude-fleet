@@ -99,6 +99,7 @@ import { assertRendererWorkspaceId } from './vaultScopes.js';
 import { registerAwsRolesIpc } from './awsRolesIpc.js';
 import { registerNetworkIpc } from './networkIpc.js';
 import { forgetNetworkWorkspace, getNetworkAccessIpc, getNetworkAccessRequests, installNetworkAccess } from './networkAccessInstance.js';
+import { installCredentialLifetimes } from './credentialLifetimeInstance.js';
 import { withAwsRolesLock } from './awsRoles.js';
 import { getGateway } from './gateway/index.js';
 import { appDockerPort, appEndpointHost } from './gateway/containerEnv.js';
@@ -3114,6 +3115,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
   setGithubPatStripCheck(githubAppSignInConfigured);
   registerGithubIpc(ipcMain, getGithubAccessIpc(), getGithubAccountService());
   installGithubTokens();
+  installCredentialLifetimes();
   registerNetworkIpc(ipcMain, {
     readKind: async (id) => (await readWorkspaceManifest(id))?.kind ?? null,
     readNetwork: async (id) => (await readWorkspaceManifest(id))?.network,

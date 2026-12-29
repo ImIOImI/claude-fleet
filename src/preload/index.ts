@@ -28,6 +28,12 @@ import type {
   GithubWorkspaceAccessView
 } from './githubTokenTypes';
 import type { WorkspaceNetwork } from './networkPolicy';
+
+/** credentials:lifetimeOverrides: one workspace's active short lifetimes (main: credentialLifetime.ts). */
+export interface CredentialLifetimeOverrides {
+  workspaceId: string;
+  overrides: Array<{ provider: string; seconds: number; until: string; serverExpiry: boolean; note: string }>;
+}
 import type { NetworkAccessAnswer, NetworkAccessRequestView, NetworkGrant, NetworkGrantsChange } from './networkAccess';
 export type { NetworkAccessAnswer, NetworkAccessRequestView, NetworkGrant, NetworkGrantsChange, NetworkScope } from './networkAccess';
 export type {
@@ -960,6 +966,17 @@ const api = {
       const h = (_e: unknown, c: AwsChange): void => cb(c);
       ipcRenderer.on('aws:changed', h);
       return () => ipcRenderer.removeListener('aws:changed', h);
+    }
+  },
+  /** Short credential lifetimes an agent set with set_credential_lifetime (the app banner). */
+  credentials: {
+    lifetimeOverrides: (): Promise<CredentialLifetimeOverrides[]> => ipcRenderer.invoke('credentials:lifetimeOverrides'),
+    /** Ends every short lifetime for the workspace now. */
+    clearLifetimeOverride: (workspaceId: string): Promise<{ cleared: string[] }> => ipcRenderer.invoke('credentials:clearLifetimeOverride', workspaceId),
+    onLifetimeOverrides: (cb: (all: CredentialLifetimeOverrides[]) => void): (() => void) => {
+      const h = (_e: unknown, all: CredentialLifetimeOverrides[]): void => cb(all);
+      ipcRenderer.on('credentials:lifetimeOverrides', h);
+      return () => ipcRenderer.removeListener('credentials:lifetimeOverrides', h);
     }
   },
   github: {

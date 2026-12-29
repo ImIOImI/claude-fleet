@@ -323,6 +323,48 @@
         }
       },
       {
+        "name": "set_credential_lifetime",
+        "description": "For testing how code handles expiring credentials: make THIS container workspace's credentials from one provider short-lived for a while. Only ever shortens; lapses by itself. Args: provider (github | aws, required), seconds (required, whole seconds; clamped to the provider minimum, 10), for_minutes (how long the override lasts, 1–120, default 30). Applies to credentials issued from now on. Returns { provider, seconds, until, serverExpiry, note }: serverExpiry true (github) means credentials really stop working at the provider (a git/gh command still running fails and the helper prints why); false (aws) means only the expiry reported to the SDK changes, so it refreshes early but the credentials stay valid (STS can't go below 15 min or revoke). The user sees a banner while it lasts.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "github",
+                "aws"
+              ]
+            },
+            "seconds": {
+              "type": "integer"
+            },
+            "for_minutes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "provider",
+            "seconds"
+          ]
+        }
+      },
+      {
+        "name": "clear_credential_lifetime",
+        "description": "End a set_credential_lifetime override for THIS workspace now. Arg: provider (github | aws; omit to clear both). Returns { cleared: [providers] }.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "github",
+                "aws"
+              ]
+            }
+          }
+        }
+      },
+      {
         "name": "committee_pause",
         "description": "Pause a reachable expert workspace you hold a \"pause\" grant for. Freezes its container; the conversation is preserved. Arg: id (the target workspace id).",
         "inputSchema": {
