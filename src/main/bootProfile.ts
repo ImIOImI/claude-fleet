@@ -172,16 +172,17 @@ export function startBootProfile(o: {
         return o.onError(e);
       }
       const file = join(o.outDir, `boot-${new Date(startedAt).toISOString().replace(/[:.]/g, '-')}.cpuprofile`);
-      void writeProfile(o.outDir, file, json)
+      void writeProfileFile(o.outDir, file, json, 'boot', KEEP_FILES)
         .then(() => file, (e: unknown) => { o.onError(e); return null; })
         .then((written) => o.onResult({ ...summary, startedAt, file: written }));
     });
   }, o.durationMs ?? BOOT_PROFILE_MS).unref();
 }
 
-async function writeProfile(dir: string, file: string, json: string): Promise<void> {
+/** Write one .cpuprofile, then keep only the newest `keep` `<prefix>-*.cpuprofile` files. */
+export async function writeProfileFile(dir: string, file: string, json: string, prefix: string, keep: number): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeFile(file, json);
-  const old = (await readdir(dir)).filter((f) => /^boot-.*\.cpuprofile$/.test(f)).sort().slice(0, -KEEP_FILES);
+  const old = (await readdir(dir)).filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.cpuprofile')).sort().slice(0, -keep);
   await Promise.all(old.map((f) => unlink(join(dir, f)).catch(() => undefined)));
 }
