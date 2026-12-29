@@ -137,5 +137,6 @@ export function containerLevelChanged(
   if ((beforeRes?.memoryMb ?? null) !== (afterRes?.memoryMb ?? null)) return true;
   if (!mountsEqual(before.mounts, after.mounts)) return true;
   if ((before.docker?.enabled === true) !== (after.docker?.enabled === true)) return true;
+  if ((before.remoteControl?.enabled === true) !== (after.remoteControl?.enabled === true)) return true;
   return false;
 }

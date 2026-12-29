@@ -234,6 +234,8 @@ export interface WorkspaceSpec {
   network?: WorkspaceNetwork;
   /** kind 'container' only: temporary grants from approved network access requests. Written by the network access service. */
   networkGrants?: NetworkGrant[];
+  /** kind 'container' only: lift the image's DISABLE_TELEMETRY so claude's Remote Control works. Absent ⇒ off. */
+  remoteControl?: WorkspaceRemoteControl;
   /** Local and container only: remote workspaces this one publishes transcripts to. */
   publish?: WorkspacePublish;
   /** Durable-transcript-mirror defaults. Factory `on`/`delete` when absent. */
@@ -363,6 +365,24 @@ export function sanitizeNetwork(kind: WorkspaceKind | undefined, raw: unknown): 
   return normalizeNetwork(raw);
 }
 
+export interface WorkspaceRemoteControl {
+  enabled: boolean;
+}
+
+/** `{ enabled: true }` for a container workspace that opted in to Remote Control; otherwise undefined. */
+export function sanitizeRemoteControl(kind: WorkspaceKind | undefined, raw: unknown): WorkspaceRemoteControl | undefined {
+  if ((kind ?? 'container') !== 'container') return undefined;
+  return (raw as { enabled?: unknown } | null | undefined)?.enabled === true ? { enabled: true } : undefined;
+}
+
+/** Container env for the Remote Control opt-in. claude refuses Remote Control
+ *  while DISABLE_TELEMETRY is set (it turns off the feature-flag fetch Remote
+ *  Control depends on); an empty value reads as unset and overrides the
+ *  runner image's `DISABLE_TELEMETRY=1`. */
+export function remoteControlEnv(rc: WorkspaceRemoteControl | undefined): string[] {
+  return rc?.enabled ? ['DISABLE_TELEMETRY='] : [];
+}
+
 export interface Workspace extends WorkspaceSpec {
   state: WorkspaceState;
   // Present iff there's a live backend (container) for this workspace.
@@ -451,6 +471,7 @@ export async function readWorkspaceManifest(id: string): Promise<WorkspaceSpec |
       docker: sanitizeDocker(kind, (parsed as { docker?: unknown }).docker),
       network: sanitizeNetwork(kind, (parsed as { network?: unknown }).network),
       networkGrants: kind === 'container' ? sanitizeNetworkGrants((parsed as { networkGrants?: unknown }).networkGrants) : undefined,
+      remoteControl: sanitizeRemoteControl(kind, (parsed as { remoteControl?: unknown }).remoteControl),
       publish: kind === 'remote' ? undefined : sanitizePublish((parsed as { publish?: unknown }).publish),
       mirror: {
         default: parsed.mirror?.default === 'off' ? 'off' : FACTORY_MIRROR.default,

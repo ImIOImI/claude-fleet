@@ -29,7 +29,7 @@ import {
   workspaceStateDir
 } from './paths.js';
 import type { AuthMode, Harness, Workspace, WorkspaceEnv, WorkspaceResources, WorkspaceKind } from './workspaces.js';
-import { FACTORY_MIRROR, readWorkspaceManifest } from './workspaces.js';
+import { FACTORY_MIRROR, readWorkspaceManifest, remoteControlEnv } from './workspaces.js';
 import { effectiveCaptureSettings, type CaptureSettings } from '../preload/captureSettings.js';
 import { ensureContainerRetention } from './claims/retention.js';
 import { fleetPrivateDir, fleetSharedDir, getFleetRoot } from './config.js';
@@ -252,6 +252,8 @@ export interface CreateWorkspaceInput {
   docker?: { enabled: boolean };
   /** kind 'container' only: network policy and mode (D251/D258); absent ⇒ defaults. */
   network?: WorkspaceNetwork;
+  /** kind 'container' only: blank the image's DISABLE_TELEMETRY so Remote Control works. */
+  remoteControl?: { enabled: boolean };
 }
 
 export interface ImageInspectResult {
@@ -719,7 +721,12 @@ async function createWorkspaceInner(spec: CreateWorkspaceInput): Promise<Workspa
   // D248: `ws-<id>` (internal) is the container's only network; the gateway is its only way out.
   const gateway = await getGateway().prepareWorkspace(spec.id, { dockerEnabled: spec.docker?.enabled === true });
   const endpointMode: AppEndpointMode = gateway.link ? 'link' : true;
-  const envArr = ['HOME=/home/fleet', ...Object.entries({ ...resolvedEnv, ...gateway.env }).map(([k, v]) => `${k}=${v}`)];
+  // Remote Control before the vault env, so a vault DISABLE_TELEMETRY still wins.
+  const envArr = [
+    'HOME=/home/fleet',
+    ...remoteControlEnv(spec.remoteControl),
+    ...Object.entries({ ...resolvedEnv, ...gateway.env }).map(([k, v]) => `${k}=${v}`)
+  ];
   // Windows: the broker listens on TCP instead of a unix socket. The host
   // reaches it through the gateway's SNI listener (D257). Unlinked, the gateway
   // and anything else on `ws-<id>` can reach 7070; linked, it binds loopback

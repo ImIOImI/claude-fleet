@@ -168,6 +168,7 @@ import {
   sanitizeDocker,
   sanitizeNetwork,
   writeWorkspaceManifestAwsRoles,
+  sanitizeRemoteControl,
   type Workspace,
   type WorkspaceSpec,
   type WorkspaceEnv,
@@ -707,6 +708,8 @@ interface WorkspaceCreatePayload {
   githubAccess?: unknown;
   /** kind 'container' only: `{ enabled }` Docker access (D221); sanitized server-side. */
   docker?: unknown;
+  /** kind 'container' only: `{ enabled }` Remote Control opt-in; sanitized server-side. */
+  remoteControl?: unknown;
 }
 
 /** Runs the workspace's Docker proxy iff its manifest opts in. */
@@ -1568,6 +1571,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
       const dockerAccess = sanitizeDocker(kind, input.docker);
       // A recreate keeps the stored policy; network:set is its only writer after create.
       const networkPolicy = kind === 'container' ? (prior?.network ?? sanitizeNetwork(kind, (input as { network?: unknown }).network)) : undefined;
+      const remoteControl = sanitizeRemoteControl(kind, input.remoteControl);
 
       // Name-uniqueness is checked here (and not in the renderer alone) so
       // a stale list doesn't allow duplicates through.
@@ -1600,7 +1604,8 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         knowledgeCapture,
         githubAccess,
         docker: dockerAccess,
-        network: networkPolicy
+        network: networkPolicy,
+        remoteControl
       });
 
       const spec: WorkspaceSpec = {
@@ -1632,6 +1637,7 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         mounts,
         docker: dockerAccess,
         network: networkPolicy,
+        remoteControl,
         mirror: input.mirror ?? FACTORY_MIRROR,
         knowledgeCapture,
         // Recreating a deleted workspace keeps its opt-in; the renderer can't set it here.
@@ -1932,6 +1938,10 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         mounts,
         publish,
         docker: dockerAccess,
+        remoteControl:
+          'remoteControl' in spec
+            ? sanitizeRemoteControl(spec.kind, (spec as { remoteControl?: unknown }).remoteControl)
+            : existing?.remoteControl,
         harness: sanitizeHarness(spec.harness, spec),
         env: manifestEnvOnWrite(await vault.isMigrated(), existing?.env),
         remote: undefined

@@ -191,6 +191,8 @@ export interface WorkspaceSummary {
   mounts?: ExtraMount[];
   /** Container only: Docker API proxy access (manifest). */
   docker?: { enabled: boolean };
+  /** Container only: Remote Control opt-in (manifest). */
+  remoteControl?: { enabled: boolean };
   /** kind 'container' only: AWS catalog profile names; index 0 is the default. */
   awsRoles?: string[];
   /** kind 'container' only: GitHub access rules and the request policy. */
@@ -1433,6 +1435,7 @@ export function App() {
         resources: submit.resources,
         mounts: submit.mounts,
         docker: submit.docker,
+        remoteControl: submit.remoteControl,
         // At create, so the container gets its GitHub wiring without a recreate.
         githubAccess: kind === 'container' ? submit.githubAccess ?? undefined : undefined,
         network: kind === 'container' ? submit.network : undefined,
@@ -1503,6 +1506,7 @@ export function App() {
       resources: submit.resources,
       mounts: submit.mounts,
       docker: submit.docker,
+      remoteControl: submit.remoteControl,
       mirror: submit.mirror,
       accessibility: submit.accessibility,
       createdAt: Date.now(),
@@ -1578,6 +1582,7 @@ export function App() {
       resources: submit.resources,
       mounts: submit.mounts,
       docker: submit.docker,
+      remoteControl: submit.remoteControl,
       mirror: submit.mirror
     });
     focusWorkspaceWhenWarm(id);
@@ -1614,6 +1619,7 @@ export function App() {
       resources: submit.resources,
       mounts: submit.mounts,
       docker: submit.docker,
+      remoteControl: submit.remoteControl,
       mirror: submit.mirror,
       accessibility: submit.accessibility,
       inbox: submit.inbox,

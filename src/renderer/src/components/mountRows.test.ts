@@ -117,3 +117,13 @@ describe('containerLevelChanged (Docker access)', () => {
     expect(containerLevelChanged(on, { authMode: 'oauth', image: 'img', vaultEdits: [], docker: { enabled: true } } as never)).toBe(false);
   });
 });
+
+describe('containerLevelChanged (Remote Control)', () => {
+  const before = { authMode: 'oauth', image: 'img', env: { plain: {}, secretKeys: [] } } as never;
+  it('treats turning Remote Control on or off as container-level', () => {
+    expect(containerLevelChanged(before, { authMode: 'oauth', image: 'img', vaultEdits: [], remoteControl: { enabled: true } } as never)).toBe(true);
+    const on = { ...(before as object), remoteControl: { enabled: true } } as never;
+    expect(containerLevelChanged(on, { authMode: 'oauth', image: 'img', vaultEdits: [] } as never)).toBe(true);
+    expect(containerLevelChanged(on, { authMode: 'oauth', image: 'img', vaultEdits: [], remoteControl: { enabled: true } } as never)).toBe(false);
+  });
+});

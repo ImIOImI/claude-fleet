@@ -26,6 +26,7 @@ export interface WorkspaceManifest {
   resources?: unknown;
   mounts?: ExtraMount[];
   docker?: { enabled: boolean };
+  remoteControl?: { enabled: boolean };
   mirror: unknown;
   /** Knowledge capture settings (#483 §5a); absent = defaults. */
   knowledgeCapture?: CaptureSettings;
@@ -87,6 +88,7 @@ export async function applyContainerEdit(
     resources: spec.resources,
     mounts: spec.mounts,
     docker: spec.docker,
+    remoteControl: spec.remoteControl,
     mirror: spec.mirror
   });
 }
