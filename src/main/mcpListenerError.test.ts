@@ -36,11 +36,11 @@ describe('describeListenerError', () => {
   it('EADDRINUSE on the shared TCP listener names the port and the likely cause', () => {
     const out = describeListenerError({ scope: 'tcp', port: 7071 }, netError('EADDRINUSE', 'address already in use'));
     // Actionable: the message must say which port and point at the real culprit
-    // (another claude-fleet instance already holding it) so the user isn't left
+    // (another Fleet instance already holding it) so the user isn't left
     // guessing why MCP shows "Failed to connect".
     expect(out.message).toContain('7071');
     expect(out.message.toLowerCase()).toContain('already in use');
-    expect(out.message.toLowerCase()).toContain('claude-fleet');
+    expect(out.message.toLowerCase()).toContain('another fleet instance');
     expect(out.extra.code).toBe('EADDRINUSE');
   });
 

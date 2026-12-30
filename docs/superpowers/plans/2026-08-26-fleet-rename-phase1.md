@@ -1,18 +1,18 @@
-# Admiral Rename — Phase 1 (Brand Strings) Implementation Plan
+# Fleet Rename — Phase 1 (Brand Strings) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Rename every zero-risk user-visible *product-name* occurrence of `claude-fleet` to **Admiral**, with no behavior change, no rebuild, and no migration.
+**Goal:** Rename every zero-risk user-visible *product-name* occurrence of `claude-fleet` to **Fleet**, with no behavior change, no rebuild, and no migration.
 
 **Architecture:** Pure display-string edits across the main process, the renderer, the Go broker log prefix, and docs prose. One task carries a real TDD cycle (the MCP listener-error message has a unit test that pins its copy); the rest are display strings with no meaningful test surface, so they are verified by targeted grep + `typecheck`/`build` rather than new tests. This is deliberate: the entire value of Phase 1 is that it is provably low-risk.
 
 **Tech Stack:** Electron main (TypeScript), React renderer (TSX), Go broker, Markdown docs. Verified with `npm run typecheck`, `npm run test:unit`, `npm run build`, and `go build`/`go test` in `broker/`.
 
-**Tracking:** Implements issue #365 (sub-issue of #364). Design doc: `docs/superpowers/specs/2026-08-26-admiral-rename-design.md`.
+**Tracking:** Implements issue #365 (sub-issue of #364). Design doc: `docs/superpowers/specs/2026-08-26-fleet-rename-design.md`.
 
 ## Global Constraints
 
-- **Display name is exactly `Admiral`** (capitalized) in prose, titles, and messages. Use lowercase `admiral` ONLY where the surrounding element is already lowercase by style (the first-run eyebrow).
+- **Display name is exactly `Fleet`** (capitalized) in prose, titles, and messages. Use lowercase `fleet` ONLY where the surrounding element is already lowercase by style (the first-run eyebrow).
 - **KEEP the common noun "fleet"** everywhere it correctly describes the actual fleet of workspaces (left-rail "Fleet" label, "Fleet root", "cost across the fleet", "fleet tools"). This plan never touches those — the rename is a *promotion, not a find-replace*.
 - **Frequent commits:** one commit per task.
 - **Execution isolation:** run this plan in its own git worktree/branch off `main` (via superpowers:using-git-worktrees). Do NOT reuse the `worktree-admiral-rename-spec` branch — that is the docs-only PR #369.
@@ -52,7 +52,7 @@ In `src/main/index.ts`, the `createWindow()` `BrowserWindow` options (currently 
 becomes:
 
 ```ts
-    title: 'Admiral',
+    title: 'Fleet',
 ```
 
 - [ ] **Step 2: Change the startup error-log console prefix**
@@ -66,12 +66,12 @@ In `src/main/index.ts` (currently line 137):
 becomes:
 
 ```ts
-  console.log(`[Admiral] error log: ${getLogPath()}`);
+  console.log(`[Fleet] error log: ${getLogPath()}`);
 ```
 
 - [ ] **Step 3: Verify both edits landed and nothing else in this file changed**
 
-Run: `grep -n "title: 'Admiral'\|\[Admiral\] error log" src/main/index.ts`
+Run: `grep -n "title: 'Fleet'\|\[Fleet\] error log" src/main/index.ts`
 Expected: two matches (lines ~93 and ~137).
 
 Run: `git diff --stat src/main/index.ts`
@@ -86,7 +86,7 @@ Expected: PASS (no errors).
 
 ```bash
 git add src/main/index.ts
-git commit -m "rename: window title + error-log prefix → Admiral (#365)"
+git commit -m "rename: window title + error-log prefix → Fleet (#365)"
 ```
 
 ---
@@ -118,11 +118,11 @@ In `src/renderer/src/App.tsx` (line ~1575–1578):
         </span>
 ```
 
-The eyebrow text `claude fleet` becomes `admiral` (lowercase — the eyebrow is styled lowercase/small-caps):
+The eyebrow text `claude fleet` becomes `fleet` (lowercase — the eyebrow is styled lowercase/small-caps):
 
 ```tsx
         <span className="eyebrow">
-          admiral
+          fleet
         </span>
 ```
 
@@ -153,7 +153,7 @@ In `src/renderer/src/App.tsx` (line ~1524):
 becomes:
 
 ```tsx
-        Start Docker Desktop (with WSL2 integration on Windows). Admiral will reconnect
+        Start Docker Desktop (with WSL2 integration on Windows). Fleet will reconnect
 ```
 
 - [ ] **Step 5: Change the tab-strip product title**
@@ -167,13 +167,13 @@ In `src/renderer/src/components/WorkspaceTabStrip.tsx` (line ~154):
 becomes:
 
 ```tsx
-          <span className="title">Admiral</span>
+          <span className="title">Fleet</span>
 ```
 
 - [ ] **Step 6: Verify the edits and that MCP-name / registry strings were left alone**
 
-Run: `grep -n "admiral\|Admiral\|Claude agents\|claude-fleet will reconnect" src/renderer/src/App.tsx`
-Expected: `admiral` (eyebrow), `Admiral will reconnect`; NO `Claude agents`, NO `claude-fleet will reconnect`.
+Run: `grep -n "admiral\|Fleet\|Claude agents\|claude-fleet will reconnect" src/renderer/src/App.tsx`
+Expected: `fleet` (eyebrow), `Fleet will reconnect`; NO `Claude agents`, NO `claude-fleet will reconnect`.
 
 Run: `grep -n "claude-fleet-state" src/renderer/src/App.tsx`
 Expected: still present at line ~429 (the MCP-name toast — intentionally untouched, Phase 4).
@@ -187,14 +187,14 @@ Expected: PASS.
 
 ```bash
 git add src/renderer/src/App.tsx src/renderer/src/components/WorkspaceTabStrip.tsx
-git commit -m "rename: first-run hero, reconnect toast, tab-strip title → Admiral (#365)"
+git commit -m "rename: first-run hero, reconnect toast, tab-strip title → Fleet (#365)"
 ```
 
 ---
 
 ### Task 3: MCP listener-error message product name (TDD)
 
-The EADDRINUSE message names the likely culprit — "another claude-fleet instance". That is a product-name reference (→ Admiral). The same message also contains `claude-fleet-state` (the MCP name) which **stays** (Phase 4). A unit test pins this copy, so this task is a real red→green cycle.
+The EADDRINUSE message names the likely culprit — "another claude-fleet instance". That is a product-name reference (→ Fleet). The same message also contains `claude-fleet-state` (the MCP name) which **stays** (Phase 4). A unit test pins this copy, so this task is a real red→green cycle.
 
 **Files:**
 - Modify: `src/main/mcpListenerError.test.ts:39,43` (comment + assertion)
@@ -221,17 +221,17 @@ to:
 
 ```ts
     // Actionable: the message must say which port and point at the real culprit
-    // (another Admiral instance already holding it) so the user isn't left
+    // (another Fleet instance already holding it) so the user isn't left
     // guessing why MCP shows "Failed to connect".
     expect(out.message).toContain('7071');
     expect(out.message.toLowerCase()).toContain('already in use');
-    expect(out.message.toLowerCase()).toContain('another admiral instance');
+    expect(out.message.toLowerCase()).toContain('another fleet instance');
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/main/mcpListenerError.test.ts`
-Expected: FAIL — the "names the port and the likely cause" test fails because the current message says "another claude-fleet instance", not "another Admiral instance".
+Expected: FAIL — the "names the port and the likely cause" test fails because the current message says "another claude-fleet instance", not "another Fleet instance".
 
 - [ ] **Step 3: Update the message source**
 
@@ -247,7 +247,7 @@ becomes:
 
 ```ts
         ? `MCP host listener could not bind 127.0.0.1:${where.port} (EADDRINUSE): the port is already in use, ` +
-          `most likely by another Admiral instance still running. In-container MCP (claude-fleet-state) ` +
+          `most likely by another Fleet instance still running. In-container MCP (claude-fleet-state) ` +
           `will show "Failed to connect" until the stale instance is closed. Original: ${raw}`
 ```
 
@@ -260,7 +260,7 @@ Expected: PASS (all 5 tests green).
 
 ```bash
 git add src/main/mcpListenerError.ts src/main/mcpListenerError.test.ts
-git commit -m "rename: MCP bind-error names 'another Admiral instance' (#365)"
+git commit -m "rename: MCP bind-error names 'another Fleet instance' (#365)"
 ```
 
 ---
@@ -290,12 +290,12 @@ In `broker/cmd/broker/main.go` (line ~56):
 becomes:
 
 ```go
-	defaultLogPrefix   = "admiral-broker: "
+	defaultLogPrefix   = "fleet-broker: "
 ```
 
 - [ ] **Step 3: Build the broker**
 
-Run: `cd broker && CGO_ENABLED=0 go build -o /tmp/admiral-broker ./cmd/broker`
+Run: `cd broker && CGO_ENABLED=0 go build -o /tmp/fleet-broker ./cmd/broker`
 Expected: builds with no error.
 
 - [ ] **Step 4: Run the broker tests (no regressions)**
@@ -307,7 +307,7 @@ Expected: PASS (tests use `/bin/cat` as a claude stand-in; no creds needed).
 
 ```bash
 git add broker/cmd/broker/main.go
-git commit -m "rename: broker log prefix admiral-broker (#365)"
+git commit -m "rename: broker log prefix fleet-broker (#365)"
 ```
 
 ---
@@ -336,7 +336,7 @@ Change only *product-name* prose. **Keep** every URL, badge link, `ghcr.io/…` 
 becomes (anchor emoji for the naval-command frame; the ship emoji is fine too — cosmetic):
 
 ```markdown
-# ⚓ Admiral
+# 🚢 Fleet
 ```
 
 `README.md` line 5:
@@ -362,7 +362,7 @@ becomes:
 becomes:
 
 ```markdown
-![Admiral welcome screen](assets/design/first-run/01-landing-desktop.png)
+![Fleet welcome screen](assets/design/first-run/01-landing-desktop.png)
 ```
 
 `README.md` line 22:
@@ -374,7 +374,7 @@ becomes:
 becomes:
 
 ```markdown
-## Why Admiral?
+## Why Fleet?
 ```
 
 `README.md` line 24 (product-name mention only; the factual "Claude Code session" reference stays — it accurately names the agent that runs today):
@@ -386,7 +386,7 @@ Running one Claude Code session is great. Running **three to six at once** — e
 becomes:
 
 ```markdown
-Running one Claude Code session is great. Running **three to six at once** — each on its own task, in its own sandbox, without losing track of what any of them is doing or spending — is a different problem. Admiral is the operator console for exactly that.
+Running one Claude Code session is great. Running **three to six at once** — each on its own task, in its own sandbox, without losing track of what any of them is doing or spending — is a different problem. Fleet is the operator console for exactly that.
 ```
 
 `README.md` line 112 (product-name mention; keep the `docs/SPEC.md` link):
@@ -398,7 +398,7 @@ Running one Claude Code session is great. Running **three to six at once** — e
 becomes:
 
 ```markdown
-- [`docs/SPEC.md`](docs/SPEC.md) — product spec. Single source of truth for what Admiral is, how it's built, and which decisions are pending. Start here if you're contributing.
+- [`docs/SPEC.md`](docs/SPEC.md) — product spec. Single source of truth for what Fleet is, how it's built, and which decisions are pending. Start here if you're contributing.
 ```
 
 - [ ] **Step 3: SPEC.md — title + intro, with a transition note**
@@ -412,7 +412,7 @@ becomes:
 becomes:
 
 ```markdown
-# Admiral — product spec
+# Fleet — product spec
 
 > Renamed from `claude-fleet`; the rebrand is rolling out in phases (see #364). Internal identifiers (image refs, container labels, the `claude-fleet-state` MCP name) still use the old name until their phase lands.
 ```
@@ -426,7 +426,7 @@ This document is the single source of truth for what claude-fleet is and how it'
 becomes:
 
 ```markdown
-This document is the single source of truth for what Admiral is and how it's built. The bar is rebuild-from-spec: a competent engineer (or Claude) reading only this file should be able to rebuild a functionally equivalent application.
+This document is the single source of truth for what Fleet is and how it's built. The bar is rebuild-from-spec: a competent engineer (or Claude) reading only this file should be able to rebuild a functionally equivalent application.
 ```
 
 - [ ] **Step 4: CLAUDE.md — title**
@@ -440,7 +440,7 @@ This document is the single source of truth for what Admiral is and how it's bui
 becomes:
 
 ```markdown
-# Admiral — project conventions
+# Fleet — project conventions
 ```
 
 - [ ] **Step 5: Verify remaining README `claude-fleet` matches are only URLs/registry/paths**
@@ -452,7 +452,7 @@ Expected: matches remain ONLY on lines 7–10 (badge/release URLs) and lines 198
 
 ```bash
 git add README.md docs/SPEC.md CLAUDE.md
-git commit -m "docs: rename product name → Admiral in README/SPEC/CLAUDE prose (#365)"
+git commit -m "docs: rename product name → Fleet in README/SPEC/CLAUDE prose (#365)"
 ```
 
 ---
@@ -486,10 +486,10 @@ Expected: only these files — `src/main/index.ts`, `src/renderer/src/App.tsx`, 
 ```bash
 git push -u origin <phase1-branch>
 gh pr create --repo ImIOImI/claude-fleet --base main \
-  --title "Admiral rename — Phase 1: brand strings (#365)" \
+  --title "Fleet rename — Phase 1: brand strings (#365)" \
   --body "Closes #365. Part of #364.
 
-Zero-risk product-name rename claude-fleet → Admiral across user-visible display strings only. No behavior change, no rebuild, no migration.
+Zero-risk product-name rename claude-fleet → Fleet across user-visible display strings only. No behavior change, no rebuild, no migration.
 
 **Changed:** window title, error-log prefix, first-run hero (eyebrow + heading), Docker-down reconnect toast, tab-strip title, MCP bind-error culprit phrase, broker log prefix, README/SPEC/CLAUDE prose.
 
@@ -502,7 +502,7 @@ Gated with typecheck + test:unit + build in-container; needs a human to eyeball 
 
 - [ ] **Step 6: Note host verification**
 
-Per project convention (no display in-container), the PR body asks Troy to eyeball on the host: window title bar, first-run landing (eyebrow "admiral" + headline), tab-strip title, and the Docker-down toast. Say so explicitly in the PR — do not claim UI-verified.
+Per project convention (no display in-container), the PR body asks Troy to eyeball on the host: window title bar, first-run landing (eyebrow "fleet" + headline), tab-strip title, and the Docker-down toast. Say so explicitly in the PR — do not claim UI-verified.
 
 ---
 

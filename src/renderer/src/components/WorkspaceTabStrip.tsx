@@ -191,7 +191,7 @@ export function WorkspaceTabStrip({
       <div className="app-name">
         <span className="brand-tile" aria-hidden="true">cf</span>
         <span className="brand-label">
-          <span className="title">claude-fleet</span>
+          <span className="title">Fleet</span>
           <span className="meta">
             {live.length} workspace{live.length === 1 ? '' : 's'}
           </span>

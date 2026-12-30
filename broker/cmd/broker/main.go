@@ -1,5 +1,5 @@
 // Command broker is the in-container session-multiplexer for
-// claude-fleet. It owns every claude PTY in a workspace and exposes
+// Fleet. It owns every claude PTY in a workspace and exposes
 // them over a Unix socket bind-mounted to the host. The host
 // (Electron main) attaches via that socket instead of running
 // `docker exec claude` directly, so PTYs survive a host disconnect
@@ -73,7 +73,7 @@ const (
 	defaultSocketPath = "/run/broker/broker.sock"
 	defaultRingBytes  = 64 * 1024
 	defaultClaudeExec = "claude"
-	defaultLogPrefix  = "claude-fleet-broker: "
+	defaultLogPrefix  = "fleet-broker: "
 	meshWait          = 60 * time.Second
 )
 

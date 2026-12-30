@@ -41,7 +41,7 @@ function codeOf(err: unknown): string | undefined {
 
 /** Build a durable, human-actionable report for a listener `error` event.
  *  EADDRINUSE — the leading #159 root cause — gets an explicit message naming
- *  the port/workspace and pointing at the real culprit (another claude-fleet
+ *  the port/workspace and pointing at the real culprit (another Fleet
  *  instance still holding the address), since the bare "address already in use"
  *  doesn't tell the user that. */
 export function describeListenerError(where: ListenerScope, err: unknown): ListenerErrorReport {
@@ -59,7 +59,7 @@ export function describeListenerError(where: ListenerScope, err: unknown): Liste
     message =
       where.scope === 'tcp'
         ? `MCP host listener could not bind 127.0.0.1:${where.port} (EADDRINUSE): the port is already in use, ` +
-          `most likely by another claude-fleet instance still running. In-container MCP (claude-fleet-state) ` +
+          `most likely by another Fleet instance still running. In-container MCP (claude-fleet-state) ` +
           `will show "Failed to connect" until the stale instance is closed. Original: ${raw}`
         : `MCP host listener could not bind the socket for workspace ${where.workspaceId} (EADDRINUSE): ` +
           `a stale socket or duplicate listener is holding it. That workspace's claude-fleet-state MCP ` +

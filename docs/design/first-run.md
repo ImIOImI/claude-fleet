@@ -6,7 +6,7 @@ Screenshots live in [`assets/design/first-run/`](../../assets/design/first-run/)
 
 ## Goals
 
-- **Sell, don't just explain.** Lead with the headline promise ("command a fleet of Claude agents"), then name each distinctive capability and the value it delivers — not a feature checklist.
+- **Sell, don't just explain.** Lead with the headline promise ("command a fleet of agents"), then name each distinctive capability and the value it delivers — not a feature checklist.
 - **One obvious next step.** A single primary CTA (*Launch your first workspace*) with a low-friction hint ("a workspace folder and an API key — about a minute").
 - **On-brand and at home in the app.** Reuses the existing dark token system and the prominent claude-fleet green (`--ok`); no separate marketing skin to maintain.
 - **Responsive.** The feature grid and footer reflow from three columns to two to one as the window narrows — the app is resizable and the pitch has to hold up at any width.
@@ -15,7 +15,7 @@ Screenshots live in [`assets/design/first-run/`](../../assets/design/first-run/)
 
 Three stacked sections inside `.landing` (pinned `absolute; inset:0` within the `position:relative` `.main-body`, scrolls internally):
 
-1. **Hero** — green `claude fleet` eyebrow with a glowing dot, a large gradient headline, a one-paragraph lede, the primary CTA button, and the friction-reducing hint.
+1. **Hero** — green `fleet` eyebrow with a glowing dot, a large gradient headline, a one-paragraph lede, the primary CTA button, and the friction-reducing hint.
 2. **Feature grid** (`.landing-features`, `auto-fit minmax(260px, 1fr)`) — six cards, each an accent-tinted glyph + title + a value-oriented blurb:
    | Glyph | Feature | The value it sells |
    |-------|---------|--------------------|
