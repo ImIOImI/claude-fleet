@@ -185,6 +185,8 @@ export const SHELL_CONTAINER_ONLY = 'Shell tabs are only available in container 
 export const FEATURE_DIAL_HOST = 'dial-host';
 export const BROWSER_TOO_OLD = 'Recreate the workspace to use the browser (runner image too old)';
 export const BROWSER_CONTAINER_ONLY = 'The browser is only available in container workspaces';
+/** A non-container workspace's browser tab shows terminal images and reaches nothing else. */
+export const BROWSER_IMAGES_ONLY = "Only images open in this workspace's browser tab (browsing needs a container workspace)";
 
 /** DIAL `host` form: the broker resolves `host` in the container and dials it only if loopback, inside `allow`, or public; never `deny`. */
 export interface DialTarget { host: string; allow: string[]; deny: string[] }

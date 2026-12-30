@@ -49,8 +49,29 @@ export function normalizeAddress(input: string): string | null {
   return isBrowsableUrl(withScheme) ? new URL(withScheme).toString() : null;
 }
 
-/** Tab label: host[:port] + path, without the scheme or a lone `/`. */
+/**
+ * Image tabs (terminal `[image]` links): main's per-workspace browser proxy
+ * answers this reserved host itself from files read out of the workspace; it
+ * is never dialed. `.invalid` never resolves anywhere else.
+ */
+export const IMAGE_HOST = 'fleet-image.invalid';
+
+/** `http://fleet-image.invalid/<token>/<name>` → `<name>`, else null. */
+export function imageTabName(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' || u.hostname !== IMAGE_HOST || u.port) return null;
+    const m = /^\/[0-9a-f]{32}\/([^/]+)$/.exec(u.pathname);
+    return m ? decodeURIComponent(m[1]!) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Tab label: host[:port] + path, without the scheme or a lone `/`; an image tab's file name. */
 export function browserTabLabel(url: string): string {
+  const image = imageTabName(url);
+  if (image) return image;
   try {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return url;

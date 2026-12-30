@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BrowserTabState, ServingPort } from '../../../preload';
-import { normalizeAddress } from '../../../preload/browserTypes';
+import { imageTabName, normalizeAddress } from '../../../preload/browserTypes';
 import { containerPortOf, viewBounds } from '../browserTabs';
 import { ipcErrorText } from '../remoteView';
 import { usePortalMenu } from './portalMenu';
@@ -250,7 +250,11 @@ export function BrowserTab({ workspaceId, workspaceName, tabId, initialUrl, visi
         {!openError && state?.error && <div className="browser-page-msg subtle">{state.error}</div>}
       </div>
       <div className="browser-status">
-        {behindGateway ? (
+        {imageTabName(state?.url ?? initialUrl ?? '') !== null ? (
+          <span>
+            image <b>read from {workspaceName}</b>
+          </span>
+        ) : behindGateway ? (
           <span className="browser-status-policy">
             <b>{policy ? browserPolicyLine(policy.net, policy.grants, Date.now()) : 'network policy: …'}</b>
             {onManageNetwork && (

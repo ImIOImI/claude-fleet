@@ -121,4 +121,35 @@ describe('BrowserProxy', () => {
     expect(a.password).toMatch(/^[0-9a-f]{64}$/);
     expect(a.password).not.toBe(b.password);
   });
+
+  it('answers its local host itself, never dialing it; CONNECT to it is refused', async () => {
+    const dialed: string[] = [];
+    const asked: string[] = [];
+    const p = new BrowserProxy(
+      async (h) => {
+        dialed.push(h);
+        throw new Error('no');
+      },
+      {
+        local: {
+          host: 'fleet-image.invalid',
+          respond: async (method, path) => {
+            asked.push(`${method} ${path}`);
+            return Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+          }
+        }
+      }
+    );
+    proxies.push(p);
+    const port = await p.port();
+    const out = await roundTrip(port, `GET http://FLEET-IMAGE.invalid/abc/a.png?x=1 HTTP/1.1\r\nHost: fleet-image.invalid\r\n${auth(p)}\r\n`);
+    expect(out).toBe('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+    expect(asked).toEqual(['GET /abc/a.png']);
+    const tls = await roundTrip(port, `CONNECT fleet-image.invalid:443 HTTP/1.1\r\n${auth(p)}\r\n`);
+    expect(tls).toMatch(/^HTTP\/1\.1 403 /);
+    expect(dialed).toEqual([]);
+    const unauth = await roundTrip(port, 'GET http://fleet-image.invalid/abc/a.png HTTP/1.1\r\n\r\n');
+    expect(unauth).toMatch(/^HTTP\/1\.1 407 /);
+    expect(asked).toHaveLength(1);
+  });
 });

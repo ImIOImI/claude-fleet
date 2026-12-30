@@ -14,7 +14,7 @@
 // context is lost; PR2's in-container broker is what preserves that.
 
 import { EndpointServerControl } from './EndpointServerControl';
-import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteBlockKind, RemoteDrain, RemoteLiveSession, RemoteTier } from '../../../preload';
 import { canEndSession, defaultTabOnTierChange, drainBanner, drainEnded, ipcErrorText, joinableSessions, joinLabel, mineIds, paneRules, refreshTriggerAllowed, raceTimeout, tierTitle } from '../remoteView';
@@ -32,7 +32,7 @@ import { useBlinkSync } from '../blinkSync';
 import { usePortalMenu } from './portalMenu';
 import { isNewShellShortcut, SHELL_TAB_NAME } from '../shellTabs';
 import { isNewBrowserShortcut, newBrowserTabId, tabForUrl } from '../browserTabs';
-import { browserTabLabel } from '../../../preload/browserTypes';
+import { browserTabLabel, imageTabName } from '../../../preload/browserTypes';
 import type { ServingPort } from '../../../preload';
 import { BrowserTab } from './BrowserTab';
 import { IconAuto, IconBackToMain, IconChapters, IconEject, IconNewWindow, IconPencil, IconRefresh, IconTrash } from './menuIcons';
@@ -674,14 +674,35 @@ export function TerminalPane({
   const { menu: newMenu, toggle: toggleNewMenu, close: closeNewMenu } = usePortalMenu();
 
   const browseAllowed = canBrowse && rules.canNew && !rules.remote;
-  async function addBrowser(url?: string): Promise<void> {
-    if (!loaded || paused || !browseAllowed) return;
+  // Image tabs (terminal `[image]` links) open in every local or container workspace.
+  const imageTabsAllowed = rules.canNew && !rules.remote;
+  /** `place` puts the new tab in its window before it mounts anywhere (default: this window, where it becomes active). */
+  async function addBrowser(url?: string, place?: (id: string) => Promise<void>): Promise<string | null> {
+    const allowed = browseAllowed || (imageTabsAllowed && !!url && imageTabName(url) !== null);
+    if (!loaded || paused || !allowed) return null;
     const id = newBrowserTabId();
     freshIdsRef.current.add(id);
-    await placeHere(id);
+    await (place ?? placeHere)(id);
     setSessions((prev) => [...prev, { id, name: url ? browserTabLabel(url) : 'new tab', createdAt: Date.now(), kind: 'browser', ...(url ? { url } : {}) }]);
-    setActiveId(id);
+    // A tab placed in another window must not become this window's active id (it would fall back to the first tab).
+    if (!place) setActiveId(id);
+    return id;
   }
+  /** A terminal `[image] <path>` click: the image in its own browser tab, placed in a new window before it mounts. */
+  async function openImage(path: string): Promise<void> {
+    if (!loaded || paused || !imageTabsAllowed) return;
+    let url: string;
+    try {
+      ({ url } = await window.api.imageLinks.open(workspaceId, path));
+    } catch (err) {
+      onBrowserError?.(ipcErrorText(err));
+      return;
+    }
+    await addBrowser(url, canPopOut ? (id) => window.api.windows.popOut(tabRef(id)).catch(windowError) : undefined);
+  }
+  const openImageRef = useRef(openImage);
+  openImageRef.current = openImage;
+  const onImageLink = useCallback((path: string) => void openImageRef.current(path), []);
   const addBrowserRef = useRef(addBrowser);
   addBrowserRef.current = addBrowser;
   useEffect(() => {
@@ -1630,6 +1651,7 @@ export function TerminalPane({
             canRestart={rules.canRestart}
             shell={s.kind === 'shell'}
             onTitle={handleShellTitle}
+            onImageLink={imageTabsAllowed ? onImageLink : undefined}
           />
           )
         )}

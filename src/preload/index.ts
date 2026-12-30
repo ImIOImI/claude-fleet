@@ -1168,6 +1168,10 @@ const api = {
       return () => ipcRenderer.removeListener(channel, handler);
     }
   },
+  /** Terminal `[image]` links: read the file through the workspace's backend; the URL opens in a browser tab. */
+  imageLinks: {
+    open: (workspaceId: string, path: string): Promise<{ url: string }> => ipcRenderer.invoke('images:open', workspaceId, path)
+  },
   /** In-app browser tabs (D229): a sandboxed view main lays over the tab's placeholder. */
   browser: {
     /** Create (or, with a known `tabId`, re-bind) a browser tab; rejects with a user-facing message. */

@@ -1621,6 +1621,57 @@ export async function runInWorkspace(
 }
 
 /**
+ * Read one file out of a workspace's running container as bytes (image tabs).
+ * `script` gets the path as `$1` and `maxBytes` as `$2` (never interpolated)
+ * and runs in the container's working directory; a nonzero exit is handed to
+ * `onExit` to name the failure.
+ */
+export async function readContainerFile(
+  workspaceId: string,
+  path: string,
+  maxBytes: number,
+  script: string,
+  onExit: (exitCode: number, stderr: string) => Error
+): Promise<Buffer> {
+  const found = await findContainerById(workspaceId);
+  if (!found) throw new Error('The workspace container is not running');
+  const container = docker.getContainer(found.Id);
+  const exec = await container.exec({
+    Cmd: ['sh', '-c', script, 'sh', path, String(maxBytes)],
+    AttachStdout: true,
+    AttachStderr: true
+  });
+  const stream = await exec.start({ hijack: true, stdin: false });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let stderr = '';
+  await new Promise<void>((resolve, reject) => {
+    const out = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        size += chunk.length;
+        if (size <= maxBytes) chunks.push(chunk);
+        cb();
+      }
+    });
+    const err = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        if (stderr.length < 4096) stderr += chunk.toString('utf8');
+        cb();
+      }
+    });
+    container.modem.demuxStream(stream, out, err);
+    stream.on('end', resolve);
+    stream.on('close', resolve);
+    stream.on('error', reject);
+  });
+  const info = await exec.inspect();
+  const exitCode = info.ExitCode ?? -1;
+  if (exitCode !== 0) throw onExit(exitCode, stderr);
+  if (size > maxBytes) throw onExit(5, '');
+  return Buffer.concat(chunks);
+}
+
+/**
  * Run an automation script step inside a workspace's container (#407 Phase 7).
  * `bash -c "$FLEET_SCRIPT"` in `/workspace/automations/<automationId>/` under
  * coreutils `timeout` (exit 124 = timed out), with the step env (args, state,
