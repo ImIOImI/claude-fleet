@@ -2291,7 +2291,7 @@ export function App() {
 }
 
 // The empty/first-run view doubles as the product's pitch: a new user opens
-// claude-fleet to nothing, so the main pane sells what the fleet does before
+// Fleet to nothing, so the main pane sells what the fleet does before
 // asking them to create a workspace. Each card names a distinctive capability
 // and the value it buys; the footer strip name-drops the secondary features.
 const FLEET_FEATURES: { glyph: string; title: string; body: string }[] = [
@@ -2333,9 +2333,9 @@ function FirstRun({ onNewWorkspace }: { onNewWorkspace: () => void }) {
       <section className="landing-hero">
         <span className="eyebrow">
           <span className="dot" />
-          claude fleet
+          fleet
         </span>
-        <h1>Command a fleet of Claude agents.</h1>
+        <h1>Command a fleet of agents.</h1>
         <p className="landing-lede">
           One window to launch, watch, and steer a small fleet of isolated Claude Code
           workspaces — each in its own sandbox, each with live cost and context telemetry,

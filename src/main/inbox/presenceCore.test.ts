@@ -21,9 +21,9 @@ describe('needs you', () => {
     expect(dockBadge(needsYou(1, 3))).toBe('4');
   });
   it('words the tooltip and overlay description', () => {
-    expect(tooltip('claude-fleet', needsYou(1, 2), { open: 7, urgent: 1, high: 0 }, 'paused until 15:30'))
-      .toBe('claude-fleet: 7 open · 1 urgent · 2 waiting for input · paused until 15:30');
-    expect(tooltip('claude-fleet', needsYou(0, 0), { open: 0, urgent: 0, high: 0 }, null)).toBe('claude-fleet: nothing open');
+    expect(tooltip('Fleet', needsYou(1, 2), { open: 7, urgent: 1, high: 0 }, 'paused until 15:30'))
+      .toBe('Fleet: 7 open · 1 urgent · 2 waiting for input · paused until 15:30');
+    expect(tooltip('Fleet', needsYou(0, 0), { open: 0, urgent: 0, high: 0 }, null)).toBe('Fleet: nothing open');
     expect(overlayDescription(needsYou(1, 2))).toBe('3 things need you, 1 urgent');
     expect(overlayDescription(needsYou(0, 1))).toBe('1 thing needs you');
   });

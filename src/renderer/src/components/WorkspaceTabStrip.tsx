@@ -14,6 +14,7 @@ import { blockFor } from '../signedOutView';
 import type { RemoteAuthState } from '../../../preload/remoteAuth';
 import { ModalBackdrop } from './ModalBackdrop';
 import { CloudGlyph } from './CloudGlyph';
+import { BrandMark } from './BrandMark';
 import { inWindowLabel } from '../popoutWindows';
 
 /**
@@ -189,9 +190,9 @@ export function WorkspaceTabStrip({
   return (
     <div className="top-strip">
       <div className="app-name">
-        <span className="brand-tile" aria-hidden="true">cf</span>
+        <BrandMark />
         <span className="brand-label">
-          <span className="title">claude-fleet</span>
+          <span className="title">Fleet</span>
           <span className="meta">
             {live.length} workspace{live.length === 1 ? '' : 's'}
           </span>

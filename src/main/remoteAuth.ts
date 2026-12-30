@@ -10,7 +10,7 @@ const SIGN_IN_KINDS: ReadonlySet<RemoteConnKind> = new Set(['not-signed-in', 'ex
 
 export const SIGNED_OUT_NOTICE = {
   title: 'Signed out of GitHub',
-  body: 'Remote workspaces are paused. Your sessions are still running on the host. Open claude-fleet to sign in.'
+  body: 'Remote workspaces are paused. Your sessions are still running on the host. Open Fleet to sign in.'
 } as const;
 
 export function signedOutRequest(n: { title: string; body: string }): NotifyInput {

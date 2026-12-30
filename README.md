@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🚢 claude-fleet
+# 🚢 Fleet
 
-### Command a fleet of Claude agents — from one window.
+### Command a fleet of agents — from one window.
 
 [![Latest release](https://img.shields.io/github/v/release/ImIOImI/claude-fleet?label=latest)](https://github.com/ImIOImI/claude-fleet/releases/latest)
 [![Download for macOS](https://img.shields.io/badge/macOS-.dmg_(Apple_Silicon)-black?logo=apple&logoColor=white)](https://github.com/ImIOImI/claude-fleet/releases/latest)
@@ -13,15 +13,15 @@
 
 Launch, watch, and steer a small fleet of **isolated Claude Code workspaces** side by side. Each runs in its own sandbox, each with live cost and context telemetry, all under your hand — so you can stop juggling terminals and start delegating in parallel.
 
-![claude-fleet welcome screen](assets/design/first-run/01-landing-desktop.png)
+![Fleet welcome screen](assets/design/first-run/01-landing-desktop.png)
 
 </div>
 
 ---
 
-## Why claude-fleet?
+## Why Fleet?
 
-Running one Claude Code session is great. Running **three to six at once** — each on its own task, in its own sandbox, without losing track of what any of them is doing or spending — is a different problem. claude-fleet is the operator console for exactly that.
+Running one Claude Code session is great. Running **three to six at once** — each on its own task, in its own sandbox, without losing track of what any of them is doing or spending — is a different problem. Fleet is the operator console for exactly that.
 
 It's a **local-only desktop app**: everything runs on your machine, against your local Docker daemon, with your credentials in your OS keychain. No remote orchestrator, no cloud, no telemetry.
 
@@ -109,7 +109,7 @@ On first run the window greets you with the screen above — hit **Launch your f
 
 ## Docs
 
-- [`docs/SPEC.md`](docs/SPEC.md) — product spec. Single source of truth for what claude-fleet is, how it's built, and which decisions are pending. Start here if you're contributing.
+- [`docs/SPEC.md`](docs/SPEC.md) — product spec. Single source of truth for what Fleet is, how it's built, and which decisions are pending. Start here if you're contributing.
 - [`docs/github-app.md`](docs/github-app.md) — set up the GitHub App that gives workspaces short-lived, repo-scoped `git`/`gh` tokens, and troubleshoot it.
 - [`docs/design/`](docs/design/) — per-surface design docs with screenshots (e.g. the [first-run landing](docs/design/first-run.md) and the [workspace modal](docs/design/workspace-modal.md)).
 - [`design/README.md`](design/README.md) — hi-fi visual reference. Canonical design tokens (`design/tokens.css`) and unpacked artboards (`design/components/*.jsx`); refer to these when implementing UI.

@@ -173,7 +173,7 @@ const isDev = process.env.NODE_ENV === 'development' || !!process.env.ELECTRON_R
 // instead of starting a rival process (see the single-instance lock below).
 let mainWindow: BrowserWindow | null = null;
 
-// Single-instance lock (#159). Two claude-fleet processes can't coexist: the
+// Single-instance lock (#159). Two Fleet processes can't coexist: the
 // second one loses the race to bind the host MCP listener (127.0.0.1:7071) with
 // EADDRINUSE, and every container's claude-fleet-state MCP then silently shows
 // "Failed to connect" against whichever instance didn't get the port. So a
@@ -200,7 +200,7 @@ function createWindow(popout?: { workspaceId: string; bounds: WindowRect }): Bro
   const win = new BrowserWindow({
     ...(popout ? popout.bounds : { width: 1400, height: 900 }),
     show: false,
-    title: 'claude-fleet',
+    title: 'Fleet',
     ...(process.platform === 'linux' ? { icon: join(presenceDir(), 'window-256.png') } : {}),
     backgroundColor: '#101216',
     webPreferences: {
@@ -250,7 +250,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
   installMainProcessHandlers();
   installAppMenu();
   // Surface the log location so users (and Playwright tests) can find it.
-  console.log(`[claude-fleet] error log: ${getLogPath()}`);
+  console.log(`[fleet] error log: ${getLogPath()}`);
 
   // Clean-slate migration to the ULID-keyed workspace model. Runs every
   // boot but no-ops once everything's already on the new shape.
@@ -328,7 +328,7 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
       source: 'main',
       type: 'app-start',
       level: 'info',
-      message: `claude-fleet ${appVersionString()} starting`,
+      message: `Fleet ${appVersionString()} starting`,
       extra: { sha: appBuildSha() ?? null }
     });
     const perfStore = new PerfStore(stateKysely());

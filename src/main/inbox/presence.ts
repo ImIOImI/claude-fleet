@@ -12,7 +12,7 @@ import { dockBadge, needsYou, overlayAsset, overlayDescription, tooltip, trayAss
 import { getKeepRunningInTray } from '../config.js';
 import { logError } from '../errorLog.js';
 
-const PRODUCT = 'claude-fleet';
+const PRODUCT = 'Fleet';
 
 export function presenceDir(): string {
   return app.isPackaged ? join(process.resourcesPath, 'presence') : join(app.getAppPath(), 'resources', 'presence');

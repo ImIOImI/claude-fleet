@@ -149,18 +149,8 @@ body {
   margin-right: 4px;
   white-space: nowrap;
 }
-.top-strip .app-name .brand-tile {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: var(--ink);
-  color: var(--bg);
-  display: grid;
-  place-items: center;
-  font-family: var(--font-mono);
-  font-weight: 600;
-  font-size: 13px;
-  letter-spacing: -0.02em;
+.top-strip .app-name .brand-mark {
+  display: block;
   flex-shrink: 0;
 }
 .top-strip .app-name .brand-label {
