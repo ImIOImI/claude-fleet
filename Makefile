@@ -3,7 +3,7 @@
 #
 # Quick start:
 #   make wine        # one-time: install Wine + prerequisites (needs sudo)
-#   make dist        # full pipeline -> dist/claude-fleet Setup <ver>.exe
+#   make dist        # full pipeline -> dist/Fleet Setup <ver>.exe
 #
 # Other targets:
 #   make windows     # (re)build the installer (assumes deps already installed)

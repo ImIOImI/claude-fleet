@@ -4,7 +4,7 @@
   "engines": {
     "node": ">=22"
   },
-  "description": "Desktop app for managing a fleet of Claude Code container instances",
+  "description": "Desktop app for managing a fleet of AI coding agents in containers",
   "main": "out/main/index.cjs",
   "author": "Troy Knapp",
   "license": "MIT",

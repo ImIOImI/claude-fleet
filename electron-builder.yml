@@ -1,5 +1,5 @@
 appId: com.troyknapp.claudefleet
-productName: claude-fleet
+productName: Fleet
 directories:
   output: dist
   buildResources: build
