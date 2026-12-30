@@ -1,3 +1,4 @@
+import './appIdentity.js'; // first: pins name + userData before anything reads them (#366)
 import { startLoadoutUpdateChecks } from './loadoutUpdates.js';
 import { app, BrowserWindow, dialog, shell, ipcMain } from 'electron';
 import { join } from 'node:path';
