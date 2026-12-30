@@ -37,7 +37,6 @@ for (const wrap of [false, true]) test(`Clicking an [image] line opens the image
 
     // The pop-out renderer (?popout=<id>); a browser tab's native view is a page too.
     const findPop = (): Page | undefined => app.windows().find((w) => w.url().includes('popout='));
-    await window.evaluate(() => ((globalThis as { __fleetLinkDebug?: unknown[] }).__fleetLinkDebug = []));
     // xterm resolves links on hover (async): rest the pointer on the text, then click.
     const box = (await line.boundingBox())!;
     await window.mouse.move(box.x + 4, box.y + box.height / 2);
@@ -56,8 +55,7 @@ for (const wrap of [false, true]) test(`Clicking an [image] line opens the image
           return {
             el: el ? `${el.tagName}.${el.className}` : null,
             pointer: !!screen?.classList.contains('xterm-cursor-pointer'),
-            screen: rect ? { y: rect.y, h: rect.height } : null,
-            debug: (globalThis as { __fleetLinkDebug?: unknown[] }).__fleetLinkDebug
+            screen: rect ? { y: rect.y, h: rect.height } : null
           };
         },
         [box.x + 24, box.y + box.height / 2]

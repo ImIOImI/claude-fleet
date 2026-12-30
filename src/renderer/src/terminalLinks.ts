@@ -61,9 +61,11 @@ export function multilineLinkProvider(term: LinkTerminal, imageHandler: () => ((
       let lastRow = firstRow;
       while (lastRow < buf.length && buf.getLine(lastRow)?.isWrapped) lastRow++;
 
+      // Exactly `cols` cells per row: with reflow off (#330), a shrink leaves lines
+      // wider than the terminal, and their extra cells would split a wrapped link.
       let logical = '';
       for (let r = firstRow; r <= lastRow; r++) {
-        logical += buf.getLine(r - 1)?.translateToString(false) ?? '';
+        logical += (buf.getLine(r - 1)?.translateToString(false, 0, cols) ?? '').padEnd(cols, ' ');
       }
 
       const links: ILink[] = [];
@@ -86,9 +88,6 @@ export function multilineLinkProvider(term: LinkTerminal, imageHandler: () => ((
           }
         });
       }
-      // e2e diagnostics: a test opts in by setting `window.__fleetLinkDebug = []`.
-      const debug = (globalThis as { __fleetLinkDebug?: unknown[] }).__fleetLinkDebug;
-      if (Array.isArray(debug) && debug.length < 50) debug.push({ row: bufferLineNumber, firstRow, lastRow, cols, logical: logical.trimEnd(), links: links.map((l) => l.range) });
       callback(links.length ? links : undefined);
     }
   };

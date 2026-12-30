@@ -2,15 +2,27 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ILink } from '@xterm/xterm';
 import { findTerminalLinks, multilineLinkProvider, type LinkTerminal } from './terminalLinks';
 
-/** A fake xterm buffer: `rows` are the visible cells; `wrapped[i]` marks row i as a soft-wrap continuation. */
-function fakeTerm(cols: number, rows: string[], wrapped: boolean[]): LinkTerminal {
+/**
+ * A fake xterm buffer: `rows` are the cells; `wrapped[i]` marks row i as a soft-wrap continuation.
+ * `lineWidth` > cols models lines left wider by a shrink with reflow off (#330).
+ */
+function fakeTerm(cols: number, rows: string[], wrapped: boolean[], lineWidth = cols): LinkTerminal {
   return {
     cols,
     buffer: {
       active: {
         length: rows.length,
-        getLine: (i: number) =>
-          i < 0 || i >= rows.length ? undefined : ({ isWrapped: wrapped[i], translateToString: () => rows[i]!.padEnd(cols, ' ') } as never)
+        getLine: (i: number) => {
+          if (i < 0 || i >= rows.length) return undefined;
+          const cells = rows[i]!.padEnd(lineWidth, ' ');
+          return {
+            isWrapped: wrapped[i],
+            translateToString: (trimRight = false, start = 0, end = cells.length) => {
+              const s = cells.slice(start, end);
+              return trimRight ? s.trimEnd() : s;
+            }
+          } as never;
+        }
       }
     }
   };
@@ -38,6 +50,16 @@ describe('multilineLinkProvider', () => {
     }
     linksAt(term, 2, onImage)[0]!.activate({} as MouseEvent, path);
     expect(onImage).toHaveBeenCalledWith(path);
+  });
+
+  it('joins only the visible cells when lines are wider than the terminal (shrunk, no reflow)', () => {
+    const onImage = vi.fn();
+    const term = fakeTerm(54, rows, wrapped, 80);
+    const [link] = linksAt(term, 2, onImage);
+    expect(link?.text).toBe(path);
+    expect(link?.range).toEqual({ start: { x: 1, y: 2 }, end: { x: 17, y: 3 } });
+    const url = fakeTerm(20, ['see https://example.', 'com/a/b done'], [false, true], 80);
+    expect(linksAt(url, 1)[0]?.text).toBe('https://example.com/a/b');
   });
 
   it('leaves [image] unlinked without a handler, and rows outside the line alone', () => {
