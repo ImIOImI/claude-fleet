@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { findTerminalLinks } from './terminalLinks';
+
+describe('findTerminalLinks', () => {
+  it('finds http(s) URLs without trailing punctuation', () => {
+    expect(findTerminalLinks('see https://example.com/a?b=1, then')).toEqual([
+      { kind: 'url', start: 4, end: 28, text: 'https://example.com/a?b=1' }
+    ]);
+  });
+
+  it("finds Claude Code's [image] alt line; the link covers the marker and the path", () => {
+    const line = '› [image] ~/fleet/local-wsl/nicole-belt-masters.png (1.7MB)';
+    const [link] = findTerminalLinks(line);
+    expect(link).toEqual({ kind: 'image', start: 2, end: 50, text: '~/fleet/local-wsl/nicole-belt-masters.png' });
+    expect(line.slice(link!.start, link!.end + 1)).toBe('[image] ~/fleet/local-wsl/nicole-belt-masters.png');
+  });
+
+  it('keeps spaces and parentheses inside the path', () => {
+    const [link] = findTerminalLinks('[image] /workspace/shots/my shot (2).png (512KB)');
+    expect(link?.text).toBe('/workspace/shots/my shot (2).png');
+  });
+
+  it('accepts byte, KB, MB and GB sizes', () => {
+    for (const size of ['812B', '4KB', '1.7MB', '2 GB', '3.2kB'])
+      expect(findTerminalLinks(`[image] /tmp/a.png (${size})`)[0]?.text, size).toBe('/tmp/a.png');
+  });
+
+  it('finds several links on one line, in order', () => {
+    const links = findTerminalLinks('[image] /a.png (1KB)  [image] /b.jpg (2KB) http://x.test');
+    expect(links.map((l) => [l.kind, l.text])).toEqual([
+      ['image', '/a.png'],
+      ['image', '/b.jpg'],
+      ['url', 'http://x.test']
+    ]);
+  });
+
+  it('ignores [image] without a size', () => {
+    expect(findTerminalLinks('[image] /a.png')).toEqual([]);
+    expect(findTerminalLinks('an [image] tag')).toEqual([]);
+  });
+});

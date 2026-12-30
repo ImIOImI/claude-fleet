@@ -246,11 +246,13 @@ import { PortExposureService, type PortPopup } from './portExposure.js';
 import { PortExposureStore, gatedSink, type OpenVia } from './portExposureStore.js';
 import { probeLocalHttp } from './localPortProbe.js';
 import { brokerEndpoint, setGithubPatStripCheck } from './docker.js';
-import { BROWSER_CONTAINER_ONLY, BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
+import { BROWSER_CONTAINER_ONLY, BROWSER_IMAGES_ONLY, BrokerClient, SHELL_CONTAINER_ONLY } from './broker.js';
 import { BrowserService } from './browser/service.js';
 import { BrokerDialer } from './browser/brokerDial.js';
 import { MockSite } from './browser/mockSite.js';
 import { registerBrowserIpc } from './browser/ipc.js';
+import { CONTAINER_READ_SCRIPT, ImageStore, MAX_IMAGE_BYTES, containerReadError, localImagePath, readHostImage } from './browser/images.js';
+import { imageTabName } from '../preload/browserTypes.js';
 import { registerWindowsIpc, windowManager } from './windows.js';
 import { MCP_TCP_PORT } from './mcpSocket.js';
 import { injectAndSubmit } from './ptyInput.js';
@@ -1317,19 +1319,40 @@ export function registerIpc(opts: RegisterIpcOpts = { jsonlWatcher: null }): voi
         gatewayRoute: realDocker.browserGatewayRoute
       });
   const mockSite = MOCK_MODE ? new MockSite() : null;
+  // Image tabs: terminal `[image]` links, read through the workspace's backend.
+  const images = new ImageStore(async (workspaceId, path) => {
+    const m = await readWorkspaceManifest(workspaceId);
+    if (MOCK_MODE) return readHostImage(localImagePath(path, undefined, m?.workspaceRoot ?? homedir(), homedir()), path);
+    const kind = m?.kind ?? 'container';
+    if (kind === 'container') {
+      return realDocker.readContainerFile(workspaceId, path, MAX_IMAGE_BYTES, CONTAINER_READ_SCRIPT, (code, stderr) => containerReadError(path, code, stderr));
+    }
+    if (kind !== 'local' || !m) throw new Error('Images can only be opened from container and local workspaces');
+    return readHostImage(localImagePath(path, m.launcher, m.workspaceRoot, homedir()), path);
+  });
+  ipcMain.handle('images:open', async (_e, workspaceId: string, path: string): Promise<{ url: string }> => {
+    assertRendererWorkspaceId(workspaceId);
+    return { url: await images.open(workspaceId, path) };
+  });
+  // A non-container workspace may hold image tabs only: its proxy reaches nothing else.
+  const imagesOnly = async (workspaceId: string): Promise<boolean> => !MOCK_MODE && (await resolveKind(workspaceId)) !== 'container';
   const browser = new BrowserService({
-    dial: (workspaceId, host, port) => (browserDialer ? browserDialer.dial(workspaceId, host, port) : mockSite!.dial()),
-    parent: async (workspaceId, host) => (browserDialer ? browserDialer.parent(workspaceId, host) : null),
-    assertSupported: async (workspaceId) => {
-      if (!MOCK_MODE) await realDocker.assertBrowserSupported(workspaceId);
+    dial: async (workspaceId, host, port) => {
+      if (await imagesOnly(workspaceId)) throw new Error(BROWSER_IMAGES_ONLY);
+      return browserDialer ? browserDialer.dial(workspaceId, host, port) : mockSite!.dial();
     },
+    parent: async (workspaceId, host) => (browserDialer && !(await imagesOnly(workspaceId)) ? browserDialer.parent(workspaceId, host) : null),
+    assertSupported: async (workspaceId, url) => {
+      if (!MOCK_MODE && !imageTabName(url)) await realDocker.assertBrowserSupported(workspaceId);
+    },
+    images,
     logError: (message, workspaceId) => logError({ source: 'main', level: 'warn', type: 'browser-proxy', message, ...(workspaceId ? { workspaceId } : {}) })
   });
   registerBrowserIpc(browser, {
-    checkWorkspace: async (workspaceId) => {
+    checkWorkspace: async (workspaceId, url) => {
       assertRendererWorkspaceId(workspaceId);
       if (MOCK_MODE) return;
-      if ((await resolveKind(workspaceId)) !== 'container') throw new Error(BROWSER_CONTAINER_ONLY);
+      if ((await resolveKind(workspaceId)) !== 'container' && !(url && imageTabName(url))) throw new Error(BROWSER_CONTAINER_ONLY);
     }
   });
 

@@ -20,6 +20,7 @@ import { isBusyTitle, isUnknownTitleGlyph } from '../activityDetector';
 import { busyFlagIsStale } from '../staleBusy';
 import { decideTerminalKeyAction } from '../terminalKeymap';
 import { osc52ClipboardText } from '../osc52';
+import { findTerminalLinks } from '../terminalLinks';
 import { EchoRttTracker } from '../echoRtt';
 import { initPerfState, perfRecording } from '../perfState';
 import { buildTerminalOptions } from './terminalOptions';
@@ -43,15 +44,13 @@ import { DeviceCodePanel } from './DeviceCodePanel';
 import type { RemoteBlockKind } from '../../../preload/remoteAuth';
 import type { RemoteRestartErr, RemoteRestartResult } from '../../../preload/remoteTypes';
 
-const URL_REGEX = /https?:\/\/[^\s'"`<>()\[\]{}]+/g;
-const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
 const MAX_SAMPLE_BATCH = 1000; // matches sanitizePerfSamples MAX_BATCH in main
 
 // Poll period for the stale-busy watchdog (see staleBusy.ts). Worst case a
 // stale flag survives BUSY_SILENCE_TIMEOUT_MS + this before it clears.
 const STALE_BUSY_CHECK_MS = 2000;
 
-function multilineLinkProvider(term: Terminal): ILinkProvider {
+function multilineLinkProvider(term: Terminal, imageHandler: () => ((path: string) => void) | undefined): ILinkProvider {
   return {
     provideLinks(bufferLineNumber, callback) {
       const buf = term.buffer.active;
@@ -69,26 +68,22 @@ function multilineLinkProvider(term: Terminal): ILinkProvider {
       }
 
       const links: ILink[] = [];
-      URL_REGEX.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = URL_REGEX.exec(logical)) !== null) {
-        const url = m[0].replace(TRAILING_PUNCTUATION, '');
-        if (!url) continue;
-
-        const startIdx = m.index;
-        const endIdx = startIdx + url.length - 1;
-        const startRow = firstRow + Math.floor(startIdx / cols);
-        const startCol = (startIdx % cols) + 1;
-        const endRow = firstRow + Math.floor(endIdx / cols);
-        const endCol = (endIdx % cols) + 1;
+      const onImage = imageHandler();
+      for (const link of findTerminalLinks(logical)) {
+        if (link.kind === 'image' && !onImage) continue;
+        const startRow = firstRow + Math.floor(link.start / cols);
+        const startCol = (link.start % cols) + 1;
+        const endRow = firstRow + Math.floor(link.end / cols);
+        const endCol = (link.end % cols) + 1;
 
         if (startRow > bufferLineNumber || endRow < bufferLineNumber) continue;
 
         links.push({
           range: { start: { x: startCol, y: startRow }, end: { x: endCol, y: endRow } },
-          text: url,
+          text: link.text,
           activate: () => {
-            window.open(url, '_blank');
+            if (link.kind === 'image') onImage?.(link.text);
+            else window.open(link.text, '_blank');
           }
         });
       }
@@ -179,6 +174,8 @@ interface Props {
   shell?: boolean;
   /** Shell tabs only: the terminal title the shell sets. */
   onTitle?: (sessionId: string, title: string) => void;
+  /** A click on Claude Code's `[image] <path> (<size>)` alt line (it can't draw images in xterm.js). */
+  onImageLink?: (path: string) => void;
 }
 
 export function TerminalSession({
@@ -204,6 +201,7 @@ export function TerminalSession({
   canRestart = false,
   shell = false,
   onTitle,
+  onImageLink,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   // The live xterm, so effects outside the attach effect can force a repaint
@@ -213,6 +211,8 @@ export function TerminalSession({
   readOnlyRef.current = readOnly;
   const remoteRef = useRef(remote);
   remoteRef.current = remote;
+  const onImageLinkRef = useRef(onImageLink);
+  onImageLinkRef.current = onImageLink;
   const restartingRef = useRef(restarting);
   restartingRef.current = restarting;
   const remoteBlockRef = useRef(remoteBlock);
@@ -483,7 +483,7 @@ export function TerminalSession({
       }
     };
 
-    const linkProviderDisposable = term.registerLinkProvider(multilineLinkProvider(term));
+    const linkProviderDisposable = term.registerLinkProvider(multilineLinkProvider(term, () => onImageLinkRef.current));
 
     // ptyHandleId is the internal handle returned by main's pty:attach —
     // used to address input/resize/detach. Distinct from the prop

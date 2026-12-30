@@ -17,7 +17,7 @@ export interface ProxyHead {
 export type Route =
   | { kind: 'connect'; host: string; port: number }
   /** `head` is origin-form for the destination; `proxyHead` is absolute-form for a parent proxy. */
-  | { kind: 'forward'; host: string; port: number; head: Buffer; proxyHead: Buffer };
+  | { kind: 'forward'; host: string; port: number; method: string; path: string; head: Buffer; proxyHead: Buffer };
 
 export class ProxyError extends Error {
   constructor(readonly status: number, message: string) {
@@ -109,7 +109,7 @@ export function routeRequest(head: ProxyHead): Route {
   if (!upgrade) lines.push('Connection: close');
   const absolute = `http://${url.host}${url.pathname}${url.search}`;
   const build = (target: string) => Buffer.from(`${[`${head.method} ${target} ${head.version}`, ...lines].join('\r\n')}\r\n\r\n`, 'latin1');
-  return { kind: 'forward', host, port, head: build(`${url.pathname}${url.search}`), proxyHead: build(absolute) };
+  return { kind: 'forward', host, port, method: head.method, path: url.pathname, head: build(`${url.pathname}${url.search}`), proxyHead: build(absolute) };
 }
 
 /** A CONNECT request for a parent proxy. */

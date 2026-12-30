@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BROWSER_TAB_ID_RE, browserTabLabel, isBrowsableUrl, normalizeAddress, sameOrigin } from './browserTypes';
+import { BROWSER_TAB_ID_RE, IMAGE_HOST, browserTabLabel, imageTabName, isBrowsableUrl, normalizeAddress, sameOrigin } from './browserTypes';
 
 describe('normalizeAddress', () => {
   it.each([
@@ -40,5 +40,23 @@ describe('browser url helpers', () => {
   it('tab ids', () => {
     expect(BROWSER_TAB_ID_RE.test('browser-0f8fad5b-d9cb-469f-a165-70867728950e')).toBe(true);
     expect(BROWSER_TAB_ID_RE.test('shell-0f8fad5b-d9cb-469f-a165-70867728950e')).toBe(false);
+  });
+});
+
+describe('image tabs', () => {
+  const tok = '0123456789abcdef0123456789abcdef';
+  it('names an image-host URL by its file', () => {
+    expect(imageTabName(`http://${IMAGE_HOST}/${tok}/belt%20masters.png`)).toBe('belt masters.png');
+    expect(browserTabLabel(`http://${IMAGE_HOST}/${tok}/shot.png`)).toBe('shot.png');
+  });
+  it('rejects anything else', () => {
+    for (const u of [
+      `https://${IMAGE_HOST}/${tok}/a.png`,
+      `http://${IMAGE_HOST}:81/${tok}/a.png`,
+      `http://${IMAGE_HOST}/${tok}`,
+      `http://${IMAGE_HOST}/short/a.png`,
+      `http://localhost/${tok}/a.png`,
+      'not a url'
+    ]) expect(imageTabName(u), u).toBeNull();
   });
 });

@@ -8,14 +8,16 @@ import { randomUUID } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { BrowserProxy, type ParentProxy } from './proxy.js';
 import { destinationOf } from './upstream.js';
-import { BROWSER_TAB_ID_RE, isBrowsableUrl, type BrowserBounds, type BrowserTabState } from '../../preload/browserTypes.js';
+import { BROWSER_TAB_ID_RE, IMAGE_HOST, isBrowsableUrl, type BrowserBounds, type BrowserTabState } from '../../preload/browserTypes.js';
 
 export interface BrowserServiceDeps {
   dial(workspaceId: string, host: string, port: number): Promise<Duplex>;
   /** A parent proxy (the network gateway) for `host:port`, or null to `dial` it. */
   parent?(workspaceId: string, host: string, port: number): Promise<ParentProxy | null>;
-  /** Throws a user-facing message when this workspace can't host a browser. */
-  assertSupported(workspaceId: string): Promise<void>;
+  /** Throws a user-facing message when this workspace can't host a browser opening `url`. */
+  assertSupported(workspaceId: string, url: string): Promise<void>;
+  /** Answers IMAGE_HOST requests (image tabs); the proxy never dials that host. */
+  images?: { respond(workspaceId: string, method: string, path: string): Promise<Buffer> };
   logError(message: string, workspaceId?: string): void;
 }
 
@@ -87,9 +89,11 @@ export class BrowserService {
   private async createWorkspace(workspaceId: string): Promise<WorkspaceEntry> {
     const refusals = new Map<string, { message: string; at: number }>();
     const parent = this.deps.parent;
+    const images = this.deps.images;
     const proxy = new BrowserProxy((host, port) => this.deps.dial(workspaceId, host, port), {
       onError: (err) => this.deps.logError(err.message, workspaceId),
       ...(parent ? { parent: (host: string, port: number) => parent(workspaceId, host, port) } : {}),
+      ...(images ? { local: { host: IMAGE_HOST, respond: (method: string, path: string) => images.respond(workspaceId, method, path) } } : {}),
       onRefused: (host, port, message) => {
         const key = `${host.toLowerCase()}:${port}`;
         refusals.delete(key);
@@ -158,7 +162,8 @@ export class BrowserService {
   }
 
   private async create(win: BrowserWindow, workspaceId: string, id: string, url?: string): Promise<{ tabId: string }> {
-    await this.deps.assertSupported(workspaceId);
+    const start = url && (isBrowsableUrl(url) || url === 'about:blank') ? url : 'about:blank';
+    await this.deps.assertSupported(workspaceId, start);
     await this.workspace(workspaceId);
     if (win.isDestroyed()) throw new Error('window closed');
     const view = new WebContentsView({
@@ -181,7 +186,6 @@ export class BrowserService {
     this.viewOwners.set(tab.wcId, workspaceId);
     this.wire(tab);
     this.dropWithWindow(tab, win);
-    const start = url && (isBrowsableUrl(url) || url === 'about:blank') ? url : 'about:blank';
     void view.webContents.loadURL(start).catch(() => undefined);
     return { tabId: id };
   }

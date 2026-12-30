@@ -3,8 +3,8 @@ import type { BrowserBounds } from '../../preload/browserTypes.js';
 import type { BrowserService } from './service.js';
 
 export interface BrowserIpcDeps {
-  /** Throws unless the renderer may open a browser for this workspace. */
-  checkWorkspace(workspaceId: string): Promise<void>;
+  /** Throws unless the renderer may open a browser at `url` for this workspace. */
+  checkWorkspace(workspaceId: string, url?: string): Promise<void>;
 }
 
 function bounds(v: unknown): BrowserBounds | null {
@@ -19,8 +19,9 @@ export function registerBrowserIpc(service: BrowserService, deps: BrowserIpcDeps
     const win = BrowserWindow.fromWebContents(e.sender);
     if (!win) throw new Error('no window');
     if (typeof workspaceId !== 'string') throw new Error('bad workspace id');
-    await deps.checkWorkspace(workspaceId);
-    return service.open(win, workspaceId, typeof url === 'string' ? url : undefined, typeof tabId === 'string' ? tabId : undefined);
+    const start = typeof url === 'string' ? url : undefined;
+    await deps.checkWorkspace(workspaceId, start);
+    return service.open(win, workspaceId, start, typeof tabId === 'string' ? tabId : undefined);
   });
   ipcMain.handle('browser:navigate', (_e, tabId: string, url: string) => service.navigate(tabId, url));
   ipcMain.handle('browser:back', (_e, tabId: string) => service.back(tabId));

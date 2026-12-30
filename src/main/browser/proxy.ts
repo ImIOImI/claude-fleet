@@ -37,6 +37,8 @@ export interface BrowserProxyOptions {
   parent?(host: string, port: number): Promise<ParentProxy | null>;
   /** The parent refused `host:port` with a `claude-fleet:` message. */
   onRefused?(host: string, port: number, message: string): void;
+  /** A host main answers itself (image tabs): never dialed; CONNECT to it is refused. */
+  local?: { host: string; respond(method: string, path: string): Promise<Buffer> };
 }
 
 const HEAD_TIMEOUT_MS = 30_000;
@@ -168,6 +170,13 @@ export class BrowserProxy {
       const head = parseProxyHead(rawHead.subarray(0, rawHead.length - 4).toString('latin1'));
       if (!proxyAuthOk(head, this.username, this.password)) throw new ProxyError(407, 'proxy authentication required');
       const route = routeRequest(head);
+      const local = this.opts.local;
+      if (local && route.host.toLowerCase() === local.host) {
+        if (route.kind === 'connect') throw new ProxyError(403, `${local.host} is http only`);
+        const res = await local.respond(route.method, route.path);
+        if (!socket.destroyed) socket.end(res);
+        return;
+      }
       let parent: ParentProxy | null = null;
       try {
         parent = (await this.opts.parent?.(route.host, route.port)) ?? null;
