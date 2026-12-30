@@ -31,15 +31,27 @@ test('Clicking an [image] line opens the image in a popped-out browser tab', asy
     const line = rows.locator(':scope > div', { hasText: /^\[image\] / });
     await expect(line).toHaveCount(1);
 
-    // xterm resolves links on hover; click once the pointer has rested on the text.
-    await line.hover({ position: { x: 20, y: 5 } });
-    await window.waitForTimeout(300);
-    await line.click({ position: { x: 20, y: 5 } });
     // The pop-out renderer (?popout=<id>); a browser tab's native view is a page too.
+    const findPop = (): Page | undefined => app.windows().find((w) => w.url().includes('popout='));
+    // xterm resolves links on hover (async), so rest the pointer on the text, then click; retry if it was early.
+    for (let i = 0; i < 5 && !findPop(); i++) {
+      const box = (await line.boundingBox())!;
+      await window.mouse.move(box.x + 4, box.y + box.height / 2);
+      await window.mouse.move(box.x + 24, box.y + box.height / 2, { steps: 5 });
+      await window.waitForTimeout(500);
+      await window.mouse.click(box.x + 24, box.y + box.height / 2);
+      await window.waitForTimeout(2_000);
+    }
     let pop: Page | undefined;
-    await expect
-      .poll(() => (pop = app.windows().find((w) => w.url().includes('popout='))) !== undefined, { timeout: 15_000 })
-      .toBe(true);
+    try {
+      await expect.poll(() => (pop = findPop()) !== undefined, { timeout: 10_000 }).toBe(true);
+    } catch (err) {
+      const toasts = await window.locator('.toast, [role="alert"], [role="status"]').allTextContents();
+      const rowText = await rows.innerText();
+      throw new Error(
+        `no pop-out window. toasts=${JSON.stringify(toasts)} windows=${JSON.stringify(app.windows().map((w) => w.url()))} rows=${JSON.stringify(rowText.slice(-600))}\n${String(err)}`
+      );
+    }
 
     const tab = pop!.locator('.session-tab');
     await expect(tab).toHaveCount(1);
