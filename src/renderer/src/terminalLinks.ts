@@ -86,6 +86,9 @@ export function multilineLinkProvider(term: LinkTerminal, imageHandler: () => ((
           }
         });
       }
+      // e2e diagnostics: a test opts in by setting `window.__fleetLinkDebug = []`.
+      const debug = (globalThis as { __fleetLinkDebug?: unknown[] }).__fleetLinkDebug;
+      if (Array.isArray(debug) && debug.length < 50) debug.push({ row: bufferLineNumber, firstRow, lastRow, cols, logical: logical.trimEnd(), links: links.map((l) => l.range) });
       callback(links.length ? links : undefined);
     }
   };

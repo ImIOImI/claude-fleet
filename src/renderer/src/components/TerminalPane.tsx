@@ -676,15 +676,16 @@ export function TerminalPane({
   const browseAllowed = canBrowse && rules.canNew && !rules.remote;
   // Image tabs (terminal `[image]` links) open in every local or container workspace.
   const imageTabsAllowed = rules.canNew && !rules.remote;
-  /** `place` puts the new tab in its window before it mounts anywhere (default: this window). */
-  async function addBrowser(url?: string, place: (id: string) => Promise<void> = placeHere): Promise<string | null> {
+  /** `place` puts the new tab in its window before it mounts anywhere (default: this window, where it becomes active). */
+  async function addBrowser(url?: string, place?: (id: string) => Promise<void>): Promise<string | null> {
     const allowed = browseAllowed || (imageTabsAllowed && !!url && imageTabName(url) !== null);
     if (!loaded || paused || !allowed) return null;
     const id = newBrowserTabId();
     freshIdsRef.current.add(id);
-    await place(id);
+    await (place ?? placeHere)(id);
     setSessions((prev) => [...prev, { id, name: url ? browserTabLabel(url) : 'new tab', createdAt: Date.now(), kind: 'browser', ...(url ? { url } : {}) }]);
-    setActiveId(id);
+    // A tab placed in another window must not become this window's active id (it would fall back to the first tab).
+    if (!place) setActiveId(id);
     return id;
   }
   /** A terminal `[image] <path>` click: the image in its own browser tab, placed in a new window before it mounts. */
@@ -697,7 +698,7 @@ export function TerminalPane({
       onBrowserError?.(ipcErrorText(err));
       return;
     }
-    await addBrowser(url, canPopOut ? (id) => window.api.windows.popOut(tabRef(id)).catch(windowError) : placeHere);
+    await addBrowser(url, canPopOut ? (id) => window.api.windows.popOut(tabRef(id)).catch(windowError) : undefined);
   }
   const openImageRef = useRef(openImage);
   openImageRef.current = openImage;
