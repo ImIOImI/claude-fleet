@@ -1,5 +1,52 @@
-import { describe, expect, it } from 'vitest';
-import { findTerminalLinks } from './terminalLinks';
+import { describe, expect, it, vi } from 'vitest';
+import type { ILink } from '@xterm/xterm';
+import { findTerminalLinks, multilineLinkProvider, type LinkTerminal } from './terminalLinks';
+
+/** A fake xterm buffer: `rows` are the visible cells; `wrapped[i]` marks row i as a soft-wrap continuation. */
+function fakeTerm(cols: number, rows: string[], wrapped: boolean[]): LinkTerminal {
+  return {
+    cols,
+    buffer: {
+      active: {
+        length: rows.length,
+        getLine: (i: number) =>
+          i < 0 || i >= rows.length ? undefined : ({ isWrapped: wrapped[i], translateToString: () => rows[i]!.padEnd(cols, ' ') } as never)
+      }
+    }
+  };
+}
+
+function linksAt(term: LinkTerminal, row: number, onImage?: (p: string) => void): ILink[] {
+  let out: ILink[] = [];
+  multilineLinkProvider(term, () => onImage).provideLinks(row, (l) => (out = l ?? []));
+  return out;
+}
+
+describe('multilineLinkProvider', () => {
+  // The Windows CI case: 54 columns, the [image] line soft-wraps onto a second row.
+  const rows = ['> ', '[image] C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\fleet-img', '-jHOiZc\\pixel.png (1KB)', '> '];
+  const wrapped = [false, false, true, false];
+  const path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\fleet-img-jHOiZc\\pixel.png';
+
+  it('a wrapped [image] line is one link over both rows, from either row', () => {
+    const onImage = vi.fn();
+    const term = fakeTerm(54, rows, wrapped);
+    for (const row of [2, 3]) {
+      const [link] = linksAt(term, row, onImage);
+      expect(link?.range, `row ${row}`).toEqual({ start: { x: 1, y: 2 }, end: { x: 17, y: 3 } });
+      expect(link?.text).toBe(path);
+    }
+    linksAt(term, 2, onImage)[0]!.activate({} as MouseEvent, path);
+    expect(onImage).toHaveBeenCalledWith(path);
+  });
+
+  it('leaves [image] unlinked without a handler, and rows outside the line alone', () => {
+    const term = fakeTerm(54, rows, wrapped);
+    expect(linksAt(term, 2)).toEqual([]);
+    expect(linksAt(term, 1, vi.fn())).toEqual([]);
+    expect(linksAt(term, 4, vi.fn())).toEqual([]);
+  });
+});
 
 describe('findTerminalLinks', () => {
   it('finds http(s) URLs without trailing punctuation', () => {

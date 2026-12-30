@@ -3,6 +3,8 @@
 // over the kitty graphics protocol, which xterm.js lacks, so it prints
 // `[image] <path> (<size>)`; clicking that opens the file in an image tab.
 
+import type { ILink, ILinkProvider, Terminal } from '@xterm/xterm';
+
 export interface TerminalLink {
   kind: 'url' | 'image';
   /** Index of the first character in the line. */
@@ -36,4 +38,55 @@ export function findTerminalLinks(line: string): TerminalLink[] {
     links.push({ kind: 'url', start, end: start + url.length - 1, text: url });
   }
   return links.sort((a, b) => a.start - b.start);
+}
+
+/** The terminal surface the provider reads: the active buffer and the width. */
+export type LinkTerminal = { cols: number; buffer: { active: Pick<Terminal['buffer']['active'], 'length' | 'getLine'> } };
+
+/**
+ * An xterm link provider over logical lines: it joins a row with its soft-wrap
+ * continuations, so a URL or `[image]` path that wraps is one link spanning
+ * every row it covers. URLs open via `window.open`; image links call the
+ * current `imageHandler()`, and are left unlinked when it returns undefined.
+ */
+export function multilineLinkProvider(term: LinkTerminal, imageHandler: () => ((path: string) => void) | undefined): ILinkProvider {
+  return {
+    provideLinks(bufferLineNumber, callback) {
+      const buf = term.buffer.active;
+      const cols = term.cols;
+
+      let firstRow = bufferLineNumber;
+      while (firstRow > 1 && buf.getLine(firstRow - 1)?.isWrapped) firstRow--;
+
+      let lastRow = firstRow;
+      while (lastRow < buf.length && buf.getLine(lastRow)?.isWrapped) lastRow++;
+
+      let logical = '';
+      for (let r = firstRow; r <= lastRow; r++) {
+        logical += buf.getLine(r - 1)?.translateToString(false) ?? '';
+      }
+
+      const links: ILink[] = [];
+      const onImage = imageHandler();
+      for (const link of findTerminalLinks(logical)) {
+        if (link.kind === 'image' && !onImage) continue;
+        const startRow = firstRow + Math.floor(link.start / cols);
+        const startCol = (link.start % cols) + 1;
+        const endRow = firstRow + Math.floor(link.end / cols);
+        const endCol = (link.end % cols) + 1;
+
+        if (startRow > bufferLineNumber || endRow < bufferLineNumber) continue;
+
+        links.push({
+          range: { start: { x: startCol, y: startRow }, end: { x: endCol, y: endRow } },
+          text: link.text,
+          activate: () => {
+            if (link.kind === 'image') onImage?.(link.text);
+            else window.open(link.text, '_blank');
+          }
+        });
+      }
+      callback(links.length ? links : undefined);
+    }
+  };
 }

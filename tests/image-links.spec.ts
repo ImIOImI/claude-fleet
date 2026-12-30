@@ -46,10 +46,18 @@ test('Clicking an [image] line opens the image in a popped-out browser tab', asy
     try {
       await expect.poll(() => (pop = findPop()) !== undefined, { timeout: 10_000 }).toBe(true);
     } catch (err) {
-      const toasts = await window.locator('.toast, [role="alert"], [role="status"]').allTextContents();
+      const box = (await line.boundingBox())!;
+      const at = await window.evaluate(
+        ([x, y]) => {
+          const el = document.elementFromPoint(x!, y!);
+          const screen = document.querySelector('.terminal-pane:not([aria-hidden="true"]) .xterm-screen');
+          return { el: el ? `${el.tagName}.${el.className}` : null, pointer: !!screen?.classList.contains('xterm-cursor-pointer') };
+        },
+        [box.x + 24, box.y + box.height / 2]
+      );
       const rowText = await rows.innerText();
       throw new Error(
-        `no pop-out window. toasts=${JSON.stringify(toasts)} windows=${JSON.stringify(app.windows().map((w) => w.url()))} rows=${JSON.stringify(rowText.slice(-600))}\n${String(err)}`
+        `no pop-out window. at=${JSON.stringify(at)} box=${JSON.stringify(box)} windows=${JSON.stringify(app.windows().map((w) => w.url()))} rows=${JSON.stringify(rowText.slice(-300))}\n${String(err)}`
       );
     }
 

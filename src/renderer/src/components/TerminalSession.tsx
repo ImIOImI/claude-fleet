@@ -13,14 +13,14 @@
 // back without losing the running claude or its scrollback.
 
 import { useEffect, useRef, useState } from 'react';
-import { Terminal, type ILink, type ILinkProvider } from '@xterm/xterm';
+import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { isBusyTitle, isUnknownTitleGlyph } from '../activityDetector';
 import { busyFlagIsStale } from '../staleBusy';
 import { decideTerminalKeyAction } from '../terminalKeymap';
 import { osc52ClipboardText } from '../osc52';
-import { findTerminalLinks } from '../terminalLinks';
+import { multilineLinkProvider } from '../terminalLinks';
 import { EchoRttTracker } from '../echoRtt';
 import { initPerfState, perfRecording } from '../perfState';
 import { buildTerminalOptions } from './terminalOptions';
@@ -49,48 +49,6 @@ const MAX_SAMPLE_BATCH = 1000; // matches sanitizePerfSamples MAX_BATCH in main
 // Poll period for the stale-busy watchdog (see staleBusy.ts). Worst case a
 // stale flag survives BUSY_SILENCE_TIMEOUT_MS + this before it clears.
 const STALE_BUSY_CHECK_MS = 2000;
-
-function multilineLinkProvider(term: Terminal, imageHandler: () => ((path: string) => void) | undefined): ILinkProvider {
-  return {
-    provideLinks(bufferLineNumber, callback) {
-      const buf = term.buffer.active;
-      const cols = term.cols;
-
-      let firstRow = bufferLineNumber;
-      while (firstRow > 1 && buf.getLine(firstRow - 1)?.isWrapped) firstRow--;
-
-      let lastRow = firstRow;
-      while (lastRow < buf.length && buf.getLine(lastRow)?.isWrapped) lastRow++;
-
-      let logical = '';
-      for (let r = firstRow; r <= lastRow; r++) {
-        logical += buf.getLine(r - 1)?.translateToString(false) ?? '';
-      }
-
-      const links: ILink[] = [];
-      const onImage = imageHandler();
-      for (const link of findTerminalLinks(logical)) {
-        if (link.kind === 'image' && !onImage) continue;
-        const startRow = firstRow + Math.floor(link.start / cols);
-        const startCol = (link.start % cols) + 1;
-        const endRow = firstRow + Math.floor(link.end / cols);
-        const endCol = (link.end % cols) + 1;
-
-        if (startRow > bufferLineNumber || endRow < bufferLineNumber) continue;
-
-        links.push({
-          range: { start: { x: startCol, y: startRow }, end: { x: endCol, y: endRow } },
-          text: link.text,
-          activate: () => {
-            if (link.kind === 'image') onImage?.(link.text);
-            else window.open(link.text, '_blank');
-          }
-        });
-      }
-      callback(links.length ? links : undefined);
-    }
-  };
-}
 
 interface Props {
   containerId: string;
