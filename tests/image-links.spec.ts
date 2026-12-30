@@ -2,7 +2,7 @@
 // can't draw an image (xterm.js has no kitty graphics). Clicking that line
 // opens the image in a browser tab, popped out into its own window.
 
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,20 +31,23 @@ test('Clicking an [image] line opens the image in a popped-out browser tab', asy
     const line = rows.locator(':scope > div', { hasText: /^\[image\] / });
     await expect(line).toHaveCount(1);
 
-    const popup = app.waitForEvent('window');
     // xterm resolves links on hover; click once the pointer has rested on the text.
     await line.hover({ position: { x: 20, y: 5 } });
     await window.waitForTimeout(300);
     await line.click({ position: { x: 20, y: 5 } });
-    const pop = await popup;
+    // The pop-out renderer (?popout=<id>); a browser tab's native view is a page too.
+    let pop: Page | undefined;
+    await expect
+      .poll(() => (pop = app.windows().find((w) => w.url().includes('popout='))) !== undefined, { timeout: 15_000 })
+      .toBe(true);
 
-    const tab = pop.locator('.session-tab');
+    const tab = pop!.locator('.session-tab');
     await expect(tab).toHaveCount(1);
     await expect(tab).toHaveClass(/browser/);
     await expect(tab).toContainText('pixel.png');
-    await expect(pop.locator('.browser-status')).toContainText('image read from mock-alpha', { timeout: 15_000 });
+    await expect(pop!.locator('.browser-status')).toContainText('image read from mock-alpha', { timeout: 15_000 });
     // Chromium's own image document titles the page "<name> (<w>×<h>)": the bytes arrived and decoded.
-    await expect(pop.locator('.browser-status-load')).toContainText('pixel.png (1×1)', { timeout: 15_000 });
+    await expect(pop!.locator('.browser-status-load')).toContainText('pixel.png (1×1)', { timeout: 15_000 });
   } finally {
     await app.close();
   }

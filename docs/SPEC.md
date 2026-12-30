@@ -2368,7 +2368,7 @@ Each row shows the display title, and — in **All** scope — a workspace color
 
 ### Image tabs (D300)
 1. **Click.** In a container or local workspace, Claude Code prints `[image] <path> (<size>)` for an image it can't draw; the line underlines on hover. Clicking it calls `images:open`; a failure (missing, not an image, too large, container stopped) is a `Browser` error toast.
-2. **Tab.** On success the pane adds a browser tab with the returned URL (label = the file name) and pops it out (`windows:popOut`, like **Open in new window**); a pane without pop-out support keeps it in place. Remote workspaces get no image links (their files live on the host). Local workspaces have no `New browser tab` menu item: only image tabs open there.
+2. **Tab.** On success the pane adds a browser tab with the returned URL (label = the file name), placing it in a new window first (`windows:popOut` with the fresh tab id, before the inventory write; `pruneTabs`' grace period covers the gap), so its view is only ever created in the pop-out; a pane without pop-out support keeps it in place. Remote workspaces get no image links (their files live on the host). Local workspaces have no `New browser tab` menu item: only image tabs open there.
 3. **View.** The status line reads "image read from <workspace>"; the page title is Chromium's "<name> (<w>×<h>)". The tab is an ordinary browser tab: it can move back to the main window, and a container's image tab may navigate elsewhere like any other.
 4. **Restart.** Tokens live in memory, so an image tab restored after an app restart shows the expired-link page; clicking the `[image]` line again opens a fresh one.
 
