@@ -92,6 +92,16 @@ describe('TieredPoller', () => {
     expect(p!.watchedFileCount()).toBe(0);
   });
 
+  it('ext selects which files it reports (peer-status .json files, not .jsonl)', async () => {
+    writeFileSync(join(dir, '1234.json'), '{}');
+    writeFileSync(join(dir, 'a.jsonl'), '');
+    p = new TieredPoller({ hotMs: 20, coldMs: 200, depth: 0, ext: '.json' });
+    p.on('add', (f) => events.push(`add ${f.slice(dir.length + 1)}`));
+    p.add(dir);
+    await sleep(60);
+    expect(events).toEqual(['add 1234.json']);
+  });
+
   it('a missing dir is not an error and is picked up once it exists', async () => {
     rmSync(dir, { recursive: true });
     start({ coldMs: 50 });
