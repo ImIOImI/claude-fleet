@@ -39,6 +39,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ALIAS_SETUP_SOURCE } from './mcpAlias.js';
 
 export const CONTAINER_BRIDGE_FILENAME = 'bridge.cjs';
 
@@ -53,6 +54,7 @@ const tokenFile = process.env.CLAUDE_FLEET_MCP_TOKEN_FILE || '';
 const retryMs = Number(process.env.CLAUDE_FLEET_MCP_RETRY_MS) || 1000;
 const retryMaxMs = Number(process.env.CLAUDE_FLEET_MCP_RETRY_MAX_MS) || 30000;
 const stableMs = Number(process.env.CLAUDE_FLEET_MCP_STABLE_MS) || 5000;
+${ALIAS_SETUP_SOURCE}
 
 // Ordered outbox. Requests (numeric/string id) stay until a response with the
 // same id arrives; notifications (no id) leave as soon as they hit a live
@@ -79,6 +81,7 @@ process.stdin.on('data', (chunk) => {
     if (!line.trim()) continue;
     let id = null;
     try { id = idKey(JSON.parse(line).id); } catch { /* forward as-is */ }
+    if (alias) alias.noteRequest(line);
     outbox.push({ id, line, sent: false });
     flush();
   }
@@ -102,12 +105,14 @@ function onServerData(chunk) {
   // A byte from the server proves this connection works — collapse the
   // reconnect backoff so a genuine later drop (host app restart) recovers fast.
   backoffMs = retryMs;
-  process.stdout.write(chunk);
+  // As the legacy alias, output is written per rewritten line (below) instead.
+  if (!alias) process.stdout.write(chunk);
   outCarry += chunk;
   let nl;
   while ((nl = outCarry.indexOf('\\n')) >= 0) {
     const line = outCarry.slice(0, nl);
     outCarry = outCarry.slice(nl + 1);
+    if (alias) process.stdout.write(alias.rewriteResponse(line) + '\\n');
     try {
       const id = idKey(JSON.parse(line).id);
       if (id !== null) outbox = outbox.filter((e) => e.id !== id);

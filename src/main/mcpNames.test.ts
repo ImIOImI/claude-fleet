@@ -11,9 +11,21 @@ describe('mcpNames (#368 alias release)', () => {
     expect(fleetTool('post_todo')).toBe('mcp__fleet-state__post_todo');
   });
 
-  it('registers one entry under both keys so both tool prefixes exist', () => {
-    const entry = { type: 'stdio', command: 'node', args: ['/bridge.cjs'] };
-    expect(managedMcpServers(entry)).toEqual({ 'fleet-state': entry, 'claude-fleet-state': entry });
+  it('registers the entry under both keys; the legacy one tells its bridge it is the alias', () => {
+    const entry = { type: 'stdio', command: 'node', args: ['/bridge.cjs'], env: { CLAUDE_FLEET_MCP_UNIX: '/s' } };
+    expect(managedMcpServers(entry)).toEqual({
+      'fleet-state': entry,
+      'claude-fleet-state': { ...entry, env: { CLAUDE_FLEET_MCP_UNIX: '/s', CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' } }
+    });
+  });
+
+  it('forwards the alias var across WSL interop when the entry names its vars in WSLENV', () => {
+    const entry = { type: 'stdio', command: '/mnt/c/Fleet.exe', args: ['C:\\b.cjs'], env: { ELECTRON_RUN_AS_NODE: '1', WSLENV: 'ELECTRON_RUN_AS_NODE' } };
+    expect(managedMcpServers(entry)['claude-fleet-state'].env).toEqual({
+      ELECTRON_RUN_AS_NODE: '1',
+      CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state',
+      WSLENV: 'ELECTRON_RUN_AS_NODE:CLAUDE_FLEET_MCP_ALIAS_OF'
+    });
   });
 
   it('allows both servers so neither prefix prompts', () => {

@@ -55,7 +55,7 @@ describe('ensureWorkspaceClaudeJson', () => {
     };
     // Registered under both keys during the #368 alias release.
     expect(parsed.mcpServers['fleet-state']).toEqual(bridge);
-    expect(parsed.mcpServers['claude-fleet-state']).toEqual(bridge);
+    expect(parsed.mcpServers['claude-fleet-state']).toEqual({ ...bridge, env: { ...bridge.env, CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' } });
   });
 
   it('creates the parent state dir if missing', async () => {
@@ -96,7 +96,7 @@ describe('ensureWorkspaceClaudeJson', () => {
     };
     // Registered under both keys during the #368 alias release.
     expect(parsed.mcpServers['fleet-state']).toEqual(bridge);
-    expect(parsed.mcpServers['claude-fleet-state']).toEqual(bridge);
+    expect(parsed.mcpServers['claude-fleet-state']).toEqual({ ...bridge, env: { ...bridge.env, CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' } });
   });
 
   it('leaves an existing file byte-identical when the managed entry already matches', async () => {
@@ -117,7 +117,7 @@ describe('ensureWorkspaceClaudeJson', () => {
           type: 'stdio',
           command: 'node',
           args: ['/fleet/mcp/bridge.cjs'],
-          env: { CLAUDE_FLEET_MCP_UNIX: '/fleet/mcp/mcp.sock' }
+          env: { CLAUDE_FLEET_MCP_UNIX: '/fleet/mcp/mcp.sock', CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' }
         }
       }
     };

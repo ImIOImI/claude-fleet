@@ -159,8 +159,8 @@ test('Local MCP wiring: the app-written mcp-config drives a working bridge (#295
     ).mcpServers;
     const entry = servers['fleet-state'];
     expect(entry).toBeTruthy();
-    // #368 alias release: the legacy key carries the same entry.
-    expect(servers['claude-fleet-state']).toEqual(entry);
+    // #368 alias release: the legacy key carries the same entry, marked as the alias.
+    expect(servers['claude-fleet-state']).toEqual({ ...entry, env: { ...entry.env, CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' } });
 
     // Native launcher, so the command is the app's own exe verbatim — a path
     // spawnable on THIS side of the boundary, not the `/mnt/c/…` automount

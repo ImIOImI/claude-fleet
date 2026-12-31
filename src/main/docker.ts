@@ -671,7 +671,7 @@ export async function ensureWorkspaceClaudeJson(
       mcpServers?: Record<string, unknown>;
     };
     const managed = managedMcpServers(desired);
-    const stale = Object.keys(managed).some((k) => JSON.stringify(parsed.mcpServers?.[k]) !== JSON.stringify(desired));
+    const stale = Object.entries(managed).some(([k, v]) => JSON.stringify(parsed.mcpServers?.[k]) !== JSON.stringify(v));
     if (stale) {
       parsed.mcpServers = { ...(parsed.mcpServers ?? {}), ...managed };
       await writeFile(filePath, JSON.stringify(parsed, null, 2), 'utf8');
