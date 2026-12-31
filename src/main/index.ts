@@ -176,7 +176,7 @@ let mainWindow: BrowserWindow | null = null;
 
 // Single-instance lock (#159). Two Fleet processes can't coexist: the
 // second one loses the race to bind the host MCP listener (127.0.0.1:7071) with
-// EADDRINUSE, and every container's claude-fleet-state MCP then silently shows
+// EADDRINUSE, and every container's fleet-state MCP then silently shows
 // "Failed to connect" against whichever instance didn't get the port. So a
 // second launch must not start the app at all — it hands off to the running
 // instance (which focuses its window via 'second-instance' below) and exits.

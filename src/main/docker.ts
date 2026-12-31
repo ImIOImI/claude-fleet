@@ -11,6 +11,7 @@
 // names are derived as `cf-<id>` so they're unique on the host even when
 // the user renames the workspace's label. Lookup is always by label.
 
+import { MCP_SERVER, managedMcpServers } from './mcpNames.js';
 import { app } from 'electron';
 import Docker from 'dockerode';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -581,7 +582,8 @@ function managedMcpServerEntry(mode: AppEndpointMode): {
  *  so no other MCP server in the container's ~/.claude.json is loaded. */
 export async function managedMcpConfigJson(workspaceId: string): Promise<string> {
   const entry = managedMcpServerEntry(await containerAppEndpointMode(workspaceId));
-  return JSON.stringify({ mcpServers: { 'claude-fleet-state': entry } });
+  // Capture forks pick their tool names (fleetTool), so only the new key.
+  return JSON.stringify({ mcpServers: { [MCP_SERVER]: entry } });
 }
 
 /**
@@ -632,7 +634,8 @@ export async function containerAppEndpointMode(id: string): Promise<AppEndpointM
  * account state is only seeded when the file is absent — once claude runs it
  * owns the file, so restarts and recreations keep the real accumulated state.
  *
- * The exception is the app-managed `mcpServers['claude-fleet-state']` entry:
+ * The exception is the app-managed fleet-state entry (`managedMcpServers`: the
+ * `fleet-state` key plus the legacy `claude-fleet-state` alias, #368):
  * that's our infrastructure, not user state, so we **reconcile it on every
  * call** (preserving every other key). This is what carries the reconnecting-
  * bridge fix (#18) onto workspaces created before it landed — when their
@@ -655,7 +658,7 @@ export async function ensureWorkspaceClaudeJson(
     const seed = {
       hasCompletedOnboarding: true,
       projects: { [workingDir]: { hasTrustDialogAccepted: true } },
-      mcpServers: { 'claude-fleet-state': desired }
+      mcpServers: managedMcpServers(desired)
     };
     await writeFile(filePath, JSON.stringify(seed, null, 2), 'utf8');
     return filePath;
@@ -667,9 +670,10 @@ export async function ensureWorkspaceClaudeJson(
     const parsed = JSON.parse(existing) as {
       mcpServers?: Record<string, unknown>;
     };
-    const current = parsed.mcpServers?.['claude-fleet-state'];
-    if (JSON.stringify(current) !== JSON.stringify(desired)) {
-      parsed.mcpServers = { ...(parsed.mcpServers ?? {}), 'claude-fleet-state': desired };
+    const managed = managedMcpServers(desired);
+    const stale = Object.keys(managed).some((k) => JSON.stringify(parsed.mcpServers?.[k]) !== JSON.stringify(desired));
+    if (stale) {
+      parsed.mcpServers = { ...(parsed.mcpServers ?? {}), ...managed };
       await writeFile(filePath, JSON.stringify(parsed, null, 2), 'utf8');
     }
   } catch {

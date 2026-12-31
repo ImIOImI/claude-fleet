@@ -18,6 +18,7 @@
 // in the UI for those. wsl-launcher workspaces pause via `kill -STOP` on the
 // in-distro pid (see pauseWorkspace).
 
+import { managedMcpServers } from './mcpNames.js';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -871,7 +872,7 @@ export async function ensureMcpConfig(
   // Interop off ⇒ don't wire at all (#259). The wsl bridge reaches the host by
   // exec'ing the app's own .exe from inside the distro, which is precisely what
   // `wsl.conf [interop] enabled=false` forbids — so wiring it would only put a
-  // permanently-failed `claude-fleet-state` in the user's `/mcp` list. The
+  // permanently-failed `fleet-state` in the user's `/mcp` list. The
   // design (local-launcher-wsl §C) always called for skipping here; the flag
   // just wasn't persisted to act on. Undefined (never probed) still wires.
   if (launcher.mode === 'wsl' && launcher.interopEnabled === false) return undefined;
@@ -892,7 +893,7 @@ export async function ensureMcpConfig(
   // has no /mnt/<drive> form) ⇒ skip wiring; the session works without fleet
   // tools. Interop-off is handled up front, above.
   if (!entry) return undefined;
-  const config = { mcpServers: { 'claude-fleet-state': entry } };
+  const config = { mcpServers: managedMcpServers(entry) };
   const configPath = join(workspaceStateDir(id), 'mcp-config.json');
   await mkdir(workspaceStateDir(id), { recursive: true });
   await writeFile(configPath, JSON.stringify(config, null, 2), 'utf8');

@@ -1,10 +1,11 @@
 // Claude-first authoring (#407 Phase 6). Pure: builds the prompt a drafter
 // workspace receives. The drafter answers by calling propose_automation /
 // propose_automation_change, so every draft lands as an approval card.
+import { fleetTool } from '../mcpNames.js';
 import { randomBytes } from 'node:crypto';
 
 export const DRAFT_TOOLS = ['propose_automation', 'propose_automation_change', 'get_proposal', 'list_automations', 'get_automation', 'list_runs', 'list_workspace_skills', 'get_workspace_skill']
-  .map((t) => `mcp__claude-fleet-state__${t}`);
+  .map(fleetTool);
 
 /** The definition format, short enough to inline in every drafting prompt. */
 export const FORMAT_REFERENCE = `Automation YAML (claude-fleet):

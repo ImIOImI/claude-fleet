@@ -1,10 +1,10 @@
 // Knowledge capture (#483): headless fork command, prompt, and output parsing.
+import { fleetTool } from '../mcpNames.js';
 import type { CaptureVisibility } from '../../preload/captureSettings.js';
 
-const FLEET_MCP_PREFIX = 'mcp__claude-fleet-state__';
 /** The only fleet-state tools a capture fork may use. */
 export const CAPTURE_TOOL_NAMES = ['record_claim', 'search_claims'] as const;
-export const CAPTURE_TOOLS = CAPTURE_TOOL_NAMES.map((n) => FLEET_MCP_PREFIX + n).join(',');
+export const CAPTURE_TOOLS = CAPTURE_TOOL_NAMES.map(fleetTool).join(',');
 
 export function capturePrompt(o: {
   runToken: string; topTopics: string[]; searchQuery?: string | null; visibility?: CaptureVisibility;
@@ -35,7 +35,7 @@ export function capturePrompt(o: {
  *   - `--allowedTools`             record_claim + search_claims only
  *   - `--disallowedTools`          every OTHER fleet-state tool (the caller derives
  *                                  the list from the server's TOOLS), so a settings
- *                                  allow rule like `mcp__claude-fleet-state` can't
+ *                                  allow rule like `mcp__fleet-state` can't
  *                                  re-open them — deny beats allow
  *   - `--strict-mcp-config`        no MCP server except the fleet-state one the
  *                                  backend passes via `--mcp-config` (runCapture)
@@ -51,7 +51,7 @@ export function captureArgs(o: {
     '--tools', '',
     '--permission-mode', 'dontAsk',
     '--allowedTools', CAPTURE_TOOLS,
-    '--disallowedTools', denied.map((n) => FLEET_MCP_PREFIX + n).join(','),
+    '--disallowedTools', denied.map(fleetTool).join(','),
     '--strict-mcp-config',
     '--max-turns', '12', '--output-format', 'json'
   ];

@@ -37,7 +37,7 @@ import type { OwnerCostRow, SessionOwner } from '../preload/sessionOwner.js';
 import { sessionIdsFromClaimResults, sessionIdsFromQueryRows, sessionIdsFromTranscriptHits, type SearchHitEvent } from './claims/searchHits.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
-const SERVER_INFO = { name: 'claude-fleet-state', version: '1.0.0' };
+const SERVER_INFO = { name: 'fleet-state', version: '1.0.0' };
 export const SERVER_INSTRUCTIONS =
   'When you start a server for the user to view (dev server, docs preview, report), call expose_port with its port and a short label.';
 
