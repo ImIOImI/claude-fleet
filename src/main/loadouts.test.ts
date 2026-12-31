@@ -64,6 +64,12 @@ describe('ensureBuiltinLoadouts', () => {
     );
     expect(secSettings.permissions.allow).toContain('Read(**)');
 
+    // The manager pre-grants the fleet-state tools under both keys (#368 alias).
+    const mgrSettings = JSON.parse(
+      await readFile(join(loadoutDir('committee-manager'), 'settings.json'), 'utf8')
+    );
+    expect(mgrSettings.permissions.allow).toEqual(['mcp__fleet-state', 'mcp__claude-fleet-state']);
+
     // The manager ships the run-committee skill that teaches the loop.
     const mgr = await getLoadout('committee-manager');
     expect(mgr.tags).toContain('manager');

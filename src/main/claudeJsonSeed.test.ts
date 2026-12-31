@@ -47,12 +47,15 @@ describe('ensureWorkspaceClaudeJson', () => {
     // the bound /fleet/mcp dir. It survives the host server's inode-changing
     // restart while a paused container is alive (#18) and re-sends unanswered
     // requests after an app restart (the first-call hang).
-    expect(parsed.mcpServers['claude-fleet-state']).toEqual({
+    const bridge = {
       type: 'stdio',
       command: 'node',
       args: ['/fleet/mcp/bridge.cjs'],
       env: { CLAUDE_FLEET_MCP_UNIX: '/fleet/mcp/mcp.sock' }
-    });
+    };
+    // Registered under both keys during the #368 alias release.
+    expect(parsed.mcpServers['fleet-state']).toEqual(bridge);
+    expect(parsed.mcpServers['claude-fleet-state']).toEqual(bridge);
   });
 
   it('creates the parent state dir if missing', async () => {
@@ -85,12 +88,15 @@ describe('ensureWorkspaceClaudeJson', () => {
     expect(parsed.projects['/workspace'].hasTrustDialogAccepted).toBe(true);
     // ...but the stale socat command is upgraded to the reconnect+resend node
     // bridge so MCP survives pause + app restart on recreation.
-    expect(parsed.mcpServers['claude-fleet-state']).toEqual({
+    const bridge = {
       type: 'stdio',
       command: 'node',
       args: ['/fleet/mcp/bridge.cjs'],
       env: { CLAUDE_FLEET_MCP_UNIX: '/fleet/mcp/mcp.sock' }
-    });
+    };
+    // Registered under both keys during the #368 alias release.
+    expect(parsed.mcpServers['fleet-state']).toEqual(bridge);
+    expect(parsed.mcpServers['claude-fleet-state']).toEqual(bridge);
   });
 
   it('leaves an existing file byte-identical when the managed entry already matches', async () => {
@@ -101,6 +107,12 @@ describe('ensureWorkspaceClaudeJson', () => {
       numStartups: 3,
       projects: {},
       mcpServers: {
+        'fleet-state': {
+          type: 'stdio',
+          command: 'node',
+          args: ['/fleet/mcp/bridge.cjs'],
+          env: { CLAUDE_FLEET_MCP_UNIX: '/fleet/mcp/mcp.sock' }
+        },
         'claude-fleet-state': {
           type: 'stdio',
           command: 'node',

@@ -791,7 +791,7 @@ export function WorkspaceForm({
               )}
               {wslProbe.state === 'done' && !wslProbe.interopEnabled && (
                 <p className="form-hint">
-                  Windows interop is disabled in this distro — fleet tools (claude-fleet-state MCP)
+                  Windows interop is disabled in this distro — fleet tools (fleet-state MCP)
                   will be unavailable in its sessions.
                 </p>
               )}

@@ -8,14 +8,14 @@ describe('captureArgs', () => {
       '-p', 'P', '--resume', 'live', '--fork-session', '--session-id', 'fork', '--model', 'claude-opus-5-5',
       '--tools', '',
       '--permission-mode', 'dontAsk',
-      '--allowedTools', 'mcp__claude-fleet-state__record_claim,mcp__claude-fleet-state__search_claims',
+      '--allowedTools', 'mcp__fleet-state__record_claim,mcp__fleet-state__search_claims',
       '--disallowedTools',
-      'mcp__claude-fleet-state__list_sessions,mcp__claude-fleet-state__query,mcp__claude-fleet-state__retract_claim,' +
-        'mcp__claude-fleet-state__get_config,mcp__claude-fleet-state__set_capture_settings',
+      'mcp__fleet-state__list_sessions,mcp__fleet-state__query,mcp__fleet-state__retract_claim,' +
+        'mcp__fleet-state__get_config,mcp__fleet-state__set_capture_settings',
       '--strict-mcp-config',
       '--max-turns', '12', '--output-format', 'json'
     ]);
-    expect(CAPTURE_TOOLS).toBe('mcp__claude-fleet-state__record_claim,mcp__claude-fleet-state__search_claims');
+    expect(CAPTURE_TOOLS).toBe('mcp__fleet-state__record_claim,mcp__fleet-state__search_claims');
   });
   it('omits --model when unknown', () => {
     expect(captureArgs({ prompt: 'P', sessionId: 'l', forkSessionId: 'f', model: null, fleetToolNames: FLEET })).not.toContain('--model');

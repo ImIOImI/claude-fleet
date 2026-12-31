@@ -115,7 +115,7 @@ describe('fresh steps (Phase 4)', () => {
     expect(args[0]).toBe('-p');
     expect(args[1]).toMatch(/^check 1h/);
     expect(args[2]).toBe('--allowedTools');
-    expect(args[3].split(',')).toEqual(expect.arrayContaining(['mcp__claude-fleet-state__post_todo', 'mcp__claude-fleet-state__notify', 'Read']));
+    expect(args[3].split(',')).toEqual(expect.arrayContaining(['mcp__fleet-state__post_todo', 'mcp__fleet-state__notify', 'Read']));
     expect(s.closed).toEqual([sid]);
     expect((await s.store.getRun(run.id))!.steps[0]).toMatchObject({ status: 'succeeded', brokerSessionId: sid, detail: { via: 'fresh' } });
   });

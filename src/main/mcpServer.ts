@@ -45,7 +45,7 @@ const isWindows = process.platform === 'win32';
  *  visibility) and `error.log` (durable trace — #159). Without the durable sink
  *  a swallowed bind failure — chiefly EADDRINUSE from a stale/duplicate
  *  claude-fleet still holding 127.0.0.1:7071 — left no record of why a
- *  container's claude-fleet-state MCP shows "Failed to connect". */
+ *  container's fleet-state MCP shows "Failed to connect". */
 function reportListenerError(where: ListenerScope, err: unknown): void {
   const report = describeListenerError(where, err);
   console.warn(`[mcp] ${report.message}`);

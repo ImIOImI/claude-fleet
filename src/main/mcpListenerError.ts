@@ -5,7 +5,7 @@
 // its `error` event to `console.warn` only. `errorLog.ts` captures uncaught
 // exceptions/rejections — not this — so a swallowed bind failure left NO durable
 // trace: a double-clicked app discards the one line that would explain why a
-// container's `claude-fleet-state` MCP shows "✘ Failed to connect".
+// container's `fleet-state` MCP shows "✘ Failed to connect".
 //
 // This module turns a raw listener error into a `logError`-shaped payload so the
 // failure lands in error.log with enough context to diagnose. It is deliberately
@@ -59,10 +59,10 @@ export function describeListenerError(where: ListenerScope, err: unknown): Liste
     message =
       where.scope === 'tcp'
         ? `MCP host listener could not bind 127.0.0.1:${where.port} (EADDRINUSE): the port is already in use, ` +
-          `most likely by another Fleet instance still running. In-container MCP (claude-fleet-state) ` +
+          `most likely by another Fleet instance still running. In-container MCP (fleet-state) ` +
           `will show "Failed to connect" until the stale instance is closed. Original: ${raw}`
         : `MCP host listener could not bind the socket for workspace ${where.workspaceId} (EADDRINUSE): ` +
-          `a stale socket or duplicate listener is holding it. That workspace's claude-fleet-state MCP ` +
+          `a stale socket or duplicate listener is holding it. That workspace's fleet-state MCP ` +
           `will show "Failed to connect" until it is freed. Original: ${raw}`;
   } else {
     message =

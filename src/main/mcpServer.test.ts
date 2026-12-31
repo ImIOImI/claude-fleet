@@ -992,8 +992,8 @@ describe('knowledge claims tools (#483)', () => {
     const args = captureArgs({ prompt: 'P', sessionId: 's', forkSessionId: 'f', model: null, fleetToolNames: names });
     const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
     expect(denied).toHaveLength(names.length - CAPTURE_TOOL_NAMES.length);
-    expect(denied).toContain('mcp__claude-fleet-state__get_config');
-    expect(denied).toContain('mcp__claude-fleet-state__set_capture_settings');
+    expect(denied).toContain('mcp__fleet-state__get_config');
+    expect(denied).toContain('mcp__fleet-state__set_capture_settings');
     expect(denied.some((d) => /record_claim|search_claims/.test(d))).toBe(false);
   });
   it('passes the host caller id, never a wire-supplied one', async () => {

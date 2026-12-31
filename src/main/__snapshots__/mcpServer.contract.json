@@ -5,7 +5,7 @@
       "tools": {}
     },
     "serverInfo": {
-      "name": "claude-fleet-state",
+      "name": "fleet-state",
       "version": "1.0.0"
     },
     "instructions": "Fleet knowledge: when you settle a decision, find a root cause, learn a non-obvious fact or gotcha, or rule something out (and why), call record_claim with one short self-contained sentence or two, 1-3 topic slugs, and refs (issue/PR/file). Before re-investigating something, call search_claims — another session may already know. Never put secrets in claims; use visibility \"private\" for workspace-specific details.\n\nWhen you start a server for the user to view (dev server, docs preview, report), call expose_port with its port and a short label."

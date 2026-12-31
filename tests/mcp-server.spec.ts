@@ -99,7 +99,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
 
     // initialize
     const init = await client.call('initialize', { protocolVersion: '2024-11-05' });
-    expect((init.result as { serverInfo?: { name?: string } }).serverInfo?.name).toBe('claude-fleet-state');
+    expect((init.result as { serverInfo?: { name?: string } }).serverInfo?.name).toBe('fleet-state');
     expect(typeof (init.result as { instructions?: unknown }).instructions).toBe('string');
 
     // tools/list exposes the typed tools, the session_summary aggregator, and
@@ -231,7 +231,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     const client2 = await connectMcp(id2, userDataDir);
     try {
       const init2 = await client2.call('initialize', { protocolVersion: '2024-11-05' });
-      expect((init2.result as { serverInfo?: { name?: string } }).serverInfo?.name).toBe('claude-fleet-state');
+      expect((init2.result as { serverInfo?: { name?: string } }).serverInfo?.name).toBe('fleet-state');
 
       // committee_collect (#120) cross-workspace: id2 holds a `read` grant over
       // `id`, which opted in — so collecting from id2's socket returns id's

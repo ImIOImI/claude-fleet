@@ -23,6 +23,7 @@
 !src/main/identity/**
 !src/main/broker.ts
 !src/main/claudeArgs.ts
+!src/main/mcpNames.ts
 !src/main/vaultScopes.ts
 !src/preload/identityTypes.ts
 !src/main/store/kysely.ts

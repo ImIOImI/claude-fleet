@@ -26,8 +26,8 @@ describe('authoring prompts', () => {
   });
   it('the inline format reference is itself close to a valid definition, and the drafter gets only authoring tools', () => {
     expect(parseDefinitionText(FORMAT_REFERENCE.split('\n').slice(1).join('\n')).ok).toBe(true);
-    expect(DRAFT_TOOLS.every((t) => t.startsWith('mcp__claude-fleet-state__'))).toBe(true);
-    expect(DRAFT_TOOLS).toContain('mcp__claude-fleet-state__propose_automation');
+    expect(DRAFT_TOOLS.every((t) => t.startsWith('mcp__fleet-state__'))).toBe(true);
+    expect(DRAFT_TOOLS).toContain('mcp__fleet-state__propose_automation');
     expect(DRAFT_TOOLS.some((t) => /post_todo|run_automation/.test(t))).toBe(false);
   });
 });
@@ -40,8 +40,8 @@ describe('skills discovery in drafting', () => {
     }
   });
   it('allows the read-only skill tools while drafting', () => {
-    expect(DRAFT_TOOLS).toContain('mcp__claude-fleet-state__list_workspace_skills');
-    expect(DRAFT_TOOLS).toContain('mcp__claude-fleet-state__get_workspace_skill');
+    expect(DRAFT_TOOLS).toContain('mcp__fleet-state__list_workspace_skills');
+    expect(DRAFT_TOOLS).toContain('mcp__fleet-state__get_workspace_skill');
   });
 });
 

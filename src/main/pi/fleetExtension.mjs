@@ -4,7 +4,7 @@
 //
 // It gives a Pi session what fleet otherwise gets from claude-code:
 //  - the workspace's model endpoint (from the same ANTHROPIC_* env contract)
-//  - the claude-fleet-state MCP server
+//  - the fleet-state MCP server
 //  - a claude-dialect transcript in the directory fleet's watcher reads
 //  - a busy/idle glyph in the terminal title (see activityDetector.ts)
 //

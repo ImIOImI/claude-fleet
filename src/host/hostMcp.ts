@@ -1,4 +1,5 @@
 // The fleet-state MCP tools for this workspace's sessions, on the holder (SPEC §7 *Host MCP*).
+import { managedMcpServers } from '../main/mcpNames.js';
 import { createServer, type Server, type Socket } from 'node:net';
 import { getSession, recordUsageEvent } from '../main/db.js';
 import {
@@ -141,7 +142,8 @@ export const HOST_MCP_BRIDGE = '/usr/local/lib/fleet-host/mcp-bridge.cjs';
 /** Where a session's bridge dials: the private socket (single) or the host pod's MCP port. */
 export type McpDial = { unix: string } | { tcp: string };
 
-/** Appended to every claude fleet-host creates; the name is the prefix INBOX_TOOLS uses.
+/** Appended to every claude fleet-host creates; `fleet-state` is the prefix INBOX_TOOLS uses
+ *  (plus the `claude-fleet-state` alias for the #368 overlap release).
  *  `--mcp-config` is variadic: the `=` form keeps a later positional from being read as a config. */
 export function hostMcpArgs(dial: McpDial, bridge: string = HOST_MCP_BRIDGE): string[] {
   // No CLAUDE_FLEET_MCP_TOKEN_FILE: on TCP the mesh establishes the caller (D73).
@@ -149,5 +151,5 @@ export function hostMcpArgs(dial: McpDial, bridge: string = HOST_MCP_BRIDGE): st
     ? { CLAUDE_FLEET_MCP_TCP: dial.tcp, CLAUDE_FLEET_MCP_UNIX: '' }
     : { CLAUDE_FLEET_MCP_UNIX: dial.unix, CLAUDE_FLEET_MCP_TCP: '' };
   const entry = { type: 'stdio', command: 'node', args: [bridge], env };
-  return [`--mcp-config=${JSON.stringify({ mcpServers: { 'claude-fleet-state': entry } })}`];
+  return [`--mcp-config=${JSON.stringify({ mcpServers: managedMcpServers(entry) })}`];
 }

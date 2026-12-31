@@ -4,6 +4,7 @@
 // built-in starters. v1 installs are CONTAINER-ONLY — a local workspace runs in
 // the user's real repo, so we won't write loadout files there.
 
+import { MCP_ALLOW_RULES } from './mcpNames.js';
 import { readdir, mkdir, writeFile, stat, lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadoutsRoot, loadoutDir } from './paths.js';
@@ -501,7 +502,7 @@ Committee rail).
   \`[committee]\` toast, so keep them legible.
 - Never exceed what you've been granted; the host enforces every call.`,
     'settings.json': JSON.stringify(
-      { permissions: { allow: ['mcp__claude-fleet-state'] } },
+      { permissions: { allow: MCP_ALLOW_RULES } },
       null,
       2
     )

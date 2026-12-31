@@ -799,7 +799,7 @@ export function App() {
         toast: makeToast(++toastIdRef.current, {
           kind: 'error',
           eyebrow: 'MCP unreachable',
-          message: "claude-fleet-state can't reach the host (:7071).",
+          message: "fleet-state can't reach the host (:7071).",
           placement: 'global',
           sticky: true,
           dismissible: true,

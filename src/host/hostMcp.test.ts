@@ -84,7 +84,7 @@ describe('startHostMcp', () => {
       { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_sessions', arguments: { workspace_id: 'OTHER' } } }
     ]);
     const byId = new Map([init, list, perf, post, sessions].map((m) => [m.id, m]));
-    expect(byId.get(1)!.result.serverInfo.name).toBe('claude-fleet-state');
+    expect(byId.get(1)!.result.serverInfo.name).toBe('fleet-state');
     expect(byId.get(1)!.result).not.toHaveProperty('instructions');
     expect(new Set(byId.get(2)!.result.tools.map((t: { name: string }) => t.name))).toEqual(HOST_MCP_TOOLS);
     expect(byId.get(3)!.error.message).toBe('Unknown tool: perf_status');
@@ -251,12 +251,12 @@ describe('search_transcripts on the host', () => {
 });
 
 describe('hostMcpArgs', () => {
-  it('names claude-fleet-state and points the bridge at the socket', () => {
+  it('names fleet-state (plus the claude-fleet-state alias) and points the bridge at the socket', () => {
     const args = hostMcpArgs({ unix: '/run/fleet/mcp.sock' });
     expect(args).toHaveLength(1);
     expect(args[0].startsWith('--mcp-config=')).toBe(true);
     expect(JSON.parse(args[0].slice('--mcp-config='.length))).toEqual({
-      mcpServers: { 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '' } } }
+      mcpServers: { 'fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '' } }, 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '' } } }
     });
   });
 });
@@ -358,7 +358,7 @@ describe('hostMcpArgs on TCP', () => {
   it('points the bridge at the address with no token file', () => {
     const [arg] = hostMcpArgs({ tcp: 'fleet-agent-host.platform-ops.svc:8082' });
     expect(JSON.parse(arg.slice('--mcp-config='.length))).toEqual({
-      mcpServers: { 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '' } } }
+      mcpServers: { 'fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '' } }, 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '' } } }
     });
   });
 });

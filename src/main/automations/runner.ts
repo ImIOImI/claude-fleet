@@ -1,6 +1,7 @@
 // Step executor (#407 Phases 3, 4, 7). Pure: every workspace effect, the clock
 // and sleeping are injected. Prompt steps (live / fresh) and script steps
 // (automations workspace container by default, another container, or host).
+import { fleetTool } from '../mcpNames.js';
 import type { ParamValue, RunRow, RunStatus, ScriptShell, ScriptStepDef } from '../../preload/inboxTypes.js';
 import { EXIT_NOTHING_TO_DO, parseScriptOutput, scriptEnv, tail } from './scriptProtocol.js';
 import type { AutomationRecord, AutomationStore } from './automationStore.js';
@@ -39,9 +40,9 @@ export interface RunnerDeps {
 }
 
 /** Tools an unattended fresh session may always use: posting back to the inbox. */
-export const INBOX_TOOLS = ['post_todo', 'update_todo', 'list_todos', 'notify', 'list_automations'].map((t) => `mcp__claude-fleet-state__${t}`);
+export const INBOX_TOOLS = ['post_todo', 'update_todo', 'list_todos', 'notify', 'list_automations'].map(fleetTool);
 /** Added for automations that may set their own next run (#437). */
-export const SCHEDULE_NEXT_TOOL = 'mcp__claude-fleet-state__schedule_next';
+export const SCHEDULE_NEXT_TOOL = fleetTool('schedule_next');
 const FRESH_POLL_MS = 2000;
 /** Run errors read `<step>: ` + this; match with endsWith, never equality. */
 export const HOST_RESTART_ERROR = 'interrupted by host restart';

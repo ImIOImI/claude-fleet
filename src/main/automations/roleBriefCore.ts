@@ -106,7 +106,7 @@ export function renderRoleBrief(ctx: RoleBriefContext): string {
     '',
     'Use `list_workspace_skills` to see what each workspace can already do, and have prompt steps invoke those skills. If an automation needs a skill that isn\'t installed in the workspace that will run it, tell the user which loadout to install there from the app\'s Library. Don\'t recreate the skill by hand.',
     '',
-    '### Your tools (`claude-fleet-state` MCP server)',
+    '### Your tools (`fleet-state` MCP server)',
     'Automations:',
     ...primary.map(toolLine),
     '',
