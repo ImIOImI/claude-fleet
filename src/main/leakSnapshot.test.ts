@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { startLeakSnapshots, type HeapSnapshotResult } from './leakSnapshot';
+import { startLeakSnapshots, startSpikeSnapshot, type HeapSnapshotResult } from './leakSnapshot';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -113,4 +113,67 @@ describe('startLeakSnapshots', () => {
     expect(statSync(results[0].file).size).toBeGreaterThan(1000);
     expect(results[0].durMs).toBeGreaterThanOrEqual(0);
   }, 20_000);
+});
+
+describe('startSpikeSnapshot', () => {
+  let dir: string;
+  let stop: (() => void) | null = null;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'spikesnap-')); });
+  afterEach(() => {
+    stop?.();
+    stop = null;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function run(ext: () => number, spikeMb = 500) {
+    const results: HeapSnapshotResult[] = [];
+    stop = startSpikeSnapshot({
+      outDir: dir, checkIntervalMs: 10, windowSamples: 6, spikeMb,
+      readExternalMb: ext, readResources: () => ({ Timeout: 2 }),
+      write: (file) => writeFileSync(file, '{}'),
+      onResult: (r) => results.push(r), onError: (e) => { throw e; }
+    });
+    return results;
+  }
+
+  it('takes one snapshot when external jumps spikeMb above the recent floor, then stops', async () => {
+    let ext = 80;
+    const results = run(() => ext);
+    await sleep(60);
+    ext = 400; // +320: not a spike
+    await sleep(40);
+    expect(results).toHaveLength(0);
+    ext = 1050; // +970 over the 80 MB floor
+    await sleep(40);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ label: 'spike', externalMb: 1050, baselineExternalMb: 80, resources: { Timeout: 2 } });
+    expect(results[0].file).toMatch(/heap-.*-spike\.heapsnapshot$/);
+    ext = 80;
+    await sleep(30);
+    ext = 2000; // a second spike in the same arm: no second snapshot
+    await sleep(40);
+    expect(results).toHaveLength(1);
+  });
+
+  it('a slow climb is not a spike: the floor tracks the last windowSamples readings', async () => {
+    let ext = 80;
+    const results = run(() => ext, 100);
+    await sleep(30);
+    for (let i = 0; i < 15; i++) {
+      ext += 10; // ~10 MB per sample; a 6-sample window spans ≤ 60 MB < 100
+      await sleep(12);
+    }
+    expect(results).toHaveLength(0);
+  });
+
+  it('stop() halts checking', async () => {
+    let ext = 80;
+    const results = run(() => ext);
+    await sleep(30);
+    stop!();
+    stop = null;
+    ext = 2000;
+    await sleep(40);
+    expect(results).toHaveLength(0);
+  });
 });

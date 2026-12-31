@@ -11,7 +11,7 @@ import { openDb, openDbPostgres, closeDb, deleteEmbeddingsForOtherModels, sessio
 import { initPerf, shutdownPerf, perfSpan, perfSpanAsync, perfRecordSpan, perfNoteSqlSync, getEffectivePerf, recordBootProfile, recordStallProfile, recordHeapSnapshot } from './perf.js';
 import { setSentinelLifecycleListener } from './perfSentinel.js';
 import { startStallProfiler } from './stallProfile.js';
-import { startLeakSnapshots } from './leakSnapshot.js';
+import { startLeakSnapshots, startSpikeSnapshot } from './leakSnapshot.js';
 import { setSqliteQueryObserver } from './store/kysely.js';
 import { installWalCheckpointer } from './state/walCheckpointer.js';
 import { installSqliteSearchWorker } from './searchScan.js';
@@ -310,7 +310,8 @@ if (gotSingleInstanceLock) app.whenReady().then(async () => {
       const warn = (type: string) => (e: unknown) => logError({ source: 'main', level: 'warn', type, message: String(e) });
       const stopProfiler = startStallProfiler({ outDir, onResult: recordStallProfile, onError: warn('stall-profile') });
       const stopSnapshots = startLeakSnapshots({ outDir, onResult: recordHeapSnapshot, onError: warn('leak-snapshot') });
-      stopDeepDiagnostics = () => { stopProfiler(); stopSnapshots(); };
+      const stopSpike = startSpikeSnapshot({ outDir, onResult: recordHeapSnapshot, onError: warn('spike-snapshot') });
+      stopDeepDiagnostics = () => { stopProfiler(); stopSnapshots(); stopSpike(); };
     },
     onDisarm: () => {
       stopDeepDiagnostics?.();
