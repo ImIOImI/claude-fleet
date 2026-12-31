@@ -47,11 +47,11 @@ export interface CredentialLifetimeDeps {
   onChanged?: (workspaceId: string) => void;
 }
 
-const NOT_CONTAINER = 'claude-fleet: short credential lifetimes are only available in container workspaces.';
+const NOT_CONTAINER = 'fleet: short credential lifetimes are only available in container workspaces.';
 
 function provider(v: unknown): CredentialProvider {
   if (typeof v === 'string' && (PROVIDERS as string[]).includes(v)) return v as CredentialProvider;
-  throw new Error(`claude-fleet: provider must be one of ${PROVIDERS.join(', ')}.`);
+  throw new Error(`fleet: provider must be one of ${PROVIDERS.join(', ')}.`);
 }
 
 function noteFor(p: CredentialProvider, seconds: number): string {
@@ -90,12 +90,12 @@ export function createCredentialLifetimes(deps: CredentialLifetimeDeps) {
       if ((await deps.kind(workspaceId)) !== 'container') throw new Error(NOT_CONTAINER);
       const caps: CredentialProviderCaps = CREDENTIAL_PROVIDERS[p];
       if (typeof args.seconds !== 'number' || !Number.isInteger(args.seconds) || args.seconds < 1) {
-        throw new Error('claude-fleet: seconds must be a whole number of seconds.');
+        throw new Error('fleet: seconds must be a whole number of seconds.');
       }
-      if (args.seconds > caps.maxSeconds) throw new Error(`claude-fleet: ${p} credentials last at most ${caps.maxSeconds} s; this tool only shortens them.`);
+      if (args.seconds > caps.maxSeconds) throw new Error(`fleet: ${p} credentials last at most ${caps.maxSeconds} s; this tool only shortens them.`);
       const minutes = args.for_minutes === undefined ? DEFAULT_OVERRIDE_MINUTES : args.for_minutes;
       if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_OVERRIDE_MINUTES) {
-        throw new Error(`claude-fleet: for_minutes must be 1–${MAX_OVERRIDE_MINUTES}.`);
+        throw new Error(`fleet: for_minutes must be 1–${MAX_OVERRIDE_MINUTES}.`);
       }
       const o = { seconds: Math.max(args.seconds, caps.minSeconds), until: now() + minutes * 60_000 };
       overrides.set(key(workspaceId, p), o);

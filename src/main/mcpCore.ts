@@ -266,7 +266,7 @@ export type AwsCredentialsHandler = (callerId: string, params: Record<string, un
 let awsCredentialsHandler: AwsCredentialsHandler | null = null;
 /** Same strings as aws/credHelperScript.ts and aws/credBroker.ts (pinned in mcpServer.test.ts); kept literal so fleet-host's graph stays free of src/main/aws. */
 export const AWS_CREDENTIALS_METHOD = 'fleet/awsCredentials';
-const AWS_NOT_AVAILABLE = 'claude-fleet: AWS roles are only available in container workspaces.';
+const AWS_NOT_AVAILABLE = 'fleet: AWS roles are only available in container workspaces.';
 export function setAwsCredentialsHandler(fn: AwsCredentialsHandler | null): void {
   awsCredentialsHandler = fn;
 }
@@ -294,7 +294,7 @@ let githubTokenHandlers: GithubTokenHandlers | null = null;
 export const GITHUB_TOKEN_METHOD = 'fleet/githubToken';
 export const GITHUB_REVOKE_METHOD = 'fleet/githubRevoke';
 export const GITHUB_ASK_METHOD = 'fleet/githubAsk';
-const GITHUB_NOT_AVAILABLE = 'claude-fleet: GitHub access is only available in container workspaces.';
+const GITHUB_NOT_AVAILABLE = 'fleet: GitHub access is only available in container workspaces.';
 export function setGithubTokenHandlers(h: GithubTokenHandlers | null): void {
   githubTokenHandlers = h;
 }
@@ -305,7 +305,7 @@ export interface CredentialLifetimeHandlers {
   clear: (callerId: string, provider?: unknown) => Promise<unknown>;
 }
 let credentialLifetimeHandlers: CredentialLifetimeHandlers | null = null;
-const CREDENTIAL_LIFETIME_NOT_AVAILABLE = 'claude-fleet: short credential lifetimes are only available in container workspaces.';
+const CREDENTIAL_LIFETIME_NOT_AVAILABLE = 'fleet: short credential lifetimes are only available in container workspaces.';
 export function setCredentialLifetimeHandlers(h: CredentialLifetimeHandlers | null): void {
   credentialLifetimeHandlers = h;
 }
@@ -316,7 +316,7 @@ export type NetworkAccessHandler = (
   params: { destination: unknown; for: unknown; reason: unknown }
 ) => Promise<{ granted: true; expiresAt: string | null } | { granted: false; message: string }>;
 let networkAccessHandler: NetworkAccessHandler | null = null;
-const NETWORK_NOT_AVAILABLE = 'claude-fleet: network access requests are only available in container workspaces.';
+const NETWORK_NOT_AVAILABLE = 'fleet: network access requests are only available in container workspaces.';
 export function setNetworkAccessHandler(h: NetworkAccessHandler | null): void {
   networkAccessHandler = h;
 }
@@ -1031,11 +1031,11 @@ export const TOOLS: Tool[] = [
   {
     name: 'plan_usage',
     description:
-      'App-wide claude-fleet token spend for the current 5-hour usage window: ' +
+      'App-wide Fleet token spend for the current 5-hour usage window: ' +
       'USD + token totals, byModel/byBackend splits, the latest account limit anchor, ' +
       'and a provisional plan-usage %. Aggregates ONLY — no per-workspace or transcript ' +
       'detail (use get_cost for your own session). No grant required. usedPct measures ' +
-      "claude-fleet's own consumption, not the whole Anthropic account.",
+      "Fleet's own consumption, not the whole Anthropic account.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -1380,7 +1380,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'post_todo',
     description:
-      'Post a todo to the user\'s inbox (claude-fleet). Use for things the user should act on. ' +
+      'Post a todo to the user\'s inbox (Fleet). Use for things the user should act on. ' +
       'Args: title (required, ≤200), body (markdown), priority (low|normal|high|urgent, default normal), ' +
       'key (dedupe key: posting the same key again updates that todo — bumps its seen count — and reopens it if it was closed), ' +
       'tags (array), session_link, notify (true to also send the user a notification; urgent todos always do), ' +
@@ -1404,7 +1404,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'list_automations',
     description:
-      'List claude-fleet automations this workspace can see: ones it may run (canRun, with their params) and ones whose ' +
+      'List Fleet automations this workspace can see: ones it may run (canRun, with their params) and ones whose ' +
       'steps prompt it. No args.',
     inputSchema: { type: 'object', properties: {} },
     run: (_db, _a, ctx) => {
@@ -1496,7 +1496,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'propose_automation',
     description:
-      'Propose a NEW claude-fleet automation for the user to approve (nothing runs until they do). Args: definition ' +
+      'Propose a NEW Fleet automation for the user to approve (nothing runs until they do). Args: definition ' +
       '(required: the automation YAML — name, triggers [schedule|manual|event], params, steps [prompt: {workspace, mode: live|fresh, ' +
       'message, …}]), rationale (why it helps, shown to the user). Returns {id, status, items[{name, decision, reasons}]}.',
     inputSchema: { type: 'object', properties: { definition: { type: 'string' }, rationale: { type: 'string' } }, required: ['definition'] },
@@ -1693,7 +1693,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'get_config',
     description:
-      'Effective fleet tunables for this workspace (summarizer model/debounce/window/chapter-cap and backfill sweep budget; for endpoint workspaces the summarizer model defaults to the endpoint\'s model, workspace env overrides win), plus app.version and app.sha — the claude-fleet version and git build sha of the LIVE host ' +
+      'Effective fleet tunables for this workspace (summarizer model/debounce/window/chapter-cap and backfill sweep budget; for endpoint workspaces the summarizer model defaults to the endpoint\'s model, workspace env overrides win), plus app.version and app.sha — the Fleet version and git build sha of the LIVE host ' +
       'process (current across app restarts; the sha identifies the exact build when two builds share a semver, null when unknown) — and runnerImage.name, the image reference the ' +
       'workspace was created with (null for local workspaces; the tag, not the build — a newer ' +
       'build of the same tag is not reflected until recreate). Tunables reflect what the host set ' +

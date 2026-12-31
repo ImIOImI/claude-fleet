@@ -140,10 +140,11 @@ export function parseResponseHead(buf: Buffer): ResponseHead | null {
   return { status: Number(m[1]), headers, length: end };
 }
 
-/** The gateway's refusal text (`claude-fleet: …`), or null for any other body. */
+/** The gateway's refusal text (`fleet: …`), or null for any other body.
+ *  Gateway images built before the rename still say `claude-fleet: …`. */
 export function gatewayRefusal(body: Buffer): string | null {
   const text = body.toString('utf8').trim();
-  return text.startsWith('claude-fleet:') ? text : null;
+  return text.startsWith('fleet:') || text.startsWith('claude-fleet:') ? text : null;
 }
 
 const REASONS: Record<number, string> = {

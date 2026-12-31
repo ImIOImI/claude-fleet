@@ -241,7 +241,7 @@ describe.skipIf(!RUN)('Docker proxy on a real daemon', () => {
     const refused = async (body: Record<string, unknown>) => {
       const r = await call('POST', '/v1.43/containers/create', { Image: IMAGE, ...body });
       expect(r.status, JSON.stringify(body)).toBe(400);
-      expect(r.json.message).toMatch(/^claude-fleet: /);
+      expect(r.json.message).toMatch(/^fleet: /);
     };
     await refused({ HostConfig: { Privileged: true } });
     await refused({ HostConfig: { Binds: ['/:/host'] } });

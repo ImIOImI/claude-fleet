@@ -89,14 +89,14 @@ describe.skipIf(isWin)('unix transport (mcp.sock beside the helper)', () => {
   it('prints the error line to stderr and exits 1', async () => {
     setup();
     const f = fake((lines, sock) =>
-      sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32001, message: 'claude-fleet: role "x" isn\'t assigned' } }) + '\n')
+      sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32001, message: 'fleet: role "x" isn\'t assigned' } }) + '\n')
     );
     servers.push(f.server);
     await listen(f.server, join(dir, 'mcp.sock'));
     const r = await run(dir, ['x']);
     expect(r.code).toBe(1);
     expect(r.out).toBe('');
-    expect(r.err).toBe('claude-fleet: role "x" isn\'t assigned\n');
+    expect(r.err).toBe('fleet: role "x" isn\'t assigned\n');
   });
 
   it('retries the connect until the listener appears', async () => {

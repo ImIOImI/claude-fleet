@@ -146,7 +146,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     const aws = await client.call('fleet/awsCredentials', { profile: 'nope' });
     expect(aws.result).toBeUndefined();
     expect((aws.error as { message?: string }).message).toBe(
-      'claude-fleet: role "nope" isn\'t assigned to this workspace. Add it under Edit workspace → AWS roles.'
+      'fleet: role "nope" isn\'t assigned to this workspace. Add it under Edit workspace → AWS roles.'
     );
     await expect
       .poll(() => { try { return readFileSync(path.join(userDataDir, 'mcp', id, 'aws-config'), 'utf8'); } catch { return ''; } })
@@ -162,7 +162,7 @@ test('MCP server: initialize, tools, typed reads, committee control', async () =
     const ghTok = await client.call('fleet/githubToken', { repo: 'acme/api' });
     expect(ghTok.result).toBeUndefined();
     expect((ghTok.error as { message?: string }).message).toBe(
-      "claude-fleet: GitHub sign-in isn't set up. Enter the GitHub App's client ID in Settings → Account."
+      "fleet: GitHub sign-in isn't set up. Enter the GitHub App's client ID in Settings → Account."
     );
     expect((await client.call('fleet/githubRevoke', { token: 'ghs_unknown' })).result).toEqual({ revoked: false });
     await expect

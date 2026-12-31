@@ -74,12 +74,12 @@ export class AwsCredError extends Error {
   }
 }
 
-export const MSG_SIGN_IN = 'claude-fleet: AWS sign-in needed. Sign in from Settings → Account → AWS, then retry.';
-export const MSG_NOT_CONTAINER = 'claude-fleet: AWS roles are only available in container workspaces.';
+export const MSG_SIGN_IN = 'fleet: AWS sign-in needed. Sign in from Settings → Account → AWS, then retry.';
+export const MSG_NOT_CONTAINER = 'fleet: AWS roles are only available in container workspaces.';
 export const msgNotAssigned = (p: string): string =>
-  `claude-fleet: role "${p}" isn't assigned to this workspace. Add it under Edit workspace → AWS roles.`;
+  `fleet: role "${p}" isn't assigned to this workspace. Add it under Edit workspace → AWS roles.`;
 export const msgDenied = (p: string, code: string, permissionSet: string): string =>
-  `claude-fleet: AWS refused role "${p}": ${code}. Check that the role trusts the ${permissionSet || 'base'} permission set.`;
+  `fleet: AWS refused role "${p}": ${code}. Check that the role trusts the ${permissionSet || 'base'} permission set.`;
 
 /** Reuse cached credentials until this close to expiry. */
 export const CACHE_MARGIN_MS = 5 * 60_000;
@@ -193,9 +193,9 @@ export class AwsCredBroker {
       this.log({ workspaceId: callerId, profile, outcome: 'error', code });
       // AwsSsoError (base session) messages are built from the error name only, so they're safe to show.
       if ((err as { name?: unknown })?.name === 'AwsSsoError' && err instanceof Error) {
-        throw new AwsCredError(`claude-fleet: AWS sign-in error: ${err.message}`);
+        throw new AwsCredError(`fleet: AWS sign-in error: ${err.message}`);
       }
-      throw new AwsCredError(`claude-fleet: AWS error for role "${profile}": ${code}.`);
+      throw new AwsCredError(`fleet: AWS error for role "${profile}": ${code}.`);
     }
   }
 

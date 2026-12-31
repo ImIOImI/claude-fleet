@@ -1217,9 +1217,9 @@ describe('fleet/awsCredentials', () => {
   });
 
   it('returns a refusal as a JSON-RPC error carrying the helper line', async () => {
-    setAwsCredentialsHandler(async () => { throw new Error('claude-fleet: AWS roles are only available in container workspaces.'); });
+    setAwsCredentialsHandler(async () => { throw new Error('fleet: AWS roles are only available in container workspaces.'); });
     const r = await call(WS_A);
-    expect(r.error).toEqual({ code: -32001, message: 'claude-fleet: AWS roles are only available in container workspaces.' });
+    expect(r.error).toEqual({ code: -32001, message: 'fleet: AWS roles are only available in container workspaces.' });
   });
 
   it('refuses non-container callers through the real broker', async () => {
@@ -1393,8 +1393,8 @@ describe('request_github_access', () => {
     const ask = vi.fn(async () => ({ granted: true, expiresAt: null }));
     setGithubTokenHandlers({ token: vi.fn(), revoke: vi.fn(), undelivered: vi.fn(async () => undefined), ask });
     await expect(tool().run(null, { repo: 'acme/web' }, ctx(WS_A))).resolves.toEqual({ granted: true });
-    ask.mockResolvedValueOnce({ granted: false, message: 'claude-fleet: you denied access to acme/web.' } as never);
-    await expect(tool().run(null, { repo: 'acme/web' }, ctx(WS_A))).resolves.toEqual({ granted: false, message: 'claude-fleet: you denied access to acme/web.' });
+    ask.mockResolvedValueOnce({ granted: false, message: 'fleet: you denied access to acme/web.' } as never);
+    await expect(tool().run(null, { repo: 'acme/web' }, ctx(WS_A))).resolves.toEqual({ granted: false, message: 'fleet: you denied access to acme/web.' });
   });
 
   it('is refused without the desktop handler', async () => {
@@ -1427,8 +1427,8 @@ describe('request_network_access', () => {
     const ask = vi.fn(async (): Promise<{ granted: true; expiresAt: string | null } | { granted: false; message: string }> => ({ granted: true, expiresAt: null }));
     setNetworkAccessHandler(ask);
     await expect(tool().run(null, { destination: 'pypi.org:443' }, ctx(WS_A))).resolves.toEqual({ granted: true });
-    ask.mockResolvedValueOnce({ granted: false, message: 'claude-fleet: you denied access to pypi.org:443.' });
-    await expect(tool().run(null, { destination: 'pypi.org:443' }, ctx(WS_A))).resolves.toEqual({ granted: false, message: 'claude-fleet: you denied access to pypi.org:443.' });
+    ask.mockResolvedValueOnce({ granted: false, message: 'fleet: you denied access to pypi.org:443.' });
+    await expect(tool().run(null, { destination: 'pypi.org:443' }, ctx(WS_A))).resolves.toEqual({ granted: false, message: 'fleet: you denied access to pypi.org:443.' });
   });
 
   it('is refused without the desktop handler', async () => {

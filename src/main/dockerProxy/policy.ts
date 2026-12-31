@@ -8,7 +8,7 @@ import { gatewayProxyEnv } from '../gateway/containerEnv.js';
 
 export const MAX_OWNED_CONTAINERS = 32;
 export const PORTS_WARNING =
-  'claude-fleet does not publish ports; reach this container by name from the workspace (e.g. http://app:3000)';
+  'Fleet does not publish ports; reach this container by name from the workspace (e.g. http://app:3000)';
 const RUNNER_REPO_PREFIX = 'ghcr.io/imioimi/claude-fleet/';
 const RESERVED_LABEL_PREFIXES = ['com.claude-fleet.', 'claude-fleet.'];
 
@@ -30,7 +30,7 @@ export type Refusal = { ok: false; status: number; message: string };
 export type Decision<T> = ({ ok: true } & T) | Refusal;
 
 export function refuse(status: number, what: string): Refusal {
-  return { ok: false, status, message: `claude-fleet: ${what}` };
+  return { ok: false, status, message: `fleet: ${what}` };
 }
 
 const deniedField = (field: string, why = 'is not allowed from a workspace') => refuse(400, `${field} ${why}`);
@@ -194,7 +194,7 @@ function aliasRefusal(aliases: unknown, where: string): Refusal | null {
   if (isEmpty(aliases)) return null;
   if (!Array.isArray(aliases)) return deniedField(`${where} Aliases`);
   const bad = aliases.find((a) => typeof a !== 'string' || isReservedAlias(a));
-  return bad === undefined ? null : refuse(400, `network alias ${String(bad)} is reserved for claude-fleet`);
+  return bad === undefined ? null : refuse(400, `network alias ${String(bad)} is reserved for Fleet`);
 }
 
 export function isRunnerImageRef(ref: string): boolean {
@@ -220,7 +220,7 @@ export function repoOf(ref: string): string {
  * library, as `repoOf` values), because a later create or resume can fall back to the local copy.
  */
 export function checkWriteTarget(ref: string, protectedRepos: ReadonlySet<string>): Refusal | null {
-  if (isRunnerImageRef(ref)) return refuse(400, `${ref} is a claude-fleet runner image`);
+  if (isRunnerImageRef(ref)) return refuse(400, `${ref} is a Fleet runner image`);
   if (protectedRepos.has(repoOf(ref))) return refuse(400, `${ref} is an image a workspace runs from; pick another name`);
   return null;
 }
@@ -315,17 +315,17 @@ async function checkVolumeSource(
 export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolver: Resolver): Promise<Decision<CreatePlan>> {
   if (!isObj(raw)) return refuse(400, 'container create body must be a JSON object');
   const extra = unknownKey(raw, CONFIG_KEYS);
-  if (extra) return deniedField(extra, 'is not a field claude-fleet allows');
+  if (extra) return deniedField(extra, 'is not a field Fleet allows');
   const label = reservedLabel(raw.Labels);
   if (label) return deniedField(`label ${label}`);
-  if (typeof raw.Hostname === 'string' && isReservedAlias(raw.Hostname)) return refuse(400, `Hostname ${raw.Hostname} is reserved for claude-fleet`);
+  if (typeof raw.Hostname === 'string' && isReservedAlias(raw.Hostname)) return refuse(400, `Hostname ${raw.Hostname} is reserved for Fleet`);
 
   const host: Obj = isObj(raw.HostConfig) ? { ...raw.HostConfig } : {};
   for (const k of HOSTCONFIG_REFUSED) if (!isEmpty(host[k])) return deniedField(`HostConfig.${k}`);
   const unknown = Object.keys(host).find(
     (k) => !HOSTCONFIG_FREE.has(k) && !HOSTCONFIG_CHECKED.has(k) && !HOSTCONFIG_REFUSED.includes(k) && !isEmpty(host[k])
   );
-  if (unknown) return deniedField(`HostConfig.${unknown}`, 'is not a field claude-fleet allows');
+  if (unknown) return deniedField(`HostConfig.${unknown}`, 'is not a field Fleet allows');
 
   for (const k of ['MaskedPaths', 'ReadonlyPaths']) {
     if (host[k] !== undefined && host[k] !== null) return deniedField(`HostConfig.${k}`);
@@ -351,7 +351,7 @@ export async function checkContainerCreate(raw: unknown, ctx: PolicyCtx, resolve
 
   const foreignContainer = async (field: string, ref: string): Promise<Refusal | null> => {
     const p = protectedContainer(ref, ctx);
-    if (p) return refuse(400, `${field} container:${ref} is not allowed: ${p.message.slice('claude-fleet: '.length)}`);
+    if (p) return refuse(400, `${field} container:${ref} is not allowed: ${p.message.slice('fleet: '.length)}`);
     return (await resolver.container(ref)) === 'owned' ? null : deniedField(`${field} container:${ref}`, 'must name a container this workspace owns');
   };
 
@@ -485,7 +485,7 @@ export function checkExecCreate(raw: unknown): Refusal | null {
   if (!isObj(raw)) return refuse(400, 'exec create body must be a JSON object');
   if (raw.Privileged === true) return deniedField('Privileged exec');
   const extra = unknownKey(raw, EXEC_KEYS);
-  return extra ? deniedField(extra, 'is not a field claude-fleet allows') : null;
+  return extra ? deniedField(extra, 'is not a field Fleet allows') : null;
 }
 
 // ── networks ───────────────────────────────────────────────────────────────

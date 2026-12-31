@@ -190,7 +190,7 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
     });
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_BROKER_SESSION_ID: 'tab-1' } });
     expect(r.code).toBe(0);
-    expect(r.err).toBe("claude-fleet: Acme/API isn't in this workspace's access. Asking you in the app… (waits up to 5 min)\n");
+    expect(r.err).toBe("fleet: Acme/API isn't in this workspace's access. Asking you in the app… (waits up to 5 min)\n");
     expect(r.out).toMatch(/password=ghu_test\d+/);
     expect(f.reqs.map((q) => [q.method, q.params])).toEqual([
       ['fleet/githubToken', { repo: 'Acme/API', op: 'git', session: 'tab-1' }],
@@ -201,17 +201,17 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
 
   it('prints the denial once and fails when the user says no and nothing covers the repo', async () => {
     const f = await setup((q) =>
-      q.method === 'fleet/githubAsk' ? { result: { granted: false, message: 'claude-fleet: you denied access to acme/api.' } }
+      q.method === 'fleet/githubAsk' ? { result: { granted: false, message: 'fleet: you denied access to acme/api.' } }
       : q.method === 'fleet/githubToken' && !q.params.asked ? { result: { ask: true } }
-      : q.method === 'fleet/githubToken' ? { error: { code: -32001, message: "claude-fleet: acme/api isn't in this workspace's GitHub access." } }
+      : q.method === 'fleet/githubToken' ? { error: { code: -32001, message: "fleet: acme/api isn't in this workspace's GitHub access." } }
       : issue(q)
     );
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET });
     expect(r.code).toBe(1);
     expect(r.out).toBe('');
     expect(r.err.trim().split('\n')).toEqual([
-      "claude-fleet: Acme/API isn't in this workspace's access. Asking you in the app… (waits up to 5 min)",
-      'claude-fleet: you denied access to acme/api.'
+      "fleet: Acme/API isn't in this workspace's access. Asking you in the app… (waits up to 5 min)",
+      'fleet: you denied access to acme/api.'
     ]);
     expect(f.reqs.map((q) => q.method)).toEqual(['fleet/githubToken', 'fleet/githubAsk', 'fleet/githubToken']);
   });
@@ -226,7 +226,7 @@ describe.skipIf(isWin)('git-credential (unix transport)', () => {
   });
 
   it('get prints the refusal line and exits 1', async () => {
-    const msg = "claude-fleet: acme/api isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.";
+    const msg = "fleet: acme/api isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.";
     await setup(() => ({ error: { code: -32001, message: msg } }));
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET });
     expect(r.code).toBe(1);
@@ -332,12 +332,12 @@ describe.skipIf(isWin)('gh shim', () => {
   });
 
   it('prints a refusal and still runs gh without a token', async () => {
-    await setup(() => ({ error: { code: -32001, message: "claude-fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App." } }));
+    await setup(() => ({ error: { code: -32001, message: "fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App." } }));
     fakeGh('echo "token=${GH_TOKEN:-none}"; exit 4');
     const r = await run(join(dir, 'bin', 'gh'), ['pr', 'view', '-R', 'acme/api'], { env: { PATH: PATH() } });
     expect(r.code).toBe(4);
     expect(r.out).toBe('token=none\n');
-    expect(r.err).toBe("claude-fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App.\n");
+    expect(r.err).toBe("fleet: GitHub App isn't set up. Add it in Settings → Account → GitHub App.\n");
   });
 
   it('forwards SIGTERM to gh, exits 128+15 and revokes', async () => {
@@ -362,7 +362,7 @@ describe.skipIf(isWin)('gh shim', () => {
 });
 
 describe.skipIf(isWin)('token lifetime', () => {
-  const REVOKED = 'claude-fleet: the GitHub token for acme/api was revoked after 15 min, this workspace\'s token lifetime, while the command was still using it.';
+  const REVOKED = 'fleet: the GitHub token for acme/api was revoked after 15 min, this workspace\'s token lifetime, while the command was still using it.';
   const sayWhy: Reply = (q) => (q.method === 'fleet/githubRevoke' ? { result: { revoked: false, message: REVOKED } } : issue(q));
 
   it('sends CLAUDE_FLEET_GH_TOKEN_MINUTES with the request, and nothing when it is unreadable', async () => {
@@ -381,7 +381,7 @@ describe.skipIf(isWin)('token lifetime', () => {
     });
     const r = await run(helper(), ['git-credential', 'get'], { stdin: GET, env: { CLAUDE_FLEET_GH_TOKEN_MINUTES: '240' } });
     expect(r.code).toBe(0);
-    expect(r.err).toBe("claude-fleet: a 240-minute token for Acme/API is longer than this workspace's agent maximum. Asking you in the app… (waits up to 5 min)\n");
+    expect(r.err).toBe("fleet: a 240-minute token for Acme/API is longer than this workspace's agent maximum. Asking you in the app… (waits up to 5 min)\n");
     expect(f.reqs.map((q) => q.params.minutes)).toEqual([240, 240, 240]);
   });
 

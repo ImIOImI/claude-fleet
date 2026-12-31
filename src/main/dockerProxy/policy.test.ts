@@ -149,7 +149,7 @@ describe('container create: refused fields', () => {
     expect(d.ok).toBe(false);
     if (!d.ok) {
       expect(d.status).toBe(400);
-      expect(d.message).toMatch(/^claude-fleet: /);
+      expect(d.message).toMatch(/^fleet: /);
       expect(d.message).toMatch(message);
     }
   });
@@ -348,7 +348,7 @@ describe('images and build', () => {
       for (const n of ['host', 'container:abc', `back-${WS}`, `ws-${WS}`, 'fleet-egress', 'mine-net', `fleet-${WS}`]) {
         const d = checkBuildQuery(q(`networkmode=${encodeURIComponent(n)}`), gctx);
         expect(d.ok, n).toBe(false);
-        expect(!d.ok && d.message).toBe(`claude-fleet: build networkmode ${n} is not allowed from a workspace`);
+        expect(!d.ok && d.message).toBe(`fleet: build networkmode ${n} is not allowed from a workspace`);
       }
     });
 
@@ -470,7 +470,7 @@ describe('behind the network gateway (D248, D256)', () => {
   ])('refuses joining gateway network %s', async (net) => {
     for (const c of [gctx, ctx]) {
       const mode = await checkContainerCreate({ Image: 'alpine', HostConfig: { NetworkMode: net } }, c, resolver);
-      expect(mode).toEqual({ ok: false, status: 403, message: `claude-fleet: ${net} is a gateway network; nothing can join it from a workspace` });
+      expect(mode).toEqual({ ok: false, status: 403, message: `fleet: ${net} is a gateway network; nothing can join it from a workspace` });
       const ep = await checkContainerCreate({ Image: 'alpine', NetworkingConfig: { EndpointsConfig: { [net]: {} } } }, c, resolver);
       expect(ep.ok).toBe(false);
     }
@@ -481,7 +481,7 @@ describe('behind the network gateway (D248, D256)', () => {
     expect(gw).toEqual({
       ok: false,
       status: 400,
-      message: "claude-fleet: HostConfig.NetworkMode container:cf-gateway is not allowed: cf-gateway is the network gateway; a workspace can't use it"
+      message: "fleet: HostConfig.NetworkMode container:cf-gateway is not allowed: cf-gateway is the network gateway; a workspace can't use it"
     });
     const self = await gcreate({ HostConfig: { NetworkMode: `container:cf-${WS}` } });
     expect(self.ok).toBe(false);
@@ -493,20 +493,20 @@ describe('behind the network gateway (D248, D256)', () => {
   it('refuses reserved aliases and hostnames', async () => {
     for (const alias of ['cf-gateway', `cf-${WS}`, 'CF-Gateway', 'localhost']) {
       const d = await gcreate({ HostConfig: { NetworkMode: 'mine-net' }, NetworkingConfig: { EndpointsConfig: { 'mine-net': { Aliases: [alias] } } } });
-      expect(d).toEqual({ ok: false, status: 400, message: `claude-fleet: network alias ${alias} is reserved for claude-fleet` });
+      expect(d).toEqual({ ok: false, status: 400, message: `fleet: network alias ${alias} is reserved for Fleet` });
     }
     expect((await gcreate({ Hostname: 'cf-gateway' })).ok).toBe(false);
     expect(connectTarget({ Container: 'mine1', EndpointConfig: { Aliases: ['cf-gateway'] } })).toEqual({
       ok: false,
       status: 400,
-      message: 'claude-fleet: network alias cf-gateway is reserved for claude-fleet'
+      message: 'fleet: network alias cf-gateway is reserved for Fleet'
     });
     expect(connectTarget({ Container: 'mine1', EndpointConfig: { Aliases: ['app'] } }).ok).toBe(true);
   });
 
   it('refuses gateway network names and role labels, and forces compose networks internal', () => {
     for (const Name of [`ws-${WS}`, 'back-x', 'fleet-egress']) {
-      expect(checkNetworkCreate({ Name }, gctx)).toEqual({ ok: false, status: 400, message: `claude-fleet: network name ${Name} is reserved` });
+      expect(checkNetworkCreate({ Name }, gctx)).toEqual({ ok: false, status: 400, message: `fleet: network name ${Name} is reserved` });
     }
     expect(checkNetworkCreate({ Name: 'p_default', Labels: { 'claude-fleet.role': 'ws' } }, gctx).ok).toBe(false);
     const d = checkNetworkCreate({ Name: 'p_default', Internal: false }, gctx);

@@ -85,7 +85,7 @@ test('A network ask pops up; Allow stores a grant the form counts down and revok
     await expect(popup).toBeVisible(T);
     await expect(popup).toContainText('install the lockfile');
     await popup.getByRole('button', { name: 'Deny' }).click(T);
-    expect(await viaTool).toEqual({ granted: false, message: 'claude-fleet: you denied access to registry.npmjs.org:443.' });
+    expect(await viaTool).toEqual({ granted: false, message: 'fleet: you denied access to registry.npmjs.org:443.' });
 
     // The edit form: the grant counts down; × revokes; policy flips apply without Save.
     const group = window.locator('.ws-chip-group', { hasText: 'net-ws' });

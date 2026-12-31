@@ -51,34 +51,34 @@ export const REVOKE_RETRY_MAX_MS = 15 * 60_000;
 export const MAX_REVOKE_ATTEMPTS = 8;
 const MAX_TOKEN_CHARS = 512;
 
-export const MSG_NOT_CONTAINER = 'claude-fleet: GitHub access is only available in container workspaces.';
+export const MSG_NOT_CONTAINER = 'fleet: GitHub access is only available in container workspaces.';
 export const msgAboveAgentMax = (repo: string, minutes: number, max: number): string =>
-  `claude-fleet: a ${minutes}-minute GitHub token for ${repo} is longer than this workspace's agent maximum of ${max} min, and it wasn't approved in the app. Ask for ${max} or less, or raise the maximum under Edit workspace → GitHub access.`;
+  `fleet: a ${minutes}-minute GitHub token for ${repo} is longer than this workspace's agent maximum of ${max} min, and it wasn't approved in the app. Ask for ${max} or less, or raise the maximum under Edit workspace → GitHub access.`;
 export const msgRevokedLifetime = (repo: string, minutes: number, max: number): string =>
-  `claude-fleet: the GitHub token for ${repo} was revoked after ${minutes} min, this workspace's token lifetime, while the command was still using it. ` +
+  `fleet: the GitHub token for ${repo} was revoked after ${minutes} min, this workspace's token lifetime, while the command was still using it. ` +
   `For a longer operation, put CLAUDE_FLEET_GH_TOKEN_MINUTES=<minutes> in front of the command (e.g. CLAUDE_FLEET_GH_TOKEN_MINUTES=${max > minutes ? max : Math.min(minutes * 2, MAX_GITHUB_TOKEN_MINUTES)} git push); ` +
   `up to ${max} is granted at once, longer asks the user in the app.`;
 export const msgRevokedShort = (repo: string, seconds: number): string =>
-  `claude-fleet: the GitHub token for ${repo} was revoked after ${seconds} s, the short lifetime set with set_credential_lifetime for testing, while the command was still using it. ` +
+  `fleet: the GitHub token for ${repo} was revoked after ${seconds} s, the short lifetime set with set_credential_lifetime for testing, while the command was still using it. ` +
   `Run clear_credential_lifetime (or wait for the test window to end) to get normal tokens again.`;
 export const msgRevokedSignIn = (repo: string): string =>
-  `claude-fleet: the GitHub token for ${repo} was revoked while the command was using it, because claude-fleet's GitHub sign-in changed. Retry the command.`;
+  `fleet: the GitHub token for ${repo} was revoked while the command was using it, because Fleet's GitHub sign-in changed. Retry the command.`;
 export const msgRevokedAccess = (repo: string): string =>
-  `claude-fleet: the GitHub token for ${repo} was revoked while the command was using it, because this workspace's GitHub access to ${repo} changed. Retry; if it's refused, ask for access.`;
-export const MSG_NOT_JOURNALED = "claude-fleet: the GitHub token couldn't be saved for revocation (secret storage failed), so it was revoked. Retry.";
-export const MSG_ACCESS_CHANGED = "claude-fleet: this workspace's GitHub access changed during the request. Retry.";
+  `fleet: the GitHub token for ${repo} was revoked while the command was using it, because this workspace's GitHub access to ${repo} changed. Retry; if it's refused, ask for access.`;
+export const MSG_NOT_JOURNALED = "fleet: the GitHub token couldn't be saved for revocation (secret storage failed), so it was revoked. Retry.";
+export const MSG_ACCESS_CHANGED = "fleet: this workspace's GitHub access changed during the request. Retry.";
 export const msgNotInList = (repo: string): string =>
-  `claude-fleet: ${repo} isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.`;
+  `fleet: ${repo} isn't in this workspace's GitHub access. Add it under Edit workspace → GitHub access.`;
 export { msgDenied, msgPolicyDeny, msgVisibility };
-export const msgNotReady = (message: string): string => `claude-fleet: ${message}`;
+export const msgNotReady = (message: string): string => `fleet: ${message}`;
 export const msgNoAccess = (repo: string, login: string): string =>
-  `claude-fleet: the GitHub App isn't installed on ${repo.slice(0, repo.indexOf('/'))}, or ${login} doesn't have access to ${repo}.`;
+  `fleet: the GitHub App isn't installed on ${repo.slice(0, repo.indexOf('/'))}, or ${login} doesn't have access to ${repo}.`;
 export const msgUnauthorized = (repo: string): string =>
-  `claude-fleet: GitHub refused the client secret or your sign-in (401) for ${repo}. Check the client secret in Settings → Account, or sign in again.`;
+  `fleet: GitHub refused the client secret or your sign-in (401) for ${repo}. Check the client secret in Settings → Account, or sign in again.`;
 export const msgRefused = (repo: string, status: number, githubMessage?: string): string =>
-  `claude-fleet: GitHub refused a token for ${repo}: ${status}${githubMessage ? ` (${githubMessage.replace(/\.$/, '')})` : ''}.`;
+  `fleet: GitHub refused a token for ${repo}: ${status}${githubMessage ? ` (${githubMessage.replace(/\.$/, '')})` : ''}.`;
 export const msgPermissions = (repo: string, level: GithubAccessLevel, permissions: Permissions, githubMessage?: string): string =>
-  `claude-fleet: GitHub refused a ${level} token for ${repo}: the GitHub App installation on ${repo.slice(0, repo.indexOf('/'))} or your sign-in doesn't grant ${formatPermissions(permissions)}. ` +
+  `fleet: GitHub refused a ${level} token for ${repo}: the GitHub App installation on ${repo.slice(0, repo.indexOf('/'))} or your sign-in doesn't grant ${formatPermissions(permissions)}. ` +
   'Check the App\'s repository permissions, accept any pending permission change on the installation, or sign in again in Settings → Account.' +
   (githubMessage ? ` GitHub said: ${githubMessage.replace(/\.$/, '')}.` : '');
 
@@ -262,7 +262,7 @@ function refusal(
   const code = gs !== null ? String(gs) : typeof e?.name === 'string' ? e.name.slice(0, 64) : 'Error';
   // Only GithubScopeError's own message is known token-free.
   const detail = e?.name === 'GithubScopeError' && err instanceof Error ? err.message.slice(0, 160) : 'unexpected error';
-  return { message: `claude-fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false, ...withGm };
+  return { message: `fleet: GitHub error for ${repo}: ${detail}.`, code, refused: false, ...withGm };
 }
 
 export type RevokeCause = 'op-end' | 'sweep' | 'access' | 'visibility' | 'workspace-removed' | 'access-changed-mid-mint' | 'sign-out' | 'sign-in' | 'sign-in-revoked' | 'client-secret' | 'client-id' | 'undelivered' | 'not-journaled' | 'restart';
