@@ -22,7 +22,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, promises as fsp } from 'node:fs';
 import { extname, sep as pathSep } from 'node:path';
-import type { FSWatcher } from 'chokidar';
+import { TieredPoller } from './tieredPoller.js';
 import { NATIVE_RECURSIVE_DEFAULT, RecursiveDirWatcher, type DirWatcher, recordScanSpans } from './recursiveDirWatcher.js';
 import { parsePeerStatus, type PeerStatus } from './peerStatus.js';
 import { reducePeerStatuses } from './peerStatusReconcile.js';
@@ -43,8 +43,8 @@ function snapshotKey(reduced: Map<string, PeerStatus>): string {
 
 export class PeerStatusWatcher extends EventEmitter {
   private watcher: DirWatcher | null = null;
-  private pollWatcher: FSWatcher | null = null;
-  private pollWatcherPromise: Promise<FSWatcher | null> | null = null;
+  private pollWatcher: TieredPoller | null = null;
+  private pollWatcherPromise: Promise<TieredPoller | null> | null = null;
   private readonly watchedDirs = new Set<string>();
   private readonly polledDirs = new Set<string>();
   // path → last successfully-parsed status. A parse failure (mid-write) leaves
@@ -125,21 +125,15 @@ export class PeerStatusWatcher extends EventEmitter {
     if (changed) this.emitIfChanged();
   }
 
-  private ensurePollWatcher(): Promise<FSWatcher | null> {
+  // Two-speed: status files written in the last day are re-stat()ed every
+  // 1.5 s, the dir is re-listed every 30 s (it keeps every stale pid file, so
+  // chokidar usePolling held ~250 watchers on one WSL workspace, 2026-12-31).
+  private ensurePollWatcher(): Promise<TieredPoller | null> {
     if (!this.pollWatcherPromise) {
-      this.pollWatcherPromise = import('chokidar').then((chokidar) => {
-        if (!this.watcher) return null;
-        this.pollWatcher = chokidar.watch([], {
-          depth: 0,
-          ignoreInitial: false,
-          persistent: true,
-          usePolling: true,
-          interval: 1500,
-          binaryInterval: 3000,
-        });
-        this.wireHandlers(this.pollWatcher);
-        return this.pollWatcher;
-      });
+      if (!this.watcher) return Promise.resolve(null);
+      this.pollWatcher = new TieredPoller({ depth: 0, ext: '.json' });
+      this.wireHandlers(this.pollWatcher);
+      this.pollWatcherPromise = Promise.resolve(this.pollWatcher);
     }
     return this.pollWatcherPromise;
   }

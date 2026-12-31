@@ -7,8 +7,9 @@
 // promotes any old file that changed. A resumed old session therefore shows
 // up within coldMs, then streams at hotMs.
 //
-// Emits the subset of chokidar's API jsonlWatcher uses: add / change / unlink
-// / error, add(dir), unwatch(dir), close(). Only *.jsonl files are reported.
+// Emits the subset of chokidar's API the watchers use: add / change / unlink
+// / error, add(dir), unwatch(dir), close(). Only files ending in `ext`
+// (default .jsonl; peer status uses .json) are reported.
 
 import { EventEmitter } from 'node:events';
 import { readdir, stat } from 'node:fs/promises';
@@ -34,13 +35,15 @@ export class TieredPoller extends EventEmitter {
   private readonly coldMs: number;
   private readonly hotWindowMs: number;
   private readonly depth: number;
+  private readonly ext: string;
 
-  constructor(o: { hotMs?: number; coldMs?: number; hotWindowMs?: number; depth?: number } = {}) {
+  constructor(o: { hotMs?: number; coldMs?: number; hotWindowMs?: number; depth?: number; ext?: string } = {}) {
     super();
     this.hotMs = o.hotMs ?? HOT_POLL_MS;
     this.coldMs = o.coldMs ?? COLD_SCAN_MS;
     this.hotWindowMs = o.hotWindowMs ?? HOT_WINDOW_MS;
     this.depth = o.depth ?? 2;
+    this.ext = o.ext ?? '.jsonl';
   }
 
   add(dir: string): this {
@@ -118,7 +121,7 @@ export class TieredPoller extends EventEmitter {
       const p = join(dir, e.name);
       if (e.isDirectory()) {
         if (level < this.depth) await this.walk(p, level + 1, out);
-      } else if (e.name.endsWith('.jsonl')) {
+      } else if (e.name.endsWith(this.ext)) {
         out.add(p);
       }
     }

@@ -109,4 +109,22 @@ describe.each([
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('a polled dir (WSL share) reports existing pid files and a live session\'s status flip', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'peer-polled-'));
+    const w = new PeerStatusWatcher({ nativeRecursive });
+    let last: Array<{ sessionId: string; status: string }> = [];
+    w.on('change', (s) => { last = s; });
+    try {
+      writeFileSync(join(dir, '1.json'), file('a', 'busy'));
+      await w.start();
+      w.registerPolledDir(dir);
+      await until(() => last.some((x) => x.sessionId === 'a' && x.status === 'busy'));
+      writeFileSync(join(dir, '1.json'), file('a', 'waiting')); // a recently written file is polled at 1.5 s
+      await until(() => last.some((x) => x.sessionId === 'a' && x.status === 'waiting'));
+    } finally {
+      await w.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
