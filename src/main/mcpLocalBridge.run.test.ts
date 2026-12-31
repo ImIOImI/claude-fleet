@@ -142,6 +142,29 @@ describe('local MCP bridge (script runtime)', () => {
     expect(JSON.parse(io.out[0]).result).toEqual({ ok: true });
   });
 
+  it('as the claude-fleet-state alias, marks tools/list and tool results with the new name (#368)', async () => {
+    const d = tmp();
+    writeFileSync(join(d, 'token'), 'tok-win\n', 'utf8');
+    const f = await fakeServer(PORT);
+    fakes.push(f);
+    const io = await startBridge({
+      CLAUDE_FLEET_MCP_TCP: `127.0.0.1:${PORT}`,
+      CLAUDE_FLEET_MCP_TOKEN_FILE: join(d, 'token'),
+      CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state'
+    });
+
+    io.write('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+    io.write('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"notify","arguments":{}}}');
+    await until(() => f.lines.length >= 3);
+    expect(f.lines[1]).toBe('{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); // requests untouched
+
+    reply(f, { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'notify', description: 'Notify.' }] } });
+    reply(f, { jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: 'sent' }] } });
+    await until(() => io.out.length >= 2);
+    expect(JSON.parse(io.out[0]).result.tools[0].description).toBe('[Deprecated alias: use mcp__fleet-state__notify] Notify.');
+    expect(JSON.parse(io.out[1]).result.content[1].text).toContain('mcp__fleet-state__notify');
+  });
+
   it.skipIf(process.platform === 'win32')(
     'still pipes over a unix socket (POSIX transport unchanged)',
     async () => {

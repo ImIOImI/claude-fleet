@@ -256,7 +256,7 @@ describe('hostMcpArgs', () => {
     expect(args).toHaveLength(1);
     expect(args[0].startsWith('--mcp-config=')).toBe(true);
     expect(JSON.parse(args[0].slice('--mcp-config='.length))).toEqual({
-      mcpServers: { 'fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '' } }, 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '' } } }
+      mcpServers: { 'fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '' } }, 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_UNIX: '/run/fleet/mcp.sock', CLAUDE_FLEET_MCP_TCP: '', CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' } } }
     });
   });
 });
@@ -358,7 +358,7 @@ describe('hostMcpArgs on TCP', () => {
   it('points the bridge at the address with no token file', () => {
     const [arg] = hostMcpArgs({ tcp: 'fleet-agent-host.platform-ops.svc:8082' });
     expect(JSON.parse(arg.slice('--mcp-config='.length))).toEqual({
-      mcpServers: { 'fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '' } }, 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '' } } }
+      mcpServers: { 'fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '' } }, 'claude-fleet-state': { type: 'stdio', command: 'node', args: [HOST_MCP_BRIDGE], env: { CLAUDE_FLEET_MCP_TCP: 'fleet-agent-host.platform-ops.svc:8082', CLAUDE_FLEET_MCP_UNIX: '', CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' } } }
     });
   });
 });

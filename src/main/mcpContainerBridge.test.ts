@@ -132,6 +132,32 @@ describe('container MCP bridge', () => {
     expect(JSON.parse(io.out[0]).id).toBe(1);
   });
 
+  it('as the claude-fleet-state alias, tells the model the new tool name (#368)', async () => {
+    const f1 = await fakeServer(PORT);
+    fakes.push(f1);
+    const io = await startBridge({ CLAUDE_FLEET_MCP_ALIAS_OF: 'fleet-state' });
+
+    io.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"post_todo","arguments":{}}}');
+    await until(() => f1.lines.length >= 2);
+    expect(JSON.parse(f1.lines[1]).params.name).toBe('post_todo'); // requests go through untouched
+    reply(f1, { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }] } });
+    await until(() => io.out.length >= 1);
+    const res = JSON.parse(io.out[0]);
+    expect(res.result.content[0].text).toBe('ok');
+    expect(res.result.content[1].text).toContain('mcp__fleet-state__post_todo');
+  });
+
+  it('without the alias env, passes server output through byte-for-byte', async () => {
+    const f1 = await fakeServer(PORT);
+    fakes.push(f1);
+    const io = await startBridge();
+    io.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"post_todo"}}');
+    await until(() => f1.lines.length >= 2);
+    for (const s of f1.sockets) s.write('{"jsonrpc":"2.0","id":1,"result":{"content":[]}}\n');
+    await until(() => io.out.length >= 1);
+    expect(io.out[0]).toBe('{"jsonrpc":"2.0","id":1,"result":{"content":[]}}');
+  });
+
   it('re-sends an unanswered request to the NEW server after a restart (the eaten first call)', async () => {
     const f1 = await fakeServer(PORT);
     fakes.push(f1);

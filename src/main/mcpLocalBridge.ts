@@ -25,6 +25,7 @@
 //   CLAUDE_FLEET_MCP_SOCKET      socket path (Linux/macOS hosts)
 //   CLAUDE_FLEET_MCP_TOKEN_FILE  first-line auth token path (TCP only)
 
+import { ALIAS_SETUP_SOURCE } from './mcpAlias.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { windowsPathToWslPath } from './localLauncher.js';
@@ -46,6 +47,7 @@ const fs = require('fs');
 const tcp = process.env.CLAUDE_FLEET_MCP_TCP || '';
 const sock = process.env.CLAUDE_FLEET_MCP_SOCKET || '';
 const tokenFile = process.env.CLAUDE_FLEET_MCP_TOKEN_FILE || '';
+${ALIAS_SETUP_SOURCE}
 let connected = false;
 let tries = 0;
 // The server (and, on Windows, the token file) comes up at app launch, so a
@@ -74,14 +76,33 @@ function connect() {
       c.write(tok + '\\n');
     }
     connected = true;
-    process.stdin.pipe(c);
-    c.pipe(process.stdout);
+    if (!alias) {
+      process.stdin.pipe(c);
+      c.pipe(process.stdout);
+      return;
+    }
+    // Legacy alias: line by line, so responses can carry the deprecation notice.
+    lines(process.stdin, (line) => { alias.noteRequest(line); c.write(line + '\\n'); }, () => c.end());
+    lines(c, (line) => process.stdout.write(alias.rewriteResponse(line) + '\\n'));
   });
   c.on('error', () => { retry(); });
   // Once connected, a close means the stream broke — exit cleanly. Before that
   // it's just a failed attempt, and retry() (from 'error' / no-token) owns it;
   // exiting here would kill the retry loop on the very first miss.
   c.on('close', () => { if (connected) process.exit(0); });
+}
+function lines(stream, onLine, onEnd) {
+  let carry = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    carry += chunk;
+    let nl;
+    while ((nl = carry.indexOf('\\n')) >= 0) {
+      onLine(carry.slice(0, nl));
+      carry = carry.slice(nl + 1);
+    }
+  });
+  if (onEnd) stream.on('end', onEnd);
 }
 connect();
 `;
