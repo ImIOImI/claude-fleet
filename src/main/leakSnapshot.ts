@@ -25,11 +25,13 @@ const MAX_FAILURES = 3;
 
 export interface HeapSnapshotResult {
   takenAt: number;
-  label: 'baseline' | 'grown';
+  label: 'baseline' | 'grown' | 'spike';
   externalMb: number;
   heapUsedMb: number;
-  /** externalMb at the baseline (grown snapshots only). */
+  /** externalMb at the baseline (grown), or the recent floor the spike rose from (spike). */
   baselineExternalMb?: number;
+  /** Live handles by type at the moment of a spike (spike only). */
+  resources?: Record<string, number>;
   durMs: number;
   file: string;
 }
@@ -99,6 +101,71 @@ export function startLeakSnapshots(o: {
   timer = setTimeout(check, o.baselineDelayMs ?? LEAK_BASELINE_DELAY_MS);
   timer.unref();
   return stop;
+}
+
+/** Spikes: main's external memory jumps ~1-2 GB for a minute or two, several
+ *  times an hour (2026-12-30), between the 60 s mem samples and the grown
+ *  check. Poll external every 5 s and write one heap snapshot the moment it
+ *  stands spikeMb above its floor over the last windowSamples readings, so the
+ *  Buffers/ArrayBuffers retaining it are in the file. One per arm: each
+ *  snapshot blocks main for seconds. */
+const SPIKE_CHECK_MS = 5_000;
+const SPIKE_MB = 500;
+/** 2 min of 5 s readings: longer than a spike's ramp, shorter than its gap. */
+const SPIKE_WINDOW_SAMPLES = 24;
+
+export function startSpikeSnapshot(o: {
+  outDir: string;
+  onResult: (r: HeapSnapshotResult) => void;
+  onError: (e: unknown) => void;
+  checkIntervalMs?: number;
+  spikeMb?: number;
+  windowSamples?: number;
+  /** Test seams. */
+  readExternalMb?: () => number;
+  readResources?: () => Record<string, number>;
+  write?: (file: string) => void;
+}): () => void {
+  const readExternal = o.readExternalMb ?? (() => toMb(process.memoryUsage().external));
+  const readResources = o.readResources ?? liveResources;
+  const write = o.write ?? ((file: string) => { writeHeapSnapshot(file); });
+  const spikeMb = o.spikeMb ?? SPIKE_MB;
+  const windowSamples = o.windowSamples ?? SPIKE_WINDOW_SAMPLES;
+  const recent: number[] = [];
+  let failures = 0;
+  const timer = setInterval(() => {
+    const ext = readExternal();
+    const floor = recent.length > 0 ? Math.min(...recent) : ext;
+    recent.push(ext);
+    if (recent.length > windowSamples) recent.shift();
+    if (ext < floor + spikeMb) return;
+    // Counts first: they're cheap and the snapshot itself allocates.
+    const resources = readResources();
+    const takenAt = Date.now();
+    const file = join(o.outDir, `heap-${new Date(takenAt).toISOString().replace(/[:.]/g, '-')}-spike.heapsnapshot`);
+    try {
+      mkdirSync(o.outDir, { recursive: true });
+      perfSpan('claude_fleet.perf.heap_snapshot', () => write(file), { label: 'spike' });
+    } catch (e) {
+      o.onError(e);
+      if (++failures >= MAX_FAILURES) clearInterval(timer);
+      return;
+    }
+    clearInterval(timer);
+    o.onResult({
+      takenAt, label: 'spike', externalMb: ext, heapUsedMb: toMb(process.memoryUsage().heapUsed),
+      baselineExternalMb: floor, resources, durMs: Date.now() - takenAt, file
+    });
+    void prune(o.outDir).catch(() => undefined);
+  }, o.checkIntervalMs ?? SPIKE_CHECK_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+function liveResources(): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const t of process.getActiveResourcesInfo()) counts[t] = (counts[t] ?? 0) + 1;
+  return counts;
 }
 
 async function prune(dir: string): Promise<void> {

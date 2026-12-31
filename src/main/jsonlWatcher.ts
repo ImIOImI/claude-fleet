@@ -24,7 +24,7 @@ import { join, extname, sep as pathSep } from 'node:path';
 // chokidar v5 is ESM-only. Our main bundle is CommonJS (per
 // electron.vite.config.ts), so `require('chokidar')` would throw
 // ERR_REQUIRE_ESM. Load it via dynamic import inside `start()`.
-import type { FSWatcher } from 'chokidar';
+import { TieredPoller } from './tieredPoller.js';
 import { NATIVE_RECURSIVE_DEFAULT, RecursiveDirWatcher, type DirWatcher, recordScanSpans } from './recursiveDirWatcher.js';
 import { workspaceClaudeDir, workspaceHistoryDir, workspaceHistoryFile, hostLocalProjectsDir } from './paths.js';
 import { recordTokenUsage } from './tokenMetrics.js';
@@ -151,11 +151,12 @@ export class JsonlWatcher extends EventEmitter {
     this.offsetSweepMs = opts.offsetSweepMs ?? OFFSET_SWEEP_MS;
     this.nativeRecursive = opts.nativeRecursive ?? NATIVE_RECURSIVE_DEFAULT;
   }
-  // Second chokidar instance for dirs where inotify can't reach — the
-  // \\wsl.localhost 9P share delivers no change events (#253). Created
-  // lazily on the first polled registration; same handlers as `watcher`.
-  private pollWatcher: FSWatcher | null = null;
-  private pollWatcherPromise: Promise<FSWatcher | null> | null = null;
+  // Second watcher for dirs where inotify can't reach — the \\wsl.localhost
+  // 9P share delivers no change events (#253). A two-speed poller (hot files
+  // at 1.5 s, a full re-scan every 30 s), created lazily on the first polled
+  // registration; same handlers as `watcher`.
+  private pollWatcher: TieredPoller | null = null;
+  private pollWatcherPromise: Promise<TieredPoller | null> | null = null;
   private readonly polledDirs = new Set<string>();
   private readonly files = new Map<string, FileState>();
   private readonly watchedDirs = new Set<string>();
@@ -281,22 +282,12 @@ export class JsonlWatcher extends EventEmitter {
     });
   }
 
-  private ensurePollWatcher(): Promise<FSWatcher | null> {
+  private ensurePollWatcher(): Promise<TieredPoller | null> {
     if (!this.pollWatcherPromise) {
-      // Lazy import mirrors start(); chokidar is ESM-only under our CJS bundle.
-      this.pollWatcherPromise = import('chokidar').then((chokidar) => {
-        if (!this.watcher) return null; // stopped while loading
-        this.pollWatcher = chokidar.watch([], {
-          depth: 2,
-          ignoreInitial: false,
-          persistent: true,
-          usePolling: true,
-          interval: 1500,
-          binaryInterval: 3000,
-        });
-        this.wireHandlers(this.pollWatcher);
-        return this.pollWatcher;
-      });
+      if (!this.watcher) return Promise.resolve(null);
+      this.pollWatcher = new TieredPoller({ depth: 2 });
+      this.wireHandlers(this.pollWatcher);
+      this.pollWatcherPromise = Promise.resolve(this.pollWatcher);
     }
     return this.pollWatcherPromise;
   }
