@@ -8,7 +8,7 @@
 // does); otherwise the unix socket `mcp.sock`. The bridge's env vars override
 // both when set.
 
-export const MCP_HELPER_UNREACHABLE = "claude-fleet: can't reach claude-fleet. Is the app running?";
+export const MCP_HELPER_UNREACHABLE = "fleet: can't reach Fleet. Is the app running?";
 
 export interface McpRpcJsOptions {
   tcpPort: number;

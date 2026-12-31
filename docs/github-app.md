@@ -50,7 +50,7 @@ The page at `github.com/settings/connections/applications/<client-id>` only show
 
 ## 3. Point claude-fleet at the App
 
-In claude-fleet: **Settings → Account → GitHub**.
+In Fleet: **Settings → Account → GitHub**.
 
 1. **GitHub App client ID**: paste the `Iv…` ID and **Save**.
 2. **Client secret**: paste the secret and **Save**. It's kept in this computer's secret storage and never sent to a workspace. "Saved for a different client ID" means it belongs to another App.

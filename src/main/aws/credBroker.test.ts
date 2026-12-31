@@ -170,7 +170,7 @@ describe('refusals', () => {
     h.ws.awsRoles = ['ro'];
     expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe(msgNotAssigned('plan'));
     expect(msgNotAssigned('plan')).toBe(
-      'claude-fleet: role "plan" isn\'t assigned to this workspace. Add it under Edit workspace → AWS roles.'
+      'fleet: role "plan" isn\'t assigned to this workspace. Add it under Edit workspace → AWS roles.'
     );
   });
 
@@ -185,7 +185,7 @@ describe('refusals', () => {
     const e = new Error("Couldn't reach AWS. (TimeoutError)");
     e.name = 'AwsSsoError';
     h.base.mockRejectedValueOnce(e);
-    expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe("claude-fleet: AWS sign-in error: Couldn't reach AWS. (TimeoutError)");
+    expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe("fleet: AWS sign-in error: Couldn't reach AWS. (TimeoutError)");
   });
 
   it('refuses a role removed from the workspace while its credentials are cached', async () => {
@@ -202,7 +202,7 @@ describe('refusals', () => {
   it('maps a signed-out base session to the sign-in message', async () => {
     h.base.mockRejectedValueOnce(new AwsSignInNeededError());
     expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe(
-      'claude-fleet: AWS sign-in needed. Sign in from Settings → Account → AWS, then retry.'
+      'fleet: AWS sign-in needed. Sign in from Settings → Account → AWS, then retry.'
     );
     expect(h.signIn).toHaveBeenCalledTimes(1);
     expect(h.logs.at(-1)?.outcome).toBe('sign-in-needed');
@@ -211,7 +211,7 @@ describe('refusals', () => {
   it('maps AccessDenied to the trust message with an errors row, no retries', async () => {
     h.assume.mockRejectedValueOnce(awsError('AccessDenied'));
     expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe(
-      'claude-fleet: AWS refused role "plan": AccessDenied. Check that the role trusts the FleetWorkspaceBase permission set.'
+      'fleet: AWS refused role "plan": AccessDenied. Check that the role trusts the FleetWorkspaceBase permission set.'
     );
     expect(msgDenied('plan', 'AccessDenied', 'X')).toContain('the X permission set');
     expect(h.denied).toHaveBeenCalledWith({ workspaceId: 'W1', profile: 'plan', code: 'AccessDenied' });
@@ -234,7 +234,7 @@ describe('retries', () => {
   it('surfaces the AWS error after the third retry', async () => {
     for (let i = 0; i < 4; i++) h.assume.mockRejectedValueOnce(awsError('Throttling'));
     expect(await refusal(h.broker.credentials('W1', { profile: 'plan' }))).toBe(
-      'claude-fleet: AWS error for role "plan": Throttling.'
+      'fleet: AWS error for role "plan": Throttling.'
     );
     expect(h.assume).toHaveBeenCalledTimes(4);
     expect(h.logs.at(-1)).toEqual({ workspaceId: 'W1', profile: 'plan', outcome: 'error', code: 'Throttling' });
@@ -272,7 +272,7 @@ it('reports only the AWS error name, never its message text', async () => {
   e.name = 'SignatureDoesNotMatch';
   h.assume.mockRejectedValueOnce(e);
   const msg = await refusal(h.broker.credentials('W1', { profile: 'plan' }));
-  expect(msg).toBe('claude-fleet: AWS error for role "plan": SignatureDoesNotMatch.');
+  expect(msg).toBe('fleet: AWS error for role "plan": SignatureDoesNotMatch.');
   expect(JSON.stringify(h.logs)).not.toContain(BASE_SECRET);
 });
 

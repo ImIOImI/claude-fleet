@@ -105,8 +105,11 @@ describe('parent proxy heads', () => {
     expect(() => parseResponseHead(Buffer.from('SSH-2.0\r\n\r\n'))).toThrow(ProxyError);
   });
 
-  it('recognizes only claude-fleet refusals', () => {
+  it('recognizes only Fleet refusals, under the new and the legacy prefix', () => {
+    expect(gatewayRefusal(Buffer.from("fleet: x:1 isn't allowed for this workspace\n"))).toBe("fleet: x:1 isn't allowed for this workspace");
+    // gateway images built before the rename still say claude-fleet:
     expect(gatewayRefusal(Buffer.from("claude-fleet: x:1 isn't allowed for this workspace\n"))).toBe("claude-fleet: x:1 isn't allowed for this workspace");
     expect(gatewayRefusal(Buffer.from('Forbidden'))).toBeNull();
+    expect(gatewayRefusal(Buffer.from('fleetwood: no'))).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ export const GITHUB_ASK_METHOD = 'fleet/githubAsk';
 /** Longer than the host's 5-minute ask timeout, so the host's answer arrives first. */
 export const ASK_RPC_TIMEOUT_MS = 5 * 60_000 + 30_000;
 export const GH_CRED_UNREACHABLE = MCP_HELPER_UNREACHABLE;
-export const GH_CRED_TIMEOUT = 'claude-fleet: claude-fleet did not answer the GitHub token request within 30 s.';
+export const GH_CRED_TIMEOUT = 'fleet: Fleet did not answer the GitHub token request within 30 s.';
 /** Longer than this, the host has revoked it anyway: no token lives past the longest lifetime. */
 export const REVOKE_WAIT_MAX_MS = (MAX_GITHUB_TOKEN_MINUTES + 1) * 60_000;
 
@@ -129,7 +129,7 @@ export function renderGhCredScript(tcpPort: number): string {
     timeoutEnv: 'CLAUDE_FLEET_GH_CRED_TIMEOUT_MS',
     connectEnv: 'CLAUDE_FLEET_GH_CRED_CONNECT_MS',
     timeoutMessage: GH_CRED_TIMEOUT,
-    failedMessage: 'claude-fleet: GitHub token request failed.'
+    failedMessage: 'fleet: GitHub token request failed.'
   });
   return `'use strict';
 // claude-fleet GitHub credential helper and gh shim (see github/credHelperScript.ts). Written by claude-fleet.
@@ -147,7 +147,7 @@ const SESSION = process.env.CLAUDE_FLEET_BROKER_SESSION_ID || undefined;
 // An agent that knows an operation runs long asks for a longer token: CLAUDE_FLEET_GH_TOKEN_MINUTES=120 git push.
 const MINUTES = /^\\s*\\d{1,6}\\s*$/.test(process.env.CLAUDE_FLEET_GH_TOKEN_MINUTES || '') ? Number(process.env.CLAUDE_FLEET_GH_TOKEN_MINUTES) : undefined;
 const REVOKE_WAIT_MAX_MS = ${REVOKE_WAIT_MAX_MS};
-const USAGE = 'claude-fleet: usage: gh-cred.cjs git-credential <get|store|erase> | gh -- <gh args>';
+const USAGE = 'fleet: usage: gh-cred.cjs git-credential <get|store|erase> | gh -- <gh args>';
 const SHELLS = new Set(['sh', 'dash', 'bash']);
 
 function say(msg) { process.stderr.write(msg + '\\n'); }
@@ -233,8 +233,8 @@ async function obtainToken(repo, need) {
   if (first.error) { say(first.error); return null; }
   if (!first.ask) return first.token;
   say(first.lifetime
-    ? 'claude-fleet: a ' + MINUTES + '-minute token for ' + repo + " is longer than this workspace's agent maximum. Asking you in the app… (waits up to 5 min)"
-    : 'claude-fleet: ' + repo + " isn't in this workspace's access. Asking you in the app… (waits up to 5 min)");
+    ? 'fleet: a ' + MINUTES + '-minute token for ' + repo + " is longer than this workspace's agent maximum. Asking you in the app… (waits up to 5 min)"
+    : 'fleet: ' + repo + " isn't in this workspace's access. Asking you in the app… (waits up to 5 min)");
   const answer = await mcpRpc(ASK_METHOD, base, askRpcMs).catch((e) => ({ granted: false, message: e.message }));
   if (!answer.granted && answer.message) say(answer.message);
   const again = await mcpRpc(TOKEN_METHOD, Object.assign({ asked: true }, base)).catch((e) => ({ error: e.message }));
@@ -277,7 +277,7 @@ async function gitCredential(op) {
   const kv = credentialFields(await readStdin());
   if (kv.get('protocol') !== 'https' || kv.get('host') !== 'github.com') return 0;
   if (op === 'get') {
-    if (process.stdout.isTTY) { say('claude-fleet: refusing to print a token to a terminal'); return 1; }
+    if (process.stdout.isTTY) { say('fleet: refusing to print a token to a terminal'); return 1; }
     const repo = kv.get('path') ? ownerRepo(kv.get('path')) : null;
     if (!repo) return 0;
     const argv = gitArgv();
@@ -341,7 +341,7 @@ function execInherit(file, args, env) {
       resolve(code);
     };
     child.on('error', (e) => {
-      say('claude-fleet: ' + file + ': ' + e.message);
+      say('fleet: ' + file + ': ' + e.message);
       done(127);
     });
     child.on('exit', (code, signal) => done(signal ? 128 + (os.constants.signals[signal] || 0) : (code === null ? 1 : code)));
@@ -350,7 +350,7 @@ function execInherit(file, args, env) {
 
 async function gh(args) {
   const real = findRealGh();
-  if (!real) { say('claude-fleet: gh is not installed in this image'); return 127; }
+  if (!real) { say('fleet: gh is not installed in this image'); return 127; }
   const env = Object.assign({}, process.env);
   let token = null;
   // An explicit token wins; no resolvable repo (gh auth status, gh search) runs gh without one.
@@ -376,13 +376,13 @@ async function main(argv) {
 
 main(process.argv.slice(2)).then(
   (code) => { process.exitCode = code; },
-  (err) => { say('claude-fleet: ' + String(err && err.message).split('\\n')[0]); process.exitCode = 1; }
+  (err) => { say('fleet: ' + String(err && err.message).split('\\n')[0]); process.exitCode = 1; }
 );
 `;
 }
 
 /** /fleet/mcp/bin/gh: puts the wrapper first on PATH. */
 export const GH_SHIM_SCRIPT = `#!/bin/sh
-# Written by claude-fleet: runs gh with a per-operation GitHub token.
+# Written by fleet: runs gh with a per-operation GitHub token.
 exec node "$(dirname "$0")/../gh-cred.cjs" gh -- "$@"
 `;

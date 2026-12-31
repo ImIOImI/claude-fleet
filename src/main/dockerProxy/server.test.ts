@@ -280,7 +280,7 @@ describe('DockerProxy', () => {
   it('refuses endpoints outside the allowlist with a claude-fleet message', async () => {
     const r = await call('POST', '/v1.47/containers/prune');
     expect(r.status).toBe(403);
-    expect(r.json).toEqual({ message: 'claude-fleet: POST /containers/prune is not available from a workspace' });
+    expect(r.json).toEqual({ message: 'fleet: POST /containers/prune is not available from a workspace' });
     expect(seen).toEqual([]);
   });
 
@@ -299,7 +299,7 @@ describe('DockerProxy', () => {
     expect((await call('GET', '/containers/mine1/json')).status).toBe(200);
     const foreign = await call('GET', '/containers/theirs1/json');
     expect(foreign.status).toBe(403);
-    expect(foreign.json.message).toMatch(/^claude-fleet: container theirs1 does not belong/);
+    expect(foreign.json.message).toMatch(/^fleet: container theirs1 does not belong/);
     expect((await call('POST', '/containers/theirs1/exec', { Cmd: ['sh'] })).status).toBe(403);
     expect((await call('GET', '/containers/theirs1/logs')).status).toBe(403);
     expect((await call('DELETE', '/containers/theirs1')).status).toBe(403);
@@ -331,7 +331,7 @@ describe('DockerProxy', () => {
   it('refuses a privileged create before reaching the daemon', async () => {
     const r = await call('POST', '/containers/create', { Image: 'alpine', HostConfig: { Privileged: true } });
     expect(r.status).toBe(400);
-    expect(r.json.message).toBe('claude-fleet: HostConfig.Privileged is not allowed from a workspace');
+    expect(r.json.message).toBe('fleet: HostConfig.Privileged is not allowed from a workspace');
     expect(seen.some((s) => s.url.startsWith('/containers/create'))).toBe(false);
   });
 
@@ -359,7 +359,7 @@ describe('DockerProxy', () => {
     const r = await call('POST', '/v1.47/session');
     expect(r.status).toBe(403);
     expect(r.json.message).toBe(
-      "claude-fleet: BuildKit builds aren't available from a workspace yet; DOCKER_BUILDKIT=0 is set so docker build uses the classic builder"
+      "fleet: BuildKit builds aren't available from a workspace yet; DOCKER_BUILDKIT=0 is set so docker build uses the classic builder"
     );
     expect(await hijack('/v1.47/grpc')).toMatch(/^HTTP\/1\.1 403[\s\S]*DOCKER_BUILDKIT=0/);
     expect(seen).toEqual([]);
@@ -598,16 +598,16 @@ describe('DockerProxy behind the network gateway', () => {
   it('refuses a non-internal network and an unavailable gateway', async () => {
     const open = await c2('POST', '/containers/create', { Image: 'alpine', HostConfig: { NetworkMode: 'open-net' } });
     expect(open.status).toBe(400);
-    expect(open.json.message).toBe("claude-fleet: network open-net is not internal; remove it so it's created again behind the network gateway");
+    expect(open.json.message).toBe("fleet: network open-net is not internal; remove it so it's created again behind the network gateway");
     gatewayDown = true;
     const down = await c2('POST', '/containers/create', { Image: 'alpine' });
     expect(down.status).toBe(503);
-    expect(down.json.message).toBe('claude-fleet: the network gateway is not available: image pull failed');
+    expect(down.json.message).toBe('fleet: the network gateway is not available: image pull failed');
     expect(seen.some((x) => x.url.includes('/containers/create'))).toBe(false);
   });
 
   it('refuses every operation on cf-gateway, by name and by id', async () => {
-    const msg = "claude-fleet: cf-gateway is the network gateway; a workspace can't use it";
+    const msg = "fleet: cf-gateway is the network gateway; a workspace can't use it";
     for (const [m, p, b] of [
       ['GET', '/containers/cf-gateway/json'],
       ['GET', '/containers/gw-id/json'],
@@ -690,7 +690,7 @@ describe('DockerProxy behind the network gateway', () => {
   it('refuses starting a container still on a network that is not internal', async () => {
     const r = await c2('POST', '/containers/old2/start');
     expect(r.status).toBe(400);
-    expect(r.json.message).toBe('claude-fleet: container old2-id is on network open-net, which is not internal; remove it and create it again behind the network gateway');
+    expect(r.json.message).toBe('fleet: container old2-id is on network open-net, which is not internal; remove it and create it again behind the network gateway');
     expect((await c2('POST', '/containers/old2/restart')).status).toBe(400);
     expect(seen.some((x) => /\/(start|restart)/.test(x.url))).toBe(false);
     expect((await c2('POST', '/containers/int2/start')).status).toBe(200);

@@ -176,14 +176,14 @@ describe('GithubTokenBroker.token', () => {
       expect(r.mint).not.toHaveBeenCalled();
       expect(r.logs).toEqual([{ workspaceId: A, repo: 'acme/api', outcome: 'refused', code: reason }]);
     }
-    expect(msgNotReady(READINESS_MESSAGES['signed-out'])).toBe('claude-fleet: Sign in with GitHub in Settings → Account.');
+    expect(msgNotReady(READINESS_MESSAGES['signed-out'])).toBe('fleet: Sign in with GitHub in Settings → Account.');
   });
 
   it('maps GitHub failures to user-facing lines', async () => {
     const r = rig();
     r.mint.mockRejectedValueOnce(new GithubScopeError(404, 'the token scope request'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
-    expect(msgNoAccess('acme/api', 'octocat')).toBe("claude-fleet: the GitHub App isn't installed on acme, or octocat doesn't have access to acme/api.");
+    expect(msgNoAccess('acme/api', 'octocat')).toBe("fleet: the GitHub App isn't installed on acme, or octocat doesn't have access to acme/api.");
     r.mint.mockRejectedValueOnce(new GithubScopeError(403, 'the token scope request'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgRefused('acme/api', 403));
     r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request'));
@@ -191,13 +191,13 @@ describe('GithubTokenBroker.token', () => {
     r.mint.mockRejectedValueOnce(new GithubScopeError(401, 'the token scope request'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgUnauthorized('acme/api'));
     r.mint.mockRejectedValueOnce(new GithubScopeError(500, 'the token scope request'));
-    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub error for acme/api: GitHub answered 500 to the token scope request.');
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('fleet: GitHub error for acme/api: GitHub answered 500 to the token scope request.');
     r.mint.mockRejectedValueOnce(new Error('boom ghu_leak'));
-    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub error for acme/api: unexpected error.');
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('fleet: GitHub error for acme/api: unexpected error.');
     expect(r.logs.map((l) => [l.outcome, l.code])).toEqual([
       ['refused', '404'], ['refused', '403'], ['refused', '422'], ['refused', '401'], ['error', '500'], ['error', 'Error']
     ]);
-    expect(msgRefused('x', 403)).toBe('claude-fleet: GitHub refused a token for x: 403.');
+    expect(msgRefused('x', 403)).toBe('fleet: GitHub refused a token for x: 403.');
   });
 
   it('a 403 or 422 about permissions names the level and the permissions it asked for', async () => {
@@ -208,7 +208,7 @@ describe('GithubTokenBroker.token', () => {
       await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci'), gm));
     }
     expect(msgPermissions('acme/api', 'write-ci', levelPermissions('write-ci'), gm)).toBe(
-      'claude-fleet: GitHub refused a write-ci token for acme/api: the GitHub App installation on acme or your sign-in doesn\'t grant ' +
+      'fleet: GitHub refused a write-ci token for acme/api: the GitHub App installation on acme or your sign-in doesn\'t grant ' +
         'contents: write, issues: write, metadata: read, pull_requests: write, checks: read, actions: write, statuses: read, workflows: write. ' +
         "Check the App's repository permissions, accept any pending permission change on the installation, or sign in again in Settings → Account. " +
         'GitHub said: The permissions requested are not granted to this installation.'
@@ -240,7 +240,7 @@ describe('GithubTokenBroker.token', () => {
     r.mint.mockRejectedValueOnce(new GithubScopeError(403, 'the token scope request', 'The GitHub App is not installed on this account.'));
     await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow(msgNoAccess('acme/api', 'octocat'));
     r.mint.mockRejectedValueOnce(new GithubScopeError(422, 'the token scope request', 'Invalid target.'));
-    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('claude-fleet: GitHub refused a token for acme/api: 422 (Invalid target).');
+    await expect(r.broker.token(A, { repo: 'acme/api' })).rejects.toThrow('fleet: GitHub refused a token for acme/api: 422 (Invalid target).');
     expect(r.logs.map((l) => [l.code, l.githubMessage])).toEqual([
       ['403', 'The GitHub App is not installed on this account.'], ['422', 'Invalid target.']
     ]);
@@ -342,7 +342,7 @@ describe('GithubTokenBroker rules and requests', () => {
   it('allow-read never reaches a repo a rule’s toggles leave out: refused with the reason, not asked', async () => {
     const r = rig({ access: { [A]: { rules: [rule('imioimi/*', { private: false })], requests: 'allow-read' } }, vis: { 'imioimi/secret': 'private', 'imioimi/fleet': 'public' }, denied: new Set() });
     await expect(r.broker.tokenOrAsk(A, { repo: 'imioimi/secret', level: 'read' })).rejects.toThrow(
-      "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
+      "fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
     );
     await expect(r.broker.tokenOrAsk(A, { repo: 'imioimi/secret' })).rejects.toThrow(/is private/);
     expect(r.mint).not.toHaveBeenCalled();
@@ -387,7 +387,7 @@ describe('GithubTokenBroker visibility toggles', () => {
   it('refuses a repo the toggles leave out, naming the reason', async () => {
     const r = rig({ access: imi(), vis: { 'imioimi/secret': 'private', 'imioimi/corp': 'internal' } });
     await expect(r.broker.token(A, { repo: 'imioimi/secret' })).rejects.toThrow(
-      "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
+      "fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
     );
     await expect(r.broker.token(A, { repo: 'imioimi/corp' })).rejects.toThrow(/imioimi\/corp is internal/);
     expect(r.logs.at(-1)).toMatchObject({ outcome: 'refused', code: 'visibility-excluded', visibility: 'internal' });

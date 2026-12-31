@@ -190,10 +190,10 @@ test('An agent access request pops up; Allow grants a temporary rule the form sh
     const denied = callTestIpc<{ granted: boolean; message?: string }>(app, '__test:githubAsk', [id, { repo: 'acme/secret' }]);
     await expect(popup).toBeVisible(T);
     await popup.getByRole('button', { name: 'Deny' }).click(T);
-    expect(await denied).toEqual({ granted: false, message: 'claude-fleet: you denied access to acme/secret.' });
+    expect(await denied).toEqual({ granted: false, message: 'fleet: you denied access to acme/secret.' });
     expect(await callTestIpc(app, '__test:githubAsk', [id, { repo: 'acme/secret' }])).toEqual({
       granted: false,
-      message: 'claude-fleet: you denied access to acme/secret.'
+      message: 'fleet: you denied access to acme/secret.'
     });
   } finally {
     await app.close();

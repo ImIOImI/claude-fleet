@@ -163,7 +163,7 @@ describe('GithubAccessRequests.ask', () => {
     await expect(r.svc.ask(A, { repo: 'acme/web', level: 'read' })).resolves.toEqual({ granted: false, message: msgPolicyDeny('acme/web') });
     await expect(r.svc.ask(A, { repo: 'ImIOImI/secret' })).resolves.toEqual({
       granted: false,
-      message: "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
+      message: "fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only."
     });
     await expect(r.svc.ask(B, { repo: 'any/repo', level: 'read' })).resolves.toEqual({ granted: true, level: 'read', expiresAt: null });
     void r.svc.ask(B, { repo: 'any/repo', level: 'write' });
@@ -171,7 +171,7 @@ describe('GithubAccessRequests.ask', () => {
     expect(r.svc.pending()).toHaveLength(1);
     expect(r.fresh).toHaveLength(1);
     expect(msgVisibility('o/r', 'public', { pattern: 'o/*', public: false, private: true })).toBe(
-      "claude-fleet: o/r is public, and this workspace's o/* rule allows private and internal repos only."
+      "fleet: o/r is public, and this workspace's o/* rule allows private and internal repos only."
     );
   });
 
@@ -180,7 +180,7 @@ describe('GithubAccessRequests.ask', () => {
       access: { [A]: { rules: [rule('imioimi/*', { private: false })], requests: 'allow-read' }, [B]: { rules: [rule('imioimi/*', { private: false })] } },
       vis: { 'imioimi/secret': 'private', 'imioimi/fleet': 'public', 'other/repo': 'private' }
     });
-    const why = "claude-fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only.";
+    const why = "fleet: imioimi/secret is private, and this workspace's imioimi/* rule allows public repos only.";
     await expect(r.svc.ask(A, { repo: 'imioimi/secret', level: 'read' })).resolves.toEqual({ granted: false, message: why });
     expect(r.logs.at(-1)).toMatchObject({ outcome: 'refused', code: 'visibility-excluded', visibility: 'private' });
     await expect(r.svc.ask(A, { repo: 'other/repo', level: 'read' })).resolves.toEqual({ granted: true, level: 'read', expiresAt: null });

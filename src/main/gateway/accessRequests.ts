@@ -37,16 +37,16 @@ export const MAX_NETWORK_PENDING_PER_WORKSPACE = 5;
 const MAX_REASON_CHARS = 300;
 const MAX_ALLOW = 200;
 
-export const MSG_NETWORK_NOT_CONTAINER = 'claude-fleet: network access requests are only available in container workspaces.';
-export const msgNetworkDenied = (dest: string): string => `claude-fleet: you denied access to ${dest}.`;
-export const msgNetworkNoAnswer = (dest: string): string => `claude-fleet: no answer in the app for ${dest} within 2 min.`;
+export const MSG_NETWORK_NOT_CONTAINER = 'fleet: network access requests are only available in container workspaces.';
+export const msgNetworkDenied = (dest: string): string => `fleet: you denied access to ${dest}.`;
+export const msgNetworkNoAnswer = (dest: string): string => `fleet: no answer in the app for ${dest} within 2 min.`;
 const who = (s: NetworkSubject): string => (s === 'containers' ? 'containers this workspace launches' : 'this workspace');
 export const msgNetworkPolicyDeny = (dest: string, subject: NetworkSubject): string =>
-  `claude-fleet: ${dest} isn't allowed for ${who(subject)}, and its policy doesn't ask for more. Change it under Edit workspace → Network access.`;
+  `fleet: ${dest} isn't allowed for ${who(subject)}, and its policy doesn't ask for more. Change it under Edit workspace → Network access.`;
 export const msgNetworkLocalName = (dest: string): string =>
-  `claude-fleet: ${dest} is on your computer or local network. Ask with its IP address and port, or connect to it and answer the popup.`;
+  `fleet: ${dest} is on your computer or local network. Ask with its IP address and port, or connect to it and answer the popup.`;
 export const msgNetworkTooMany = (dest: string): string =>
-  `claude-fleet: not asking for ${dest}: this workspace already has ${MAX_NETWORK_PENDING_PER_WORKSPACE} network access requests waiting in the app.`;
+  `fleet: not asking for ${dest}: this workspace already has ${MAX_NETWORK_PENDING_PER_WORKSPACE} network access requests waiting in the app.`;
 
 export interface NetworkRequestWorkspace {
   id: string;
@@ -157,7 +157,7 @@ export class NetworkAccessRequests {
     const ws = await this.deps.readWorkspace(callerId);
     if (!ws || ws.kind !== 'container') return { granted: false, message: MSG_NETWORK_NOT_CONTAINER };
     const dest = parseDestination(params.destination);
-    if (!dest) return { granted: false, message: `claude-fleet: not a host:port: ${clip(String(params.destination ?? ''), 120) ?? ''}` };
+    if (!dest) return { granted: false, message: `fleet: not a host:port: ${clip(String(params.destination ?? ''), 120) ?? ''}` };
     const subject: NetworkSubject = params.for === 'containers' ? 'containers' : 'workspace';
     const destination = formatDestination(dest.host, dest.port);
     const reason = clip(params.reason, MAX_REASON_CHARS);

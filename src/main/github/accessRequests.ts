@@ -38,20 +38,20 @@ export const MAX_PENDING_PER_WORKSPACE = 3;
 const MAX_REASON_CHARS = 300;
 const MAX_OP_CHARS = 80;
 
-export const MSG_NOT_CONTAINER = 'claude-fleet: GitHub access is only available in container workspaces.';
-export const msgDenied = (repo: string): string => `claude-fleet: you denied access to ${repo}.`;
-export const msgNoAnswer = (repo: string): string => `claude-fleet: no answer in the app for ${repo} within 5 min.`;
+export const MSG_NOT_CONTAINER = 'fleet: GitHub access is only available in container workspaces.';
+export const msgDenied = (repo: string): string => `fleet: you denied access to ${repo}.`;
+export const msgNoAnswer = (repo: string): string => `fleet: no answer in the app for ${repo} within 5 min.`;
 export const msgPolicyDeny = (repo: string): string =>
-  `claude-fleet: ${repo} isn't in this workspace's GitHub access, and this workspace doesn't ask for more. Add it under Edit workspace → GitHub access.`;
+  `fleet: ${repo} isn't in this workspace's GitHub access, and this workspace doesn't ask for more. Add it under Edit workspace → GitHub access.`;
 export const msgTooManyPending = (repo: string): string =>
-  `claude-fleet: not asking for ${repo}: this workspace already has ${MAX_PENDING_PER_WORKSPACE} GitHub access requests waiting in the app.`;
-export const msgLifetimeDenied = (repo: string, minutes: number): string => `claude-fleet: you denied a ${minutes}-minute GitHub token for ${repo}.`;
+  `fleet: not asking for ${repo}: this workspace already has ${MAX_PENDING_PER_WORKSPACE} GitHub access requests waiting in the app.`;
+export const msgLifetimeDenied = (repo: string, minutes: number): string => `fleet: you denied a ${minutes}-minute GitHub token for ${repo}.`;
 export const msgLifetimePolicyDeny = (repo: string, minutes: number, max: number): string =>
-  `claude-fleet: a ${minutes}-minute GitHub token for ${repo} is longer than this workspace's agent maximum of ${max} min, and this workspace doesn't ask for more. Ask for ${max} or less, or raise the maximum under Edit workspace → GitHub access.`;
-export const msgAsking = (repo: string): string => `claude-fleet: ${repo} isn't in this workspace's access. Asking you in the app… (waits up to 5 min)`;
+  `fleet: a ${minutes}-minute GitHub token for ${repo} is longer than this workspace's agent maximum of ${max} min, and this workspace doesn't ask for more. Ask for ${max} or less, or raise the maximum under Edit workspace → GitHub access.`;
+export const msgAsking = (repo: string): string => `fleet: ${repo} isn't in this workspace's access. Asking you in the app… (waits up to 5 min)`;
 /** A rule matched the name but its toggles leave this visibility out. */
 export const msgVisibility = (repo: string, vis: RepoVisibility, rule: GithubToggles & { pattern: string }): string =>
-  `claude-fleet: ${repo} is ${vis}, and this workspace's ${rule.pattern} rule allows ${rule.public ? 'public' : 'private and internal'} repos only.`;
+  `fleet: ${repo} is ${vis}, and this workspace's ${rule.pattern} rule allows ${rule.public ? 'public' : 'private and internal'} repos only.`;
 
 export interface AccessRequestWorkspace {
   id: string;
@@ -192,7 +192,7 @@ export class GithubAccessRequests {
     const ws = await this.deps.readWorkspace(callerId);
     if (!ws || ws.kind !== 'container') return { granted: false, message: MSG_NOT_CONTAINER };
     const repo = parseGithubRepo(params.repo);
-    if (!repo) return { granted: false, message: `claude-fleet: not an owner/repo: ${clip(String(params.repo ?? ''), 120) ?? ''}` };
+    if (!repo) return { granted: false, message: `fleet: not an owner/repo: ${clip(String(params.repo ?? ''), 120) ?? ''}` };
     const level: GithubAccessLevel = isLevel(params.level) ? params.level : 'read';
     const op = clip(params.op, MAX_OP_CHARS) ?? 'request';
     const reason = clip(params.reason, MAX_REASON_CHARS);

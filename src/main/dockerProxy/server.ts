@@ -424,7 +424,7 @@ export class DockerProxy {
       }
     );
     up.on('error', (e) => {
-      if (!res.headersSent) sendJson(res, 502, { message: `claude-fleet: Docker daemon unreachable (${e.message})` });
+      if (!res.headersSent) sendJson(res, 502, { message: `fleet: Docker daemon unreachable (${e.message})` });
       else res.destroy();
     });
     res.on('close', () => {
@@ -448,7 +448,7 @@ export class DockerProxy {
       if (e instanceof Refused) sendRefusal(res, e.refusal);
       else {
         this.opts.onError?.(String(e));
-        sendJson(res, 500, { message: `claude-fleet: ${e instanceof Error ? e.message : String(e)}` });
+        sendJson(res, 500, { message: `fleet: ${e instanceof Error ? e.message : String(e)}` });
       }
     }
   }
@@ -528,10 +528,10 @@ export class DockerProxy {
       }
       case 'imageRemove': {
         if (q.get('force') === '1' || q.get('force') === 'true') throw new Refused(refuse(400, 'force-removing images is not allowed'));
-        if (isRunnerImageRef(route.name)) throw new Refused(refuse(403, `${route.name} is a claude-fleet runner image`));
+        if (isRunnerImageRef(route.name)) throw new Refused(refuse(403, `${route.name} is a Fleet runner image`));
         const img = await this.imageId(route.name);
         if (!img) throw new Refused({ ok: false, status: 404, message: `No such image: ${route.name}` });
-        if (img.tags.some(isRunnerImageRef)) throw new Refused(refuse(403, `${route.name} is a claude-fleet runner image`));
+        if (img.tags.some(isRunnerImageRef)) throw new Refused(refuse(403, `${route.name} is a Fleet runner image`));
         if (!(await this.opts.images.has(img.id))) throw new Refused(refuse(403, `${route.name} wasn't built or pulled by this workspace`));
         return this.forward(req, res, req.url ?? pathname, {
           done: (status) => {
@@ -580,7 +580,7 @@ export class DockerProxy {
             const c = await this.upstream('POST', `/networks/${encodeURIComponent(ctx.gateway.backNetwork)}/connect`, { Container: created.Id });
             if (c.status >= 300 && c.status !== 403) {
               this.opts.onError?.(`connecting ${created.Id} to ${ctx.gateway.backNetwork} failed: ${c.status} ${c.body.toString('utf8').slice(0, 200)}`);
-              warnings.push(`claude-fleet couldn't connect this container to ${ctx.gateway.backNetwork}; it has no route to the network gateway`);
+              warnings.push(`Fleet couldn't connect this container to ${ctx.gateway.backNetwork}; it has no route to the network gateway`);
             }
           }
           created.Warnings = [...(created.Warnings ?? []), ...warnings];
